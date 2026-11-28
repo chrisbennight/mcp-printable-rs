@@ -1667,13 +1667,42 @@ mod tests {
         {
             assert!(super::super::lookup(operation).is_some(), "{operation}");
         }
-        for (action, params) in [
-            ("get", json!({"job_id": "job"})),
-            ("list", json!({"limit": 10})),
-            ("cancel", json!({"job_id": "job"})),
+        // The hand-written tables name the operation that resolution reaches,
+        // for every action they route and for one that takes the fallback.
+        for (tool, action, params) in [
+            (
+                "job",
+                "submit",
+                json!({"source_blend": "scene.blend", "kind": "still"}),
+            ),
+            ("job", "get", json!({"job_id": "job"})),
+            ("job", "list", json!({"limit": 10})),
+            ("job", "artifacts", json!({"job_id": "job"})),
+            ("job", "cancel", json!({"job_id": "job"})),
+            ("project", "get", json!({"project_id": "parts"})),
+            (
+                "project",
+                "cover",
+                json!({"project_id": "parts", "expected_record_version": 1, "source": "automatic"}),
+            ),
+            ("project", "reindex", json!({})),
+            (
+                "project",
+                "export_blender",
+                json!({"project_id": "parts", "files": ["a.py"], "entrypoint": "a.py",
+                    "output_path": "out.blend", "timeout_seconds": 60}),
+            ),
+            (CATALOG, "search", json!({})),
+            (CATALOG, "card", json!({"project_id": "parts"})),
+            (CATALOG, "status", json!({})),
         ] {
-            let call = resolve("job", json!({"action": action, "params": params})).unwrap();
-            assert_eq!(Some(call.name), action_operation("job", action), "{action}");
+            let call = resolve(tool, json!({"action": action, "params": params}))
+                .unwrap_or_else(|error| panic!("{tool}.{action}: {error}"));
+            assert_eq!(
+                Some(call.name),
+                action_operation(tool, action),
+                "{tool}.{action}"
+            );
         }
         assert_eq!(action_of("PhotoToBust"), "photo_to_bust");
         assert_eq!(action_of("Scene"), "scene");
