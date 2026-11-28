@@ -8223,24 +8223,38 @@ async fn photo_depth_is_advertised_and_forwarded_only_when_the_worker_can_estima
     assert!(schema.contains("max_thickness_mm") && schema.contains("depth_path"));
     // An advertised action the worker cannot serve is refused as unavailable
     // before it runs; an action the tool does not have fails validation.
-    let refused = |action: &str| {
+    let refused = |action: &str, source: Value| {
         let server = &server;
         let action = action.to_owned();
         async move {
+            let mut params =
+                json!({"path": "relief/plaque.stl", "preset": "plaque", "width_mm": 40.0});
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(source.as_object().unwrap().clone());
             let result = server
-                .invoke_tool(photo_call(json!({
-                    "action": action,
-                    "params": {"analysis": "ab".repeat(32), "path": "relief/plaque.stl",
-                        "preset": "plaque", "width_mm": 40.0}
-                })))
+                .invoke_tool(photo_call(json!({"action": action, "params": params})))
                 .await
                 .unwrap();
             assert_eq!(result.is_error, Some(true));
             result.structured_content.unwrap()["error"].clone()
         }
     };
-    let relief = refused("relief").await;
-    let unknown = refused("carve").await;
+    let photograph = json!({"image": "coin.jpg"});
+    let relief = refused("relief", photograph.clone()).await;
+    let unknown = refused("carve", photograph).await;
+    // A relief from a finished analysis needs no photograph models, so it
+    // reaches validation and fails only because the analysis does not exist.
+    let cached = refused("relief", json!({"analysis": "ab".repeat(32)})).await;
+    assert_eq!(cached["code"], "validation", "{cached}");
+    assert!(
+        cached["message"]
+            .as_str()
+            .unwrap()
+            .contains("no finished analysis"),
+        "{cached}"
+    );
     assert_eq!(relief["code"], "unavailable", "{relief}");
     assert_ne!(unknown["code"], "unavailable", "{unknown}");
     assert!(

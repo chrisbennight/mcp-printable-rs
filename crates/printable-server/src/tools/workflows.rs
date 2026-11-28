@@ -610,14 +610,10 @@ pub fn refuse_unserved(
     let Some(action) = arguments["action"].as_str() else {
         return Ok(());
     };
-    // A relief built from a finished analysis's cache key runs on the server
-    // and needs no photograph models.
-    let params = &arguments["params"];
-    if name == PHOTO
-        && action == "relief"
-        && params["image"].is_null()
-        && params["analysis"].is_string()
-    {
+    // Only a relief that starts from a photograph needs the photograph
+    // models; one from a finished analysis runs on the server, and a request
+    // naming neither is left to ordinary validation.
+    if name == PHOTO && action == "relief" && arguments["params"]["image"].is_null() {
         return Ok(());
     }
     let (Some(advertised), Some(served)) = (
@@ -1490,15 +1486,14 @@ mod tests {
                 "{action}"
             );
         }
-        let analyze = refuse_unserved(PHOTO, cold, &json!({"action": "relief"})).unwrap_err();
-        assert!(analyze.to_string().contains("analyze.ready"), "{analyze}");
         let from_photograph = json!({"action": "relief", "params": {"image": "coin.jpg"}});
-        assert!(refuse_unserved(PHOTO, cold, &from_photograph).is_err());
-        // A relief from a finished analysis needs no photograph models.
+        let analyze = refuse_unserved(PHOTO, cold, &from_photograph).unwrap_err();
+        assert!(analyze.to_string().contains("analyze.ready"), "{analyze}");
+        // A relief from a finished analysis needs no photograph models, and a
+        // relief naming no photograph is left to request validation.
         let from_analysis = json!({"action": "relief", "params": {"analysis": "0".repeat(64)}});
         assert!(refuse_unserved(PHOTO, cold, &from_analysis).is_ok());
-        let both = json!({"action": "relief", "params": {"image": "coin.jpg", "analysis": "0".repeat(64)}});
-        assert!(refuse_unserved(PHOTO, cold, &both).is_err());
+        assert!(refuse_unserved(PHOTO, cold, &json!({"action": "relief"})).is_ok());
         let warm = Availability {
             analyze: true,
             ..cold
