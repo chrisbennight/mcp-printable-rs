@@ -22,7 +22,7 @@ pub struct Identity {
 #[serde(deny_unknown_fields)]
 pub struct ReviseParams {
     pub project_id: String,
-    /// Null only when creating this project's first design revision.
+    /// Leave out only when creating this project's first design revision.
     pub expected_parent: Option<Identity>,
     pub source: String,
     /// Digest of the source bytes the caller intends to revise.

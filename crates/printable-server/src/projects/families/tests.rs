@@ -308,7 +308,7 @@ fn public_workflow_contracts_describe_actual_family_results() {
     let workspace = Workspace::open(Some(root.path()), None).unwrap();
     let family = fixture(&workspace);
     for request in [
-        json!({"action":"family_put","params":{"project_id":"parts","expected_revision":null,"family":family}}),
+        json!({"action":"family_put","params":{"project_id":"parts","family":family}}),
         json!({"action":"family","params":{"project_id":"parts","family_id":"brackets"}}),
         json!({"action":"families","params":{"project_id":"parts"}}),
         json!({"action":"family_select","params":{"project_id":"parts","family_id":"brackets","variant_id":"long"}}),

@@ -922,36 +922,36 @@ mod tests {
     /// the budget is updated, and the pull request that raises one states why.
     const CONTRACT_BUDGETS: &[(&str, usize, usize)] = &[
         ("skill", 613, 0),
-        ("slice", 15_946, 0),
-        ("printer", 4_047, 0),
-        ("print", 13_036, 0),
+        ("slice", 15_778, 0),
+        ("printer", 3_879, 0),
+        ("print", 12_420, 0),
         ("status", 208, 2_604),
-        ("inspect", 4_829, 0),
-        ("edit", 4_970, 0),
-        ("blender_execute", 2_031, 1_116),
-        ("scene", 7_074, 0),
-        ("scad_build", 5_438, 0),
-        ("cad_build", 9_149, 0),
-        ("view", 8_900, 0),
-        ("render", 9_851, 0),
+        ("inspect", 4_493, 0),
+        ("edit", 4_634, 0),
+        ("blender_execute", 1_975, 1_116),
+        ("scene", 6_682, 0),
+        ("scad_build", 5_270, 0),
+        ("cad_build", 9_009, 0),
+        ("view", 8_480, 0),
+        ("render", 9_571, 0),
         ("compare_renders", 768, 1_148),
-        ("validate_mesh", 6_975, 14_424),
-        ("analyze_assembly", 2_249, 1_449),
+        ("validate_mesh", 6_807, 14_424),
+        ("analyze_assembly", 2_165, 1_449),
         ("bake_texture", 1_191, 2_084),
-        ("job", 9_097, 0),
-        ("project", 15_285, 0),
-        ("collection", 4_272, 0),
-        ("catalog", 3_874, 0),
-        ("head", 20_685, 0),
-        ("photo", 11_223, 0),
-        ("library", 2_810, 0),
-        ("artifact", 6_332, 0),
+        ("job", 8_985, 0),
+        ("project", 15_016, 0),
+        ("collection", 4_104, 0),
+        ("catalog", 3_790, 0),
+        ("head", 19_033, 0),
+        ("photo", 10_915, 0),
+        ("library", 2_754, 0),
+        ("artifact", 6_304, 0),
     ];
     /// Characters in one tool's description.
     const DESCRIPTION_BUDGET: usize = 600;
     /// Bytes of every advertised tool entry together: names, descriptions,
     /// annotations and schemas.
-    const CATALOG_BUDGET: usize = 206_321;
+    const CATALOG_BUDGET: usize = 200_311;
 
     #[test]
     fn advertised_contracts_stay_within_their_size_budgets() {

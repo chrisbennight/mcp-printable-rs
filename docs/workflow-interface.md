@@ -40,6 +40,11 @@ repeats the tool-wide annotations because the operation declares none of its
 own. A tool that passes the whole request to one operation reports `tool` scope
 for every action, unless that operation is declared read-only, as the `skill`
 reader is. `tools/list` keeps the tool-wide annotations.
+Optional fields of a request's parameter objects are advertised without
+`null` as a value: leave one out to use its default. A field that used to list
+`null` still accepts it, and the server reads it as leaving the field out.
+Nested data that results also return, such as a part family, keeps accepting
+`null` so it can be sent back unchanged.
 Contract resources do not invoke operations or grant authorization, and
 annotations are hints rather than an authorization boundary. Direct MCP and
 gateway Code Mode continue to invoke the advertised tool names.

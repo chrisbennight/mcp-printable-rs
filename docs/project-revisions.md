@@ -24,7 +24,6 @@ Call `project` with `action: "revise"` and these parameters:
 ```json
 {
   "project_id": "housing",
-  "expected_parent": null,
   "source": "part.py",
   "expected_source_sha256": "<SHA-256 of the source bytes>",
   "manifest": {
