@@ -610,6 +610,16 @@ pub fn refuse_unserved(
     let Some(action) = arguments["action"].as_str() else {
         return Ok(());
     };
+    // A relief built from a finished analysis's cache key runs on the server
+    // and needs no photograph models.
+    let params = &arguments["params"];
+    if name == PHOTO
+        && action == "relief"
+        && params["image"].is_null()
+        && params["analysis"].is_string()
+    {
+        return Ok(());
+    }
     let (Some(advertised), Some(served)) = (
         advertised(available).find(|tool| tool.name == name),
         served(available).find(|tool| tool.name == name),
@@ -1482,6 +1492,13 @@ mod tests {
         }
         let analyze = refuse_unserved(PHOTO, cold, &json!({"action": "relief"})).unwrap_err();
         assert!(analyze.to_string().contains("analyze.ready"), "{analyze}");
+        let from_photograph = json!({"action": "relief", "params": {"image": "coin.jpg"}});
+        assert!(refuse_unserved(PHOTO, cold, &from_photograph).is_err());
+        // A relief from a finished analysis needs no photograph models.
+        let from_analysis = json!({"action": "relief", "params": {"analysis": "0".repeat(64)}});
+        assert!(refuse_unserved(PHOTO, cold, &from_analysis).is_ok());
+        let both = json!({"action": "relief", "params": {"image": "coin.jpg", "analysis": "0".repeat(64)}});
+        assert!(refuse_unserved(PHOTO, cold, &both).is_err());
         let warm = Availability {
             analyze: true,
             ..cold
