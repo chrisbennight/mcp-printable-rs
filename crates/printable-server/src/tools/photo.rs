@@ -40,6 +40,16 @@ pub(super) async fn object(
         .recon
         .as_ref()
         .ok_or_else(|| ToolError::Validation("the photograph worker is not configured".into()))?;
+    if !client.object_models().contains(&request.model) {
+        let model = serde_json::to_value(request.model)?;
+        return Err(ToolError::Reconstruction {
+            code: "unavailable",
+            message: format!(
+                "`object` with model {model} is unavailable: the photograph worker has not \
+                 reported that model ready; `status` lists the ready ones in object.models"
+            ),
+        });
+    }
     workspace.stat_artifact(&request.image)?;
     validate_scad_destination(&workspace, &request.mesh_path, ".stl", request.overwrite)?;
     client.generate_object(&request).await

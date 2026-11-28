@@ -8442,6 +8442,24 @@ async fn photo_object_is_offered_and_forwarded_only_when_the_worker_can_generate
     assert_eq!(seen.lock().unwrap()[0]["image"], "figure.jpg");
     assert_eq!(seen.lock().unwrap()[0]["size_mm"], 100.0);
 
+    // A generator the worker has not reported ready is refused as
+    // unavailable before the worker is asked.
+    let refused = server
+        .invoke_tool(photo_call(json!({
+            "action": "object",
+            "params": {"image": "figure.jpg", "mesh_path": "objects/other.stl", "model": "trellis2"}
+        })))
+        .await
+        .unwrap();
+    assert_eq!(refused.is_error, Some(true));
+    let error = &refused.structured_content.unwrap()["error"];
+    assert_eq!(error["code"], "unavailable", "{error}");
+    assert!(
+        error["message"].as_str().unwrap().contains("object.models"),
+        "{error}"
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1);
+
     // Requests are checked before the worker is asked.
     std::fs::create_dir(root.path().join("objects")).unwrap();
     std::fs::write(root.path().join("objects/taken.stl"), b"stl").unwrap();
