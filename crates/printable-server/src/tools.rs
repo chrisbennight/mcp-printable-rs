@@ -1658,10 +1658,10 @@ fn normalize_type_unions(schema: &mut Value) {
 /// Drop the `null` alternative from the request parameters a caller may
 /// omit. Leaving an optional parameter out and sending `null` mean the same
 /// thing to the server, which still accepts both, so input schemas advertise
-/// only the omission. Only each request's own parameters change: nested data
-/// types, such as a part family, are also returned in results with `null`
-/// fields and must accept them when sent back. A required parameter keeps an
-/// explicit `null` alternative.
+/// only the omission. Only request parameter objects change, including one
+/// that another request nests: data types such as a part family are also
+/// returned in results with `null` fields and must accept them when sent back.
+/// A required parameter keeps an explicit `null` alternative.
 fn omit_optional_nulls(schema: &mut Value) {
     let Some(root) = schema.as_object_mut() else {
         return;
