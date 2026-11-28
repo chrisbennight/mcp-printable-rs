@@ -104,7 +104,8 @@ pub struct Response {
 #[serde(deny_unknown_fields)]
 pub struct PutParams {
     pub project_id: String,
-    /// Null for a new family; otherwise the exact revision returned by family.
+    /// Leave out for a new family; otherwise the exact revision returned by
+    /// family.
     pub expected_revision: Option<String>,
     pub family: Family,
 }

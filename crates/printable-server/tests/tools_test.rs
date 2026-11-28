@@ -938,11 +938,11 @@ fn catalog_schemas_defaults_and_annotations_are_explicit() {
         json!(["fixed_path", "moving_path"])
     );
     assert_eq!(
-        assembly_schema["properties"]["motion"]["anyOf"][0]["$ref"],
+        assembly_schema["properties"]["motion"]["$ref"],
         json!("#/$defs/AssemblyMotionParams")
     );
     assert_eq!(
-        assembly_schema["properties"]["rotation"]["anyOf"][0]["$ref"],
+        assembly_schema["properties"]["rotation"]["$ref"],
         json!("#/$defs/AssemblyRotationParams")
     );
     assert_eq!((assembly.annotations)().read_only_hint, Some(true));
@@ -970,7 +970,7 @@ fn catalog_schemas_defaults_and_annotations_are_explicit() {
         Value::Null
     );
     assert_eq!(
-        scad_compile_schema["properties"]["design_profile"]["anyOf"][0]["$ref"],
+        scad_compile_schema["properties"]["design_profile"]["$ref"],
         json!("#/$defs/ProductDesignProfile")
     );
     assert_eq!(

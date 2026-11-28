@@ -16,14 +16,13 @@ geometry generator is required.
 
 Upload the files through `artifact` first. Read their bytes or otherwise verify
 their SHA-256 identities; a pathname alone is not a source identity. Call
-`project` with `family_put` and `expected_revision: null` for a new family:
+`project` with `family_put` and without `expected_revision` for a new family:
 
 ```json
 {
   "action": "family_put",
   "params": {
     "project_id": "mounts",
-    "expected_revision": null,
     "family": {
       "id": "brackets",
       "name": "Mounting brackets",

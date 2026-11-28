@@ -1508,6 +1508,7 @@ fn schema_of<T: schemars::JsonSchema + std::any::Any>() -> Arc<JsonObject> {
         .expect("a tool parameter struct always has an object-rooted schema");
     let mut schema = Value::Object((*schema).clone());
     normalize_type_unions(&mut schema);
+    omit_optional_nulls(&mut schema);
     compact_schema(&mut schema);
     Arc::new(
         schema
@@ -1654,6 +1655,107 @@ fn normalize_type_unions(schema: &mut Value) {
     for_each_subschema_mut(object, normalize_type_unions);
 }
 
+/// Drop the `null` alternative from the request parameters a caller may
+/// omit. Leaving an optional parameter out and sending `null` mean the same
+/// thing to the server, which still accepts both, so input schemas advertise
+/// only the omission. Only each request's own parameters change: nested data
+/// types, such as a part family, are also returned in results with `null`
+/// fields and must accept them when sent back. A required parameter keeps an
+/// explicit `null` alternative.
+fn omit_optional_nulls(schema: &mut Value) {
+    let Some(root) = schema.as_object_mut() else {
+        return;
+    };
+    let mut requests = Vec::new();
+    for keyword in ["oneOf", "anyOf"] {
+        for variant in root
+            .get(keyword)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(name) = variant["properties"]["params"]["$ref"]
+                .as_str()
+                .and_then(|reference| reference.strip_prefix("#/$defs/"))
+            {
+                requests.push(name.to_owned());
+            }
+        }
+    }
+    drop_optional_nulls(root);
+    for keyword in ["oneOf", "anyOf"] {
+        for variant in root
+            .get_mut(keyword)
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(params) = variant
+                .pointer_mut("/properties/params")
+                .and_then(Value::as_object_mut)
+            {
+                drop_optional_nulls(params);
+            }
+        }
+    }
+    if let Some(definitions) = root.get_mut("$defs").and_then(Value::as_object_mut) {
+        for name in requests {
+            if let Some(request) = definitions.get_mut(&name).and_then(Value::as_object_mut) {
+                drop_optional_nulls(request);
+            }
+        }
+    }
+}
+
+/// Drop the `null` alternative from an object schema's optional properties.
+fn drop_optional_nulls(object: &mut JsonObject) {
+    let required: Vec<String> = object
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(|name| name.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) {
+        for (name, property) in properties.iter_mut() {
+            if !required.contains(name) {
+                drop_null_alternative(property);
+            }
+        }
+    }
+}
+
+/// Replace `anyOf: [X, {"type": "null"}]` with `X`, keeping the property's
+/// own keywords. `X` stays wrapped when its keywords would collide with them.
+fn drop_null_alternative(property: &mut Value) {
+    let Some(object) = property.as_object_mut() else {
+        return;
+    };
+    let null = json!({"type": "null"});
+    let Some(branches) = object.get("anyOf").and_then(Value::as_array) else {
+        return;
+    };
+    if branches.len() != 2 || !branches.contains(&null) {
+        return;
+    }
+    let Some(Value::Object(other)) = branches.iter().find(|branch| **branch != null).cloned()
+    else {
+        return;
+    };
+    object.remove("anyOf");
+    if other.keys().any(|key| object.contains_key(key)) {
+        object.insert("anyOf".to_owned(), json!([other]));
+    } else {
+        object.extend(other);
+    }
+    if let Some(values) = object.get_mut("enum").and_then(Value::as_array_mut) {
+        values.retain(|value| !value.is_null());
+    }
+}
+
 const JSON_SCHEMA_TYPES: [&str; 7] = [
     "null", "boolean", "object", "array", "number", "string", "integer",
 ];
@@ -1687,6 +1789,16 @@ fn publish_annotations() -> ToolAnnotations {
 }
 
 fn code_annotations() -> ToolAnnotations {
+    ToolAnnotations::new()
+        .read_only(false)
+        .destructive(true)
+        .idempotent(false)
+        .open_world(true)
+}
+
+/// The photograph workflow writes files and, when it prepares a generator or
+/// the geometry models for first use, may download their model files.
+fn photo_annotations() -> ToolAnnotations {
     ToolAnnotations::new()
         .read_only(false)
         .destructive(true)
@@ -6554,7 +6666,7 @@ mod schema_portability_tests {
     }
 
     #[test]
-    fn normalized_unions_preserve_runtime_values_and_nullable_fields() {
+    fn normalized_unions_preserve_runtime_values_and_optional_fields() {
         let original = json!({
             "type": ["string", "null"],
             "anyOf": [{"maxLength": 3}]
@@ -6571,12 +6683,17 @@ mod schema_portability_tests {
         assert!(normalized.get("type").is_none());
         assert!(normalized["allOf"][0]["anyOf"].is_array());
 
+        // An optional field is advertised without its null alternative, and
+        // the server still reads an explicit null as leaving the field out.
         let primitive = Value::Object((*schema_of::<PrimitiveCreateParams>()).clone());
         assert!(validates(&primitive, &json!({"primitive": "cube"})));
-        assert!(validates(
+        assert!(!validates(
             &primitive,
             &json!({"primitive": "cube", "name": null})
         ));
+        let explicit: PrimitiveCreateParams =
+            serde_json::from_value(json!({"primitive": "cube", "name": null})).unwrap();
+        assert!(explicit.name.is_none());
         assert!(!validates(
             &primitive,
             &json!({"primitive": "cube", "name": 7})

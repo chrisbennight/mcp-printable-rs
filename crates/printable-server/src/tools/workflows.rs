@@ -17,6 +17,7 @@ fn full_workflow_schema<T: schemars::JsonSchema>() -> Value {
 
 fn workflow_schema_of<T: schemars::JsonSchema>() -> Arc<JsonObject> {
     let mut schema = full_workflow_schema::<T>();
+    omit_optional_nulls(&mut schema);
     compact_schema(&mut schema);
     Arc::new(
         schema
@@ -774,7 +775,7 @@ static PHOTO_LITHOPHANE_ONLY: ToolDef = ToolDef {
     name: PHOTO,
     description: photo_prefix!(),
     schema: photo_lithophane_schema,
-    annotations: write_annotations,
+    annotations: photo_annotations,
 };
 
 /// The `photo` tool for each combination of served generation actions,
@@ -787,7 +788,7 @@ static PHOTO_VARIANTS: [ToolDef; 8] = [
             " Inspect retained photograph jobs with status and list, or request cancellation with cancel. Interrupted jobs are never replayed; inspect the output path before submitting again."
         ),
         schema: photo_schema::<false, false, false>,
-        annotations: write_annotations,
+        annotations: photo_annotations,
     },
     ToolDef {
         name: PHOTO,
@@ -799,7 +800,7 @@ static PHOTO_VARIANTS: [ToolDef; 8] = [
             photo_jobs_text!()
         ),
         schema: photo_schema::<true, false, false>,
-        annotations: write_annotations,
+        annotations: photo_annotations,
     },
     ToolDef {
         name: PHOTO,
@@ -811,7 +812,7 @@ static PHOTO_VARIANTS: [ToolDef; 8] = [
             photo_jobs_text!()
         ),
         schema: photo_schema::<false, true, false>,
-        annotations: write_annotations,
+        annotations: photo_annotations,
     },
     ToolDef {
         name: PHOTO,
@@ -825,7 +826,7 @@ static PHOTO_VARIANTS: [ToolDef; 8] = [
             photo_jobs_text!()
         ),
         schema: photo_schema::<true, true, false>,
-        annotations: write_annotations,
+        annotations: photo_annotations,
     },
     ToolDef {
         name: PHOTO,
@@ -837,7 +838,7 @@ static PHOTO_VARIANTS: [ToolDef; 8] = [
             photo_jobs_text!()
         ),
         schema: photo_schema::<false, false, true>,
-        annotations: write_annotations,
+        annotations: photo_annotations,
     },
     ToolDef {
         name: PHOTO,
@@ -851,7 +852,7 @@ static PHOTO_VARIANTS: [ToolDef; 8] = [
             photo_jobs_text!()
         ),
         schema: photo_schema::<true, false, true>,
-        annotations: write_annotations,
+        annotations: photo_annotations,
     },
     ToolDef {
         name: PHOTO,
@@ -865,7 +866,7 @@ static PHOTO_VARIANTS: [ToolDef; 8] = [
             photo_jobs_text!()
         ),
         schema: photo_schema::<false, true, true>,
-        annotations: write_annotations,
+        annotations: photo_annotations,
     },
     ToolDef {
         name: PHOTO,
@@ -881,7 +882,7 @@ static PHOTO_VARIANTS: [ToolDef; 8] = [
             photo_jobs_text!()
         ),
         schema: photo_schema::<true, true, true>,
-        annotations: write_annotations,
+        annotations: photo_annotations,
     },
 ];
 
@@ -1057,7 +1058,7 @@ pub const TOOLS: &[ToolDef] = &[
             photo_jobs_text!()
         ),
         schema: workflow_schema_of::<PhotoRequest>,
-        annotations: write_annotations,
+        annotations: photo_annotations,
     },
     ToolDef {
         name: LIBRARY,
@@ -1617,6 +1618,11 @@ mod tests {
         let reindex = action_annotations("project", "reindex").expect("reindex");
         assert_eq!(reindex.open_world_hint, Some(true));
         assert_eq!(reindex.read_only_hint, Some(false));
+        // Preparing photograph models for first use may download their files.
+        let photo = advertised(Availability::default())
+            .find(|tool| tool.name == PHOTO)
+            .unwrap();
+        assert_eq!((photo.annotations)().open_world_hint, Some(true));
         // Writing actions without a definition keep the tool's annotations.
         assert!(action_annotations(PHOTO, "object").is_none());
         assert!(action_annotations(PHOTO, "cancel").is_none());
