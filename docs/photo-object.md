@@ -13,8 +13,10 @@ print does not need them and skipping them saves time and memory.
 The action runs in the optional photograph worker, the same service that
 estimates depth and reconstructs FLAME heads, on its GPU. The `object` action
 runs while the worker reports a usable Pixal3D model or a configured
-[TRELLIS.2 runtime](#trellis2), and returns `unavailable` otherwise. Status
-reports `object.ready` and lists the available object models.
+[TRELLIS.2 runtime](#trellis2). A request for a model the worker has not
+reported ready, including the default `pixal3d` on a worker with only
+TRELLIS.2, returns `unavailable` without reaching the worker. Status reports
+`object.ready` and lists the ready models in `object.models`.
 
 ## What it writes
 
