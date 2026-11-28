@@ -610,6 +610,12 @@ pub fn refuse_unserved(
     let Some(action) = arguments["action"].as_str() else {
         return Ok(());
     };
+    // Only a relief that starts from a photograph needs the photograph
+    // models; one from a finished analysis runs on the server, and a request
+    // naming neither is left to ordinary validation.
+    if name == PHOTO && action == "relief" && arguments["params"]["image"].is_null() {
+        return Ok(());
+    }
     let (Some(advertised), Some(served)) = (
         advertised(available).find(|tool| tool.name == name),
         served(available).find(|tool| tool.name == name),
@@ -1480,8 +1486,14 @@ mod tests {
                 "{action}"
             );
         }
-        let analyze = refuse_unserved(PHOTO, cold, &json!({"action": "relief"})).unwrap_err();
+        let from_photograph = json!({"action": "relief", "params": {"image": "coin.jpg"}});
+        let analyze = refuse_unserved(PHOTO, cold, &from_photograph).unwrap_err();
         assert!(analyze.to_string().contains("analyze.ready"), "{analyze}");
+        // A relief from a finished analysis needs no photograph models, and a
+        // relief naming no photograph is left to request validation.
+        let from_analysis = json!({"action": "relief", "params": {"analysis": "0".repeat(64)}});
+        assert!(refuse_unserved(PHOTO, cold, &from_analysis).is_ok());
+        assert!(refuse_unserved(PHOTO, cold, &json!({"action": "relief"})).is_ok());
         let warm = Availability {
             analyze: true,
             ..cold

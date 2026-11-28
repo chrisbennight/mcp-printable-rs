@@ -271,7 +271,9 @@ analysis is not yet cached, the response is the analysis job and a `next`
 instruction instead of a relief:
 follow the job with `status`, and repeat the same request once it succeeds,
 which then reads the analysis from its cache. Give `analysis`, the `cache.key`
-of a finished analysis, in place of `image` to use one directly.
+of a finished analysis, in place of `image` to use one directly. A relief from
+`analysis` does not use the photograph worker, so it runs even when `status`
+does not report `analyze.ready`.
 
 The relief itself is built synchronously in the memory-isolated geometry
 worker, so the request may take a while for a large analysis; cancelling the
