@@ -654,11 +654,11 @@ pub fn refuse_unserved(
             use crate::recon::PhotoJobHistory::*;
             let missing = match available.photo_jobs {
                 Empty => {
-                    "the photograph worker is not ready and reports no retained photograph jobs"
+                    "no photograph model is ready and the worker reports no retained photograph jobs"
                 }
-                Retained => "the photograph worker is not ready",
+                Retained => "no photograph model is ready",
                 Unreadable => {
-                    "the photograph worker is not ready and cannot read its retained job \
+                    "no photograph model is ready and the worker cannot read its retained job \
                      history, so whether earlier jobs exist is unknown"
                 }
                 Unreachable => {
