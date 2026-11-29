@@ -427,6 +427,25 @@ async fn import_snapshots_project_bytes_and_uploads_once_on_a_current_thread_run
     backend.verify().await;
 }
 
+/// Every file under `root` with its bytes.
+fn workspace_files(
+    root: &std::path::Path,
+) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(&directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                files.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
 fn validate(name: &str, value: &Value) {
     let schema = output_schema(name);
     let validator = jsonschema::validator_for(&schema).unwrap();
@@ -553,7 +572,8 @@ async fn delivery_links_reviewed_bytes_to_acceptance_and_later_observations() {
             )
             .await
             .unwrap();
-        validate("printer", &result);
+        // Reading one record retains the observation, so `print` offers it.
+        validate("print", &result);
         assert_eq!(result["delivery_evidence"]["execution"], execution);
         assert_eq!(
             result["delivery_evidence"]["backend_digest_verification"],
@@ -571,6 +591,18 @@ async fn delivery_links_reviewed_bytes_to_acceptance_and_later_observations() {
             }
             last = result["delivery_evidence"]["record"].clone();
         }
+    }
+    // The record reads `printer` offers leave retained evidence untouched.
+    get(&backend, "/api/v1/queue/", json!([job.clone()])).await;
+    let before = workspace_files(root.path());
+    for request in [
+        json!({"action":"list","params":{"collection":"queue"}}),
+        json!({"action":"review","params":{"source":{"kind":"queue","id":7}}}),
+    ] {
+        let _ = service
+            .control(serde_json::from_value(request).unwrap(), &ws)
+            .await;
+        assert_eq!(workspace_files(root.path()), before);
     }
     ws.write_artifact("projects/p/part.gcode.3mf", b"different", true)
         .unwrap();
@@ -1085,9 +1117,9 @@ async fn staged_prints_with_auto_calibration_can_be_read_reviewed_and_started() 
     let temp = tempfile::tempdir().unwrap();
     let ws = Arc::new(printable_workspace::Workspace::open(Some(temp.path()), None).unwrap());
     let call = async |request: Value| {
-        // Record reads are offered by `printer`, writes by `print`.
+        // Record reads are offered by `printer`; `status` retains an observation, so `print` offers it.
         let tool = match request["action"].as_str() {
-            Some("list" | "status" | "history" | "review") => "printer",
+            Some("list" | "history" | "review") => "printer",
             _ => "print",
         };
         let result = service
@@ -1173,7 +1205,7 @@ async fn print_records_preserve_options_requirements_and_run_identity() {
         )
         .await
         .unwrap();
-    validate("printer", &queue);
+    validate("print", &queue);
     // Bambuddy releases without the auto state report booleans.
     assert_eq!(queue["print"]["flow_cali"], "off");
     assert_eq!(queue["print"]["layer_inspect"], true);
@@ -1191,7 +1223,7 @@ async fn print_records_preserve_options_requirements_and_run_identity() {
         )
         .await
         .unwrap();
-    validate("printer", &archive);
+    validate("print", &archive);
     let runs = service
         .control(
             serde_json::from_value(json!({"action":"history","params":{"archive_id":8,"limit":1}}))

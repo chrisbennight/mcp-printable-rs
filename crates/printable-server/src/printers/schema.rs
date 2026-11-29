@@ -242,10 +242,6 @@ pub(super) fn selected_output(name: &str, action: Option<&str>) -> Option<Value>
             variant!("history", SensorHistory);
             variant!("history", Page<MaintenanceHistoryResponse>);
             variant!("history", Page<SpoolUsageHistoryResponse>);
-            variant!("record_status", PrintStatus);
-            variant!("record_status", LibraryStatus);
-            variant!("record_status", ArchiveStatus);
-            variant!("record_status", BatchStatus);
             variant!("record_list", QueueList);
             variant!("archive_list", ArchiveList);
             variant!("record_list", Page<FileListResponse>);
@@ -254,8 +250,10 @@ pub(super) fn selected_output(name: &str, action: Option<&str>) -> Option<Value>
             variant!("file_review", PrintReview);
         }
         "print" => {
-            variant!("stage" | "start", PrintStatus);
-            variant!("import", LibraryStatus);
+            variant!("record_status" | "stage" | "start", PrintStatus);
+            variant!("record_status" | "import", LibraryStatus);
+            variant!("record_status", ArchiveStatus);
+            variant!("record_status", BatchStatus);
             variant!("snapshot", Snapshot);
             variant!(
                 "control" | "pause" | "resume" | "stop" | "clear_plate",

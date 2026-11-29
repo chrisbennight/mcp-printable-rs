@@ -2,9 +2,11 @@
 
 Modeling, rendering and inspecting files do not require a printer or physical
 readiness answers. Printer integration is optional. The read-only `printer` tool
-covers discovery, selected status sections, materials, history, print records,
-archives and prepared-file review. The `print` tool changes things: prepared-file
-import, staged jobs, physical control and project camera snapshots.
+covers discovery, selected status sections, materials, history, record and
+archive lists, and prepared-file review. The `print` tool changes things:
+prepared-file import, staged jobs, physical control, project camera snapshots,
+and `record_status`, which reads one print record and retains its queue
+observation as delivery evidence.
 Read a selected action schema through `printable://contracts/{tool}/{action}`.
 For visual print checks, load `inspect-printer-camera` through the `skill` tool
 with `action: "get"` and `params: {"name": "inspect-printer-camera"}`, or read
@@ -50,8 +52,8 @@ manual start and returns its effective setup.
 Inspect status before control, and start only with current physical readiness
 answers and an appropriate slice. Bambuddy owns scheduling and authoritative
 dispatch checks. Start acknowledgement is not print completion. Use printer
-`status` for physical observations, and `printer.record_status`,
-`printer.record_list` and `printer.archive_list` for job records.
+`status` for physical observations, `print.record_status` for one job record,
+and `printer.record_list` and `printer.archive_list` to list them.
 `clear_plate` acknowledges physical removal and may release queued automatic
 prints; never invoke it just to clear a software flag. Resume may cause motion.
 

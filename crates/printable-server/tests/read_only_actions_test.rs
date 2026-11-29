@@ -8,6 +8,7 @@ use std::{
     sync::Arc,
 };
 
+use base64::Engine as _;
 use printable_blender::{BlenderClient, ClientOptions};
 use printable_server::{config::Settings, mcp::PrintableServer};
 use printable_workspace::Workspace;
@@ -57,6 +58,39 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     entries
 }
 
+/// A closed tetrahedron, small enough to validate quickly.
+const TETRAHEDRON: &str = "solid t
+facet normal 0 0 -1
+outer loop
+vertex 0 0 0
+vertex 0 10 0
+vertex 10 0 0
+endloop
+endfacet
+facet normal 0 -1 0
+outer loop
+vertex 0 0 0
+vertex 10 0 0
+vertex 0 0 10
+endloop
+endfacet
+facet normal -1 0 0
+outer loop
+vertex 0 0 0
+vertex 0 0 10
+vertex 0 10 0
+endloop
+endfacet
+facet normal 1 1 1
+outer loop
+vertex 10 0 0
+vertex 0 10 0
+vertex 0 0 10
+endloop
+endfacet
+endsolid t
+";
+
 /// Parameters that reach each workspace-backed handler. Other actions get
 /// none, which their backends or validation refuse; a refusal must not
 /// write either.
@@ -69,6 +103,8 @@ fn params(tool: &str, action: &str) -> Value {
         ("artifact_read", "stat" | "read") => json!({"path": "projects/parts/bracket.stl"}),
         ("artifact_read", "list") => json!({"path": "projects"}),
         ("skill", "get") => json!({"name": "prepare-fdm-print"}),
+        // Taking the temporary snapshot is what could leave a trace.
+        ("validate_mesh", "") => json!({"path": "projects/parts/bracket.stl"}),
         _ => json!({}),
     }
 }
@@ -101,7 +137,7 @@ async fn call_every_read_action(server: &PrintableServer, root: &Path) -> usize 
             })
             .unwrap_or_default();
         let calls_for_tool: Vec<Value> = if actions.is_empty() {
-            vec![json!({})]
+            vec![params(&tool.name, "")]
         } else {
             actions
                 .iter()
@@ -153,7 +189,8 @@ async fn read_only_tools_change_nothing_in_fresh_or_used_workspaces() {
         (
             "artifact",
             json!({"action": "write", "params": {
-                "path": "projects/parts/bracket.stl", "data_base64": "c29saWQ="
+                "path": "projects/parts/bracket.stl",
+                "data_base64": base64::engine::general_purpose::STANDARD.encode(TETRAHEDRON)
             }}),
         ),
     ] {
@@ -170,4 +207,14 @@ async fn read_only_tools_change_nothing_in_fresh_or_used_workspaces() {
 
     let used = call_every_read_action(&server, root.path()).await;
     assert_eq!(used, fresh);
+    // With a mesh present, validation runs to completion, so the check above
+    // covered its temporary snapshot rather than an early refusal.
+    let validated = server
+        .invoke_tool(request(
+            "validate_mesh",
+            json!({"path": "projects/parts/bracket.stl"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(validated.is_error, Some(false), "{validated:?}");
 }

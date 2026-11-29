@@ -123,7 +123,7 @@ all those physical facts.
    readiness, then explicitly call `print.start` with the returned `print_id`.
    Keep filament checks enabled. Bambuddy owns authoritative scheduling and
    dispatch checks.
-5. **Observe what happened.** Read `printer.record_status` for the job and selected
+5. **Observe what happened.** Read `print.record_status` for the job and selected
    `printer.status` sections. A start acknowledgement means the request was
    accepted; later observations establish whether execution or completion was
    reported. Inspect the physical part for its intended fit and use.

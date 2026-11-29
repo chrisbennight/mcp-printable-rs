@@ -114,8 +114,6 @@ crate::tools::workflows::routed_request! {
         Read History(observations::HistoryParams) => "printable_printer" as PrinterRequest::History,
         /// Queue entries, printer-ready library files or batches.
         Read RecordList(print_jobs::ListJobsParams) => "printable_print" as PrintRequest::List,
-        /// One queue entry, library file, archive or batch.
-        Read RecordStatus(records::StatusParams) => "printable_print" as PrintRequest::Status,
         /// Finished print archives, or the runs of one archive.
         Read ArchiveList(print_jobs::HistoryParams) => "printable_print" as PrintRequest::History,
         /// Check a printer-ready file against a printer.
@@ -139,6 +137,10 @@ crate::tools::workflows::routed_request! {
         Write ClearPlate(PrinterId) => "printable_print" as PrintRequest::ClearPlate,
         /// Save a camera snapshot as a new project JPEG.
         Write Snapshot(SnapshotParams) => "printable_printer" as PrinterRequest::Snapshot,
+        /// One queue entry, library file, archive or batch. A queue entry
+        /// with a retained import receipt also retains this observation as
+        /// delivery evidence.
+        Write RecordStatus(records::StatusParams) => "printable_print" as PrintRequest::Status,
     }
 }
 

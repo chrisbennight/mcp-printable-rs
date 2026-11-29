@@ -34,7 +34,7 @@ they do not certify a physical part or independently attest to a printer backend
 6. For library files imported with a retained receipt, `print.stage` and
    `print.start` save an intent before sending the mutation and retain an
    accepted submission afterward. Their `delivery_evidence.execution` remains
-   `not_observed`, even after an accepted start. `printer.record_status` reads the actual
+   `not_observed`, even after an accepted start. `print.record_status` reads the actual
    queue record and retains a separate observation: `printing_observed`,
    `completion_observed`, or `not_observed`. These are backend observations,
    not physical inspection or digest verification.

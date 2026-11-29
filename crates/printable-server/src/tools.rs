@@ -1816,6 +1816,16 @@ fn reindex_annotations() -> ToolAnnotations {
         .open_world(true)
 }
 
+/// Writes, and may send workspace data to an outside service: the project
+/// tool's reindex may reach a configured embeddings service.
+fn write_open_world() -> ToolAnnotations {
+    ToolAnnotations::new()
+        .read_only(false)
+        .destructive(true)
+        .idempotent(false)
+        .open_world(true)
+}
+
 /// Reads only, but may ask an outside service: a configured embeddings or
 /// re-ranking service for the project library, or public model sites.
 fn read_only_open_world() -> ToolAnnotations {

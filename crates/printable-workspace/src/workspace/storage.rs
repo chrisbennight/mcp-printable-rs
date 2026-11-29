@@ -198,6 +198,9 @@ impl Workspace {
     /// A lower budget stops new writes; it never removes retained artifacts.
     pub fn configure_storage_budget(&self, bytes: Option<u64>) -> Result<(), WsError> {
         let _lock = self.storage_lock()?;
+        // The scratch root exists from startup, so a read that takes a
+        // temporary snapshot leaves the workspace as it found it.
+        self.walk_to(&split_rel(SCRATCH), SCRATCH, Missing::Create)?;
         let dir = self.walk_to(&split_rel(CONTROL), CONTROL, Missing::Error)?;
         write_json(&dir, "budget.json", &bytes)
     }

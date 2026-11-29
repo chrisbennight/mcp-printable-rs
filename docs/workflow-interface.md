@@ -98,10 +98,32 @@ Existing handler-level range, state, and file checks still run before mutation.
 | `photo_read` | `status`, `list` (read-only retained photograph jobs); always advertised. When the job history is not open yet, both return `jobs_unavailable` with the cause |
 | `library` | `download` (save a design's files from a public model site into a project), `sign_in` (finish a MakerWorld sign-in with a code from the user); advertised only when [model sites](model-library.md) are enabled |
 | `library_read` | `search`, `get` (read-only search of public model sites); advertised only when [model sites](model-library.md) are enabled |
-| `printer` | `list`, `status`, `refresh_status`, `materials`, `history`, `record_list`, `record_status`, `archive_list`, `file_review` (read-only printers, print records, archives and printer-ready file checks) |
-| `print` | `import`, `stage`, `start`, `update`, `control`, `cancel`, `pause`, `resume`, `stop`, `clear_plate`, `snapshot` |
+| `printer` | `list`, `status`, `refresh_status`, `materials`, `history`, `record_list`, `archive_list`, `file_review` (read-only printers, record and archive lists, and printer-ready file checks) |
+| `print` | `import`, `stage`, `start`, `update`, `control`, `cancel`, `pause`, `resume`, `stop`, `clear_plate`, `snapshot`, `record_status` (reads one print record and retains its queue observation as delivery evidence) |
 | `artifact` | `write`, `publish`, `ingest`, `upload_begin`, `upload_chunk`, `upload_commit`, `cleanup` |
 | `artifact_read` | `stat`, `list`, `read`, `transfer_status`, `usage`, `cleanup_preview` (read-only file metadata, contents, transfers and storage use) |
+
+### Moved actions
+
+Each tool holds only read-only or only writing actions. Callers written for the
+earlier catalog use these names instead; parameters and results are unchanged.
+
+| Earlier action | Current action |
+|---|---|
+| `printer.snapshot` | `print.snapshot` |
+| `print.list` | `printer.record_list` |
+| `print.history` | `printer.archive_list` |
+| `print.review` | `printer.file_review` |
+| `print.status` | `print.record_status` |
+| `project.get`, `list`, `resolve`, `files`, `family`, `families`, `family_select`, `revision` | `catalog` with the same action names |
+| `collection.get`, `collection.list` | `catalog.collection_get`, `catalog.collection_list` |
+| `library.search`, `library.get` | `library_read.search`, `library_read.get` |
+| `slice.profiles`, `settings`, `status` | `slice_read` with the same action names |
+| `cad_build.status` | `cad_build_read.status` |
+| `job.get`, `list`, `artifacts` | `job_read` with the same action names |
+| `photo.status`, `photo.list` | `photo_read.status`, `photo_read.list` |
+| `head.models` | `head_read.models` |
+| `artifact.stat`, `list`, `read`, `usage`, `cleanup_preview`, `transfer_status` | `artifact_read` with the same action names |
 
 Mesh reports from `validate_mesh` and `scad_build` include a scoped
 `assessment`. See [mesh assessment](mesh-assessment.md) for checked criteria,

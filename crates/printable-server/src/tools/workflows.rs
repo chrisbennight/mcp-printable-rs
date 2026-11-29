@@ -124,16 +124,19 @@ pub enum Access {
 }
 
 /// A request a workflow tool accepts, tagged by `action`. Each variant names
-/// its access, the internal operation it reaches and, when that operation
-/// takes a whole typed request, the request variant that carries the
-/// parameters. A variant cannot be added without saying whether it writes.
+/// its access and the internal operation it reaches. When that operation
+/// takes a whole typed request, `as` names the request variant that carries
+/// the parameters; when the call needs more than its parameters, `using`
+/// names a function that builds it. A variant cannot be added without saying
+/// whether it writes.
 macro_rules! routed_request {
     (
         $(#[$enum_meta:meta])*
         $vis:vis enum $name:ident {
             $(
                 $(#[$meta:meta])*
-                $access:ident $variant:ident($params:ty) => $operation:literal $(as $internal:path)?
+                $access:ident $variant:ident($params:ty) => $operation:literal
+                    $(using $custom:path)? $(as $internal:path)?
             ),+ $(,)?
         }
     ) => {
@@ -161,16 +164,22 @@ macro_rules! routed_request {
                 self,
             ) -> Result<$crate::tools::workflows::ResolvedCall, $crate::error::ToolError> {
                 match self {
-                    $(Self::$variant(params) => $crate::tools::workflows::ResolvedCall::new(
-                        $operation,
-                        $crate::tools::workflows::routed_request!(@argument params $($internal)?),
+                    $(Self::$variant(params) => $crate::tools::workflows::routed_request!(
+                        @call $operation, params $(, using $custom)? $(, as $internal)?
                     )),+
                 }
             }
         }
     };
-    (@argument $params:ident) => { $params };
-    (@argument $params:ident $internal:path) => { $internal($params) };
+    (@call $operation:literal, $params:ident) => {
+        $crate::tools::workflows::ResolvedCall::new($operation, $params)
+    };
+    (@call $operation:literal, $params:ident, as $internal:path) => {
+        $crate::tools::workflows::ResolvedCall::new($operation, $internal($params))
+    };
+    (@call $operation:literal, $params:ident, using $custom:path) => {
+        $custom($params)
+    };
 }
 pub(crate) use routed_request;
 
@@ -189,14 +198,6 @@ fn action_of(variant: &str) -> String {
 
 type Actions = &'static [(&'static str, &'static str, Access)];
 
-/// Request variants of `job_read`, which [`JobReadRequest::resolve`] routes by
-/// hand because `get` selects a response projection.
-const JOB_READ_ACTIONS: Actions = &[
-    ("Get", "printable_render_job_status", Access::Read),
-    ("List", "printable_render_job_list", Access::Read),
-    ("Artifacts", "printable_render_job_artifacts", Access::Read),
-];
-
 /// The actions of a tool that takes an `action`, as [`resolve`] follows
 /// them. Tools that take their parameters directly have none.
 fn actions(tool: &str) -> Option<Actions> {
@@ -213,7 +214,7 @@ fn actions(tool: &str) -> Option<Actions> {
         "view" => ViewRequest::ACTIONS,
         "render" => RenderRequest::ACTIONS,
         "job" => JobRequest::ACTIONS,
-        "job_read" => JOB_READ_ACTIONS,
+        "job_read" => JobReadRequest::ACTIONS,
         "artifact" => ArtifactRequest::ACTIONS,
         "artifact_read" => ArtifactReadRequest::ACTIONS,
         "project" => crate::projects::ProjectTool::ACTIONS,
@@ -248,14 +249,17 @@ pub fn action_access(tool: &str, action: &str) -> Option<Access> {
 }
 
 /// The annotations of one action: those of its internal operation when that
-/// operation declares its own, otherwise the read-only set for a read and
-/// none for a write, which keeps the tool's annotations in force.
+/// operation declares its own. Otherwise a read takes its tool's
+/// annotations, which hold for every action of a read-only tool, and a write
+/// has none of its own, which keeps the tool's annotations in force.
 pub fn action_annotations(tool: &str, action: &str) -> Option<ToolAnnotations> {
     let operation = action_operation(tool, action)?;
     super::lookup(operation)
         .map(|definition| (definition.annotations)())
         .or_else(|| {
-            (action_access(tool, action)? == Access::Read).then(super::read_only_idempotent)
+            (action_access(tool, action)? == Access::Read)
+                .then(|| lookup(tool).map(|definition| (definition.annotations)()))
+                .flatten()
         })
 }
 
@@ -471,36 +475,25 @@ routed_request! {
     }
 }
 
-#[derive(serde::Deserialize, schemars::JsonSchema)]
-#[serde(
-    tag = "action",
-    content = "params",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
-enum JobReadRequest {
-    Get(JobGetRequest),
-    List(RenderJobListParams),
-    Artifacts(RenderJobArtifactsParams),
+routed_request! {
+    enum JobReadRequest {
+        Read Get(JobGetRequest) => "printable_render_job_status" using job_progress,
+        Read List(RenderJobListParams) => "printable_render_job_list",
+        Read Artifacts(RenderJobArtifactsParams) => "printable_render_job_artifacts",
+    }
 }
 
-impl JobReadRequest {
-    /// Follows [`JOB_READ_ACTIONS`].
-    fn resolve(self) -> Result<ResolvedCall, ToolError> {
-        match self {
-            Self::Get(params) => Ok(ResolvedCall {
-                name: "printable_render_job_status",
-                arguments: json!({"job_id": params.job_id}),
-                response: if params.detail {
-                    ResponseProjection::Complete
-                } else {
-                    ResponseProjection::JobProgress
-                },
-            }),
-            Self::List(params) => ResolvedCall::new("printable_render_job_list", params),
-            Self::Artifacts(params) => ResolvedCall::new("printable_render_job_artifacts", params),
-        }
-    }
+/// A job's progress, or its complete record when `detail` is set.
+fn job_progress(params: JobGetRequest) -> Result<ResolvedCall, ToolError> {
+    Ok(ResolvedCall {
+        name: "printable_render_job_status",
+        arguments: json!({"job_id": params.job_id}),
+        response: if params.detail {
+            ResponseProjection::Complete
+        } else {
+            ResponseProjection::JobProgress
+        },
+    })
 }
 
 routed_request! {
@@ -992,13 +985,13 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "printer",
-        description: "Observe printers and print records without changing anything: list printers, read status, materials and history, request a telemetry refresh, list and read queue entries, printer-ready files, batches and archives with record_list, record_status and archive_list, and check a file against a printer with file_review. A refresh does not prove fresh telemetry or readiness. Use print to stage or control jobs, and read printable://printing/workflow-v1 before physical printing.",
+        description: "Observe printers and print records without changing anything: list printers, read status, materials and history, request a telemetry refresh, list queue entries, printer-ready files, batches and archives with record_list and archive_list, and check a file against a printer with file_review. A refresh does not prove fresh telemetry or readiness. Use print to stage or control jobs, and read printable://printing/workflow-v1 before physical printing.",
         schema: workflow_schema_of::<crate::printers::PrinterTool>,
         annotations: read_only_idempotent,
     },
     ToolDef {
         name: "print",
-        description: "Import and stage printer-ready files, explicitly start, update, pause, resume, stop, cancel or clear the plate, and save a camera snapshot to a project. Start, resume and clear_plate can cause physical motion; after an unknown outcome, inspect with printer rather than retry. Read printable://printing/workflow-v1 first; use slice to make printer-ready files.",
+        description: "Import and stage printer-ready files, explicitly start, update, pause, resume, stop, cancel or clear the plate, and save a camera snapshot to a project. record_status reads one print record and retains a queue observation as delivery evidence. Start, resume and clear_plate can cause physical motion; after an unknown outcome, inspect with printer rather than retry. Read printable://printing/workflow-v1 first; use slice to make printer-ready files.",
         schema: workflow_schema_of::<crate::printers::PrintTool>,
         annotations: write_annotations,
     },
@@ -1102,7 +1095,7 @@ pub const TOOLS: &[ToolDef] = &[
         name: "project",
         description: "Change projects and part families: create; update descriptions and tags; set the cover and reindex the library search; family_put retains explicit variants; revise keeps design requirements and immutable source revisions; export selected files or a native Blender bundle. Edits need the expected record or revision. Read projects, files, families and revisions with catalog.",
         schema: workflow_schema_of::<crate::projects::ProjectTool>,
-        annotations: write_annotations,
+        annotations: write_open_world,
     },
     ToolDef {
         name: "collection",
@@ -1984,6 +1977,27 @@ mod tests {
             }
         }
         assert_eq!(read_only, 14);
+    }
+
+    #[test]
+    fn tool_hints_cover_every_action_that_declares_its_own() {
+        for tool in advertised(everything()) {
+            let hints = (tool.annotations)();
+            for action in schema_actions(&(tool.schema)()) {
+                let Some(own) = action_annotations(tool.name, &action) else {
+                    continue;
+                };
+                if own.open_world_hint != Some(false) {
+                    assert_eq!(hints.open_world_hint, Some(true), "{}.{action}", tool.name);
+                }
+                if own.read_only_hint != Some(true) {
+                    assert_eq!(hints.read_only_hint, Some(false), "{}.{action}", tool.name);
+                    if own.destructive_hint != Some(false) {
+                        assert_eq!(hints.destructive_hint, Some(true), "{}.{action}", tool.name);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
