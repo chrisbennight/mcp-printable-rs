@@ -1959,10 +1959,13 @@ print(json.dumps({"result": result}))
         assert_eq!(idle.photo_job_history(), PhotoJobHistory::Empty);
 
         // An answer the server cannot read leaves the history unknown,
-        // including one whose capabilities leave out the history.
+        // including one that leaves out the history or claims a state only
+        // the server can know.
         for body in [
             json!({"ready": false}),
             json!({"ready": true, "capabilities": {"reconstruct": false, "depth": true}}),
+            json!({"ready": true, "capabilities": capabilities("not_configured")}),
+            json!({"ready": true, "capabilities": capabilities("unreachable")}),
         ] {
             let status = if body["ready"] == true { 200 } else { 503 };
             let garbled = client(&readiness_endpoint(status, body).await);
@@ -2578,9 +2581,13 @@ pub enum PhotoJobHistory {
     /// The history exists but could not be opened or read.
     Unreadable,
     /// The worker did not give a readiness answer, so the history is unknown.
+    /// Only the server records this; a worker answer cannot carry it.
+    #[serde(skip_deserializing)]
     Unreachable,
-    /// No photograph worker is configured.
+    /// No photograph worker is configured. Only the server records this; a
+    /// worker answer cannot carry it.
     #[default]
+    #[serde(skip_deserializing)]
     NotConfigured,
 }
 
