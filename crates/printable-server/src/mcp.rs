@@ -185,7 +185,9 @@ impl PrintableServer {
                 .settings
                 .recon
                 .as_ref()
-                .is_some_and(|recon| recon.can_manage_photo_jobs()),
+                .map_or(crate::recon::PhotoJobHistory::NotConfigured, |recon| {
+                    recon.photo_job_history()
+                }),
             library: self.settings.library.is_some(),
         }
     }
@@ -833,7 +835,7 @@ mod tests {
             depth: true,
             object: true,
             analyze: true,
-            photo_jobs: true,
+            photo_jobs: crate::recon::PhotoJobHistory::Retained,
             library: true,
         };
         let index = crate::resources::contracts::read(crate::resources::contracts::ROOT, available)
@@ -961,7 +963,7 @@ mod tests {
             depth: true,
             object: true,
             analyze: true,
-            photo_jobs: true,
+            photo_jobs: crate::recon::PhotoJobHistory::Retained,
             library: true,
         };
         let compact = |value: &serde_json::Value| serde_json::to_string(value).unwrap().len();

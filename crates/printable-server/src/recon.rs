@@ -816,6 +816,7 @@ impl ReconWorker {
             Ok(missing) => json!(missing),
             Err(error) => json!({"error": worker_message(&error)}),
         };
+        let workspace_ready = self.workspace.ready();
         let capabilities = Readiness {
             reconstruct: present(&reconstruct),
             depth: present(&depth),
@@ -827,7 +828,13 @@ impl ReconWorker {
                     .as_ref()
                     .is_some_and(|config| config.available()),
             trellis2_preparation: preparation,
-            photo_jobs: self.photo_jobs.has_history(),
+            // Without its workspace the worker cannot reach its job records,
+            // even if it opened the history earlier.
+            photo_jobs: if workspace_ready {
+                self.photo_jobs.history()
+            } else {
+                PhotoJobHistory::Unreadable
+            },
             geometry: geometry
                 .as_ref()
                 .and_then(|answer| answer.as_ref().ok())
@@ -841,13 +848,12 @@ impl ReconWorker {
         if let Some(answer) = geometry {
             missing["geometry"] = describe(answer.map(|_| Vec::new()));
         }
-        let workspace_ready = self.workspace.ready();
         if workspace_ready
             && (capabilities.reconstruct
                 || capabilities.depth
                 || capabilities.object
                 || capabilities.trellis2
-                || capabilities.photo_jobs
+                || capabilities.photo_jobs == PhotoJobHistory::Retained
                 || capabilities.geometry.is_some())
         {
             (
@@ -862,7 +868,12 @@ impl ReconWorker {
         } else {
             (
                 false,
-                json!({"ready": false, "missing": missing, "workspace_ready": workspace_ready}),
+                json!({
+                    "ready": false,
+                    "capabilities": capabilities,
+                    "missing": missing,
+                    "workspace_ready": workspace_ready,
+                }),
             )
         }
     }
@@ -1574,6 +1585,7 @@ fn foreground_code(code: Option<&str>) -> &'static str {
         Some("validation") => "validation",
         Some("already_exists") => "already_exists",
         Some("unavailable") => "unavailable",
+        Some("jobs_unavailable") => "jobs_unavailable",
         Some("cancelled") => "cancelled",
         Some("print_check_failed") => "print_check_failed",
         Some("geometry") => "geometry",
@@ -1850,7 +1862,7 @@ print(json.dumps({"result": result}))
         assert!(ready);
         assert_eq!(
             answer["capabilities"],
-            json!({"reconstruct": true, "depth": true, "object": true, "trellis2": false, "trellis2_preparation": null, "photo_jobs": false, "geometry": null})
+            json!({"reconstruct": true, "depth": true, "object": true, "trellis2": false, "trellis2_preparation": null, "photo_jobs": "empty", "geometry": null})
         );
         // A depth check that cannot run withholds depth alone.
         let mut broken = worker.config.clone();
@@ -1858,9 +1870,11 @@ print(json.dumps({"result": result}))
         let worker = ReconWorker::new(Arc::clone(&worker.workspace), broken);
         let (ready, answer) = worker.readiness().await;
         assert!(ready);
+        // The first worker still owns the shared job history, so this one
+        // cannot read it and must not call it empty.
         assert_eq!(
             answer["capabilities"],
-            json!({"reconstruct": true, "depth": false, "object": true, "trellis2": false, "trellis2_preparation": null, "photo_jobs": false, "geometry": null})
+            json!({"reconstruct": true, "depth": false, "object": true, "trellis2": false, "trellis2_preparation": null, "photo_jobs": "unreadable", "geometry": null})
         );
         assert!(answer["missing"]["depth"]["error"].is_string());
         // Without any job's files the worker is not ready and says why.
@@ -1872,12 +1886,132 @@ print(json.dumps({"result": result}))
         let worker = ReconWorker::new(Arc::clone(&worker.workspace), bare);
         let (ready, answer) = worker.readiness().await;
         assert!(!ready);
+        // A worker that is not ready still reports its job history.
+        assert!(answer["capabilities"]["photo_jobs"].is_string(), "{answer}");
+        // Without a usable workspace its job records cannot be reached.
+        let detached = ReconWorker::new(
+            Arc::new(Workspace::open(None, None).unwrap()),
+            worker.config.clone(),
+        );
+        let (ready, answer) = detached.readiness().await;
+        assert!(!ready);
+        assert_eq!(answer["workspace_ready"], false);
+        assert_eq!(answer["capabilities"]["photo_jobs"], "unreadable");
         assert_eq!(answer["missing"]["depth"], json!(["manifest.json"]));
         assert_eq!(answer["missing"]["object"], json!(["pipeline.json"]));
         assert_eq!(
             answer["missing"]["reconstruct"],
             json!(["face landmarker model"])
         );
+    }
+
+    /// A stand-in worker that answers every readiness check with `status`
+    /// and `body`.
+    async fn readiness_endpoint(status: u16, body: Value) -> String {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let status = axum::http::StatusCode::from_u16(status).unwrap();
+        let app = axum::Router::new().route(
+            "/readyz",
+            axum::routing::get(move || {
+                let body = body.to_string();
+                async move { (status, body) }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        endpoint
+    }
+
+    fn client(endpoint: &str) -> Arc<ReconClient> {
+        ReconClient::configure(&|name| {
+            (name == "PRINTABLE_RECON_ENDPOINT").then(|| endpoint.to_owned())
+        })
+        .unwrap()
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_server_reports_job_history_only_as_far_as_the_worker_answered() {
+        let capabilities = |photo_jobs: &str| {
+            json!({"reconstruct": false, "depth": true, "object": false,
+                "photo_jobs": photo_jobs})
+        };
+        // Before any answer the history is unknown.
+        let unreachable = client("http://127.0.0.1:9");
+        assert_eq!(
+            unreachable.photo_job_history(),
+            PhotoJobHistory::Unreachable
+        );
+        assert_eq!(
+            unreachable.refresh().await.photo_jobs,
+            PhotoJobHistory::Unreachable
+        );
+
+        let ready = client(
+            &readiness_endpoint(
+                200,
+                json!({"ready": true, "capabilities": capabilities("retained")}),
+            )
+            .await,
+        );
+        let answer = ready.refresh().await;
+        assert_eq!(answer.photo_jobs, PhotoJobHistory::Retained);
+        assert!(answer.depth);
+
+        // A worker that is not ready runs nothing, but its history answer
+        // is still taken.
+        let idle = client(
+            &readiness_endpoint(
+                503,
+                json!({"ready": false, "capabilities": capabilities("empty")}),
+            )
+            .await,
+        );
+        let answer = idle.refresh().await;
+        assert_eq!(answer.photo_jobs, PhotoJobHistory::Empty);
+        assert!(!answer.depth);
+        assert_eq!(idle.photo_job_history(), PhotoJobHistory::Empty);
+
+        // An answer the server cannot read leaves the history unknown,
+        // including one that leaves out the history or claims a state only
+        // the server can know.
+        for body in [
+            json!({"ready": false}),
+            json!({"ready": true, "capabilities": {"reconstruct": false, "depth": true}}),
+            json!({"ready": true, "capabilities": capabilities("not_configured")}),
+            json!({"ready": true, "capabilities": capabilities("unreachable")}),
+        ] {
+            let status = if body["ready"] == true { 200 } else { 503 };
+            let garbled = client(&readiness_endpoint(status, body).await);
+            assert_eq!(
+                garbled.refresh().await.photo_jobs,
+                PhotoJobHistory::Unreachable
+            );
+        }
+    }
+
+    #[test]
+    fn status_reports_unknown_history_with_a_reason_never_as_empty() {
+        assert_eq!(
+            PhotoJobHistory::Retained.report(),
+            json!({"configured": true, "available": true})
+        );
+        assert_eq!(
+            PhotoJobHistory::Empty.report(),
+            json!({"configured": true, "available": false})
+        );
+        for (history, reason, configured) in [
+            (PhotoJobHistory::Unreadable, "history_unreadable", true),
+            (PhotoJobHistory::Unreachable, "worker_unreachable", true),
+            (PhotoJobHistory::NotConfigured, "not_configured", false),
+        ] {
+            assert_eq!(
+                history.report(),
+                json!({"configured": configured, "available": null, "reason": reason})
+            );
+        }
     }
 
     pub(super) fn object_request(image: &str) -> ObjectRequest {
@@ -2449,6 +2583,48 @@ const READINESS_INTERVAL: Duration = Duration::from_secs(30);
 /// The worker enforces its own deadline; this only bounds a lost connection.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3660);
 
+/// What is known about the photograph worker's retained job history. The
+/// worker reports `Retained`, `Empty` or `Unreadable`; the server adds
+/// `Unreachable` when the worker gave no readiness answer and
+/// `NotConfigured` when no photograph worker is configured.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhotoJobHistory {
+    /// At least one retained job can be inspected.
+    Retained,
+    /// The history was read and holds no jobs.
+    Empty,
+    /// The history exists but could not be opened or read.
+    Unreadable,
+    /// The worker did not give a readiness answer, so the history is unknown.
+    /// Only the server records this; a worker answer cannot carry it.
+    #[serde(skip_deserializing)]
+    Unreachable,
+    /// No photograph worker is configured. Only the server records this; a
+    /// worker answer cannot carry it.
+    #[default]
+    #[serde(skip_deserializing)]
+    NotConfigured,
+}
+
+impl PhotoJobHistory {
+    /// The `photo_jobs` section of the `status` tool: `available` is true
+    /// when retained jobs can be inspected, false when there are none, and
+    /// null with a `reason` when that cannot be determined.
+    pub fn report(self) -> Value {
+        let unknown = |reason: &str| json!({"available": null, "reason": reason});
+        let mut report = match self {
+            Self::Retained => json!({"available": true}),
+            Self::Empty => json!({"available": false}),
+            Self::Unreadable => unknown("history_unreadable"),
+            Self::Unreachable => unknown("worker_unreachable"),
+            Self::NotConfigured => unknown("not_configured"),
+        };
+        report["configured"] = json!(self != Self::NotConfigured);
+        report
+    }
+}
+
 /// Which of the photograph worker's jobs it last reported it can run.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Readiness {
@@ -2467,13 +2643,25 @@ pub struct Readiness {
     /// model byte again before use.
     #[serde(default)]
     pub trellis2_preparation: Option<PreparationStatus>,
-    /// Retained photograph jobs remain queryable even if model mounts change.
-    #[serde(default)]
-    pub photo_jobs: bool,
+    /// Whether retained photograph jobs can be inspected; they remain
+    /// queryable even if model mounts change. Required: an answer without it
+    /// is unreadable, not a sign that no worker is configured.
+    pub photo_jobs: PhotoJobHistory,
     /// How far each geometry model is prepared; absent when the models are
     /// not configured or their check failed.
     #[serde(default)]
     pub geometry: Option<GeometryReadiness>,
+}
+
+impl Readiness {
+    /// The server's view before, or without, a readiness answer: no job can
+    /// run and the retained job history is unknown.
+    fn unanswered() -> Self {
+        Self {
+            photo_jobs: PhotoJobHistory::Unreachable,
+            ..Self::default()
+        }
+    }
 }
 
 /// The server's view of the reconstruction worker.
@@ -2509,7 +2697,7 @@ impl ReconClient {
         Ok(Some(Arc::new(Self {
             endpoint: endpoint.trim().trim_end_matches('/').to_owned(),
             http,
-            ready: tokio::sync::watch::Sender::new(Readiness::default()),
+            ready: tokio::sync::watch::Sender::new(Readiness::unanswered()),
             colour_maps: Arc::new(Semaphore::new(1)),
         })))
     }
@@ -2558,7 +2746,8 @@ impl ReconClient {
         self.ready.borrow().geometry.is_some()
     }
 
-    pub fn can_manage_photo_jobs(&self) -> bool {
+    /// What the worker last reported about its retained job history.
+    pub fn photo_job_history(&self) -> PhotoJobHistory {
         self.ready.borrow().photo_jobs
     }
 
@@ -2590,12 +2779,25 @@ impl ReconClient {
             .send()
             .await
         {
+            // Only a ready answer or a not-ready answer carries
+            // capabilities; any other response is not read.
             Ok(response) if response.status().is_success() => response
                 .json::<Answer>()
                 .await
-                .map(|answer| answer.capabilities)
-                .unwrap_or_default(),
-            _ => Readiness::default(),
+                .map_or_else(|_| Readiness::unanswered(), |answer| answer.capabilities),
+            // A worker that is not ready runs no jobs, but its answer still
+            // says whether its job history exists.
+            Ok(response) if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE => {
+                response.json::<Answer>().await.map_or_else(
+                    |_| Readiness::unanswered(),
+                    |answer| Readiness {
+                        photo_jobs: answer.capabilities.photo_jobs,
+                        ..Readiness::unanswered()
+                    },
+                )
+            }
+            Ok(_) => Readiness::unanswered(),
+            Err(_) => Readiness::unanswered(),
         };
         let changed = self.ready.send_if_modified(|current| {
             let changed = *current != ready;
@@ -2610,6 +2812,7 @@ impl ReconClient {
                 depth = ready.depth,
                 object = ready.object,
                 trellis2 = ready.trellis2,
+                photo_jobs = ?ready.photo_jobs,
                 "photograph worker availability changed"
             );
         }

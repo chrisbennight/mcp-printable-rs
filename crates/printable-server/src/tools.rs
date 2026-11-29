@@ -6423,6 +6423,13 @@ async fn status(
             "configured": settings.recon.is_some(),
             "ready": settings.recon.as_ref().is_some_and(|recon| recon.can_analyze()),
         },
+        "photo_jobs": settings
+            .recon
+            .as_ref()
+            .map_or(crate::recon::PhotoJobHistory::NotConfigured, |recon| {
+                recon.photo_job_history()
+            })
+            .report(),
         "photo_geometry": settings
             .recon
             .as_ref()

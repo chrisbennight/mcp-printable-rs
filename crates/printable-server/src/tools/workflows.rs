@@ -650,14 +650,29 @@ pub fn refuse_unserved(
             "the photograph worker has no photograph geometry models ready",
             "analyze.ready",
         ),
-        _ => (
-            "the photograph worker is not ready and has no retained photograph jobs to manage",
-            "whether the photograph worker is configured and ready",
-        ),
+        _ => {
+            use crate::recon::PhotoJobHistory::*;
+            let missing = match available.photo_jobs {
+                Empty => {
+                    "no photograph model is ready and the worker reports no retained photograph jobs"
+                }
+                Retained => "no photograph model is ready",
+                Unreadable => {
+                    "no photograph model is ready and the worker cannot read its retained job \
+                     history, so whether earlier jobs exist is unknown"
+                }
+                Unreachable => {
+                    "the photograph worker did not answer its last readiness check, so \
+                     whether retained photograph jobs exist is unknown; retry shortly"
+                }
+                NotConfigured => "no photograph worker is configured",
+            };
+            (missing, "photo_jobs")
+        }
     };
     Err(ToolError::Reconstruction {
         code: "unavailable",
-        message: format!("`{action}` is unavailable: {missing}; `status` reports {ready}"),
+        message: format!("`{action}` is unavailable: {missing}; the `status` tool reports {ready}"),
     })
 }
 
@@ -692,8 +707,9 @@ pub struct Availability {
     pub object: bool,
     /// The photograph worker reports configured geometry models.
     pub analyze: bool,
-    /// Retained photograph jobs exist independently of current model mounts.
-    pub photo_jobs: bool,
+    /// What is known about retained photograph jobs, which stay
+    /// inspectable whatever models are mounted.
+    pub photo_jobs: crate::recon::PhotoJobHistory,
     /// At least one public model site is enabled.
     pub library: bool,
 }
@@ -729,7 +745,7 @@ fn served(available: Availability) -> impl Iterator<Item = &'static ToolDef> {
             if !(available.depth
                 || available.object
                 || available.analyze
-                || available.photo_jobs) =>
+                || available.photo_jobs == crate::recon::PhotoJobHistory::Retained) =>
         {
             &PHOTO_LITHOPHANE_ONLY
         }
@@ -1185,7 +1201,7 @@ mod tests {
                 depth,
                 object: false,
                 analyze: false,
-                photo_jobs: false,
+                photo_jobs: crate::recon::PhotoJobHistory::Empty,
                 library: false,
             })
             .map(|tool| tool.name)
@@ -1347,7 +1363,7 @@ mod tests {
     #[test]
     fn retained_photo_jobs_remain_discoverable_without_models() {
         let tool = served(Availability {
-            photo_jobs: true,
+            photo_jobs: crate::recon::PhotoJobHistory::Retained,
             ..Availability::default()
         })
         .find(|tool| tool.name == PHOTO)
@@ -1418,7 +1434,7 @@ mod tests {
                 depth: false,
                 object: false,
                 analyze: false,
-                photo_jobs: false,
+                photo_jobs: crate::recon::PhotoJobHistory::Empty,
                 library: false,
             })
             .find(|tool| tool.name == HEAD)
@@ -1441,7 +1457,11 @@ mod tests {
                 depth: ready,
                 object: ready,
                 analyze: ready,
-                photo_jobs: ready,
+                photo_jobs: if ready {
+                    crate::recon::PhotoJobHistory::Retained
+                } else {
+                    crate::recon::PhotoJobHistory::Empty
+                },
                 library: true,
             })
             .map(|tool| {
@@ -1473,7 +1493,10 @@ mod tests {
             let error =
                 refuse_unserved(tool, cold, &json!({"action": action, "params": {}})).unwrap_err();
             assert_eq!(error.code(), "unavailable", "{tool} {action}");
-            assert!(error.to_string().contains("`status` reports"), "{error}");
+            assert!(
+                error.to_string().contains("the `status` tool reports"),
+                "{error}"
+            );
         }
         // Always-served actions, unknown actions and ready actions pass on to
         // ordinary request validation.
@@ -1500,6 +1523,40 @@ mod tests {
             ..cold
         };
         assert!(refuse_unserved(PHOTO, warm, &json!({"action": "analyze"})).is_ok());
+    }
+
+    #[test]
+    fn refused_job_actions_say_what_is_known_about_retained_jobs() {
+        use crate::recon::PhotoJobHistory::*;
+        for (history, says) in [
+            (Empty, "reports no retained photograph jobs"),
+            (Unreadable, "cannot read its retained job history"),
+            (Unreachable, "did not answer its last readiness check"),
+            (NotConfigured, "no photograph worker is configured"),
+        ] {
+            let available = Availability {
+                photo_jobs: history,
+                ..Availability::default()
+            };
+            for action in ["status", "list", "cancel"] {
+                let error = refuse_unserved(PHOTO, available, &json!({"action": action}))
+                    .unwrap_err()
+                    .to_string();
+                assert!(error.contains(says), "{error}");
+                assert!(
+                    error.contains("the `status` tool reports photo_jobs"),
+                    "{error}"
+                );
+            }
+        }
+        // Retained jobs stay inspectable with no models ready.
+        let retained = Availability {
+            photo_jobs: Retained,
+            ..Availability::default()
+        };
+        for action in ["status", "list", "cancel"] {
+            assert!(refuse_unserved(PHOTO, retained, &json!({"action": action})).is_ok());
+        }
     }
 
     #[test]
@@ -1592,7 +1649,7 @@ mod tests {
             depth: true,
             object: true,
             analyze: true,
-            photo_jobs: true,
+            photo_jobs: crate::recon::PhotoJobHistory::Retained,
             library: true,
         }
     }

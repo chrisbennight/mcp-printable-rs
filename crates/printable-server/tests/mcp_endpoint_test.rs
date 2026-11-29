@@ -900,6 +900,11 @@ async fn mcp_handshake_lists_tools_calls_status_and_resources() {
         json!(false),
         "unconfined: {status}"
     );
+    assert_eq!(
+        status["photo_jobs"],
+        json!({"configured": false, "available": null, "reason": "not_configured"}),
+        "no photograph worker: {status}"
+    );
 
     // 5. tools/call unknown name — a JSON-RPC method-not-found error.
     let bad = json!({
@@ -1994,7 +1999,8 @@ async fn switchable_recon_worker(
             let ready = ready.load(std::sync::atomic::Ordering::SeqCst);
             async move {
                 if ready {
-                    let mut capabilities = json!({"reconstruct": false, "depth": false});
+                    let mut capabilities =
+                        json!({"reconstruct": false, "depth": false, "photo_jobs": "empty"});
                     capabilities[capability] = json!(true);
                     (
                         axum::http::StatusCode::OK,

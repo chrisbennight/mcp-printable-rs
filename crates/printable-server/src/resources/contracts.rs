@@ -188,7 +188,7 @@ mod tests {
                 depth: false,
                 object: false,
                 analyze: false,
-                photo_jobs: false,
+                photo_jobs: crate::recon::PhotoJobHistory::Empty,
                 library: false,
             },
             workflows::Availability {
@@ -197,7 +197,7 @@ mod tests {
                 depth: true,
                 object: true,
                 analyze: true,
-                photo_jobs: true,
+                photo_jobs: crate::recon::PhotoJobHistory::Retained,
                 library: true,
             },
             workflows::Availability {
@@ -374,7 +374,7 @@ mod tests {
                         depth: true,
                         object: true,
                         analyze: true,
-                        photo_jobs: true,
+                        photo_jobs: crate::recon::PhotoJobHistory::Retained,
                         library: true,
                     }
                 )

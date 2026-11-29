@@ -8085,7 +8085,7 @@ async fn fake_recon_worker_with(
                 if ready {
                     (
                         axum::http::StatusCode::OK,
-                        Json(json!({"ready": true, "capabilities": {"reconstruct": true, "depth": false}})),
+                        Json(json!({"ready": true, "capabilities": {"reconstruct": true, "depth": false, "photo_jobs": "empty"}})),
                     )
                 } else {
                     (
@@ -8163,7 +8163,7 @@ async fn fake_depth_worker() -> (
         .route(
             "/readyz",
             get(|| async {
-                Json(json!({"ready": true, "capabilities": {"reconstruct": false, "depth": true}}))
+                Json(json!({"ready": true, "capabilities": {"reconstruct": false, "depth": true, "photo_jobs": "empty"}}))
             }),
         )
         .route(
@@ -8276,6 +8276,15 @@ async fn photo_depth_is_advertised_and_forwarded_only_when_the_worker_can_estima
     let (endpoint, seen, task) = fake_depth_worker().await;
     let server = recon_server(root.path(), &endpoint).await;
     assert!(head_offers_reconstruct(&server));
+    // The status tool reports the history the worker last gave.
+    let status = server
+        .invoke_tool(CallToolRequestParams::new("status"))
+        .await
+        .unwrap();
+    assert_eq!(
+        status.structured_content.unwrap()["photo_jobs"],
+        json!({"configured": true, "available": false}),
+    );
     let tool = advertised(&server).expect("photo is advertised");
     assert!(tool.output_schema.is_none());
     let output = jsonschema::validator_for(&Value::Object(
@@ -8350,7 +8359,7 @@ async fn fake_object_worker() -> (
         .route(
             "/readyz",
             get(|| async {
-                Json(json!({"ready": true, "capabilities": {"reconstruct": false, "depth": false, "object": true}}))
+                Json(json!({"ready": true, "capabilities": {"reconstruct": false, "depth": false, "object": true, "photo_jobs": "empty"}}))
             }),
         )
         .route(

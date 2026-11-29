@@ -307,13 +307,39 @@ impl PhotoJobs {
         Ok(())
     }
 
-    pub(super) fn has_history(&self) -> bool {
-        self.initialize().is_ok() && self.lock().is_ok_and(|store| !store.order.is_empty())
+    /// Whether retained jobs can be inspected. A history that cannot be
+    /// opened is reported as unreadable, never as empty.
+    pub(super) fn history(&self) -> super::PhotoJobHistory {
+        use super::PhotoJobHistory::{Empty, Retained, Unreadable};
+        if self.initialize().is_err() {
+            return Unreadable;
+        }
+        match self.lock() {
+            Ok(store) if store.order.is_empty() => Empty,
+            Ok(_) => Retained,
+            Err(_) => Unreadable,
+        }
+    }
+
+    /// Open the history for `status`, `list` or `cancel`. A history that
+    /// cannot be opened is refused with its cause and where to check whether
+    /// earlier jobs can be reached.
+    fn open(&self) -> Result<(), ToolError> {
+        self.initialize().map_err(|error| {
+            reconstruction_error(
+                "jobs_unavailable",
+                format!(
+                    "the photograph job history cannot be read ({}), so earlier jobs cannot be \
+                     inspected now; the `status` tool reports photo_jobs",
+                    super::worker_message(&error)
+                ),
+            )
+        })
     }
 
     fn status(&self, request: PhotoJobRequest) -> Result<Value, ToolError> {
         identifier(&request.job_id)?;
-        self.initialize()?;
+        self.open()?;
         self.lock()?
             .records
             .get(&request.job_id)
@@ -325,7 +351,7 @@ impl PhotoJobs {
         if request.limit == 0 {
             return Err(ToolError::Validation("limit must be positive".into()));
         }
-        self.initialize()?;
+        self.open()?;
         let store = self.lock()?;
         let records: Vec<_> = store
             .order
@@ -343,7 +369,7 @@ impl PhotoJobs {
 
     fn cancel(&self, request: PhotoJobRequest) -> Result<Value, ToolError> {
         identifier(&request.job_id)?;
-        self.initialize()?;
+        self.open()?;
         let mut store = self.lock()?;
         let mut record =
             store.records.get(&request.job_id).cloned().ok_or_else(|| {
@@ -768,10 +794,9 @@ print(json.dumps({'result':{'seed':request['seed'],'triangles':1}}))
             complete["image_sha256"],
             file_digest(&worker.workspace.resolve(&input, true).unwrap()).unwrap()
         );
-        assert!(
-            worker.readiness().await.1["capabilities"]["photo_jobs"]
-                .as_bool()
-                .unwrap()
+        assert_eq!(
+            worker.readiness().await.1["capabilities"]["photo_jobs"],
+            "retained"
         );
         let page = worker
             .list_photo_jobs(PhotoJobListRequest {
@@ -958,6 +983,55 @@ print(json.dumps({'result':{'seed':request['seed'],'triangles':1}}))
                 .1,
             b"another writer"
         );
+    }
+
+    #[test]
+    fn history_that_cannot_be_read_is_never_reported_as_empty() {
+        use crate::recon::PhotoJobHistory;
+        let (_root, worker, _) = fixture();
+        let owner = PhotoJobs::new(Arc::clone(&worker.workspace));
+        assert_eq!(owner.history(), PhotoJobHistory::Empty);
+        // Another owner holds the history, so this one cannot open it.
+        let other = PhotoJobs::new(Arc::clone(&worker.workspace));
+        assert_eq!(other.history(), PhotoJobHistory::Unreadable);
+
+        let (_root, worker, _) = fixture();
+        worker
+            .workspace
+            .write_reserved_artifact(
+                INDEX,
+                &serde_json::to_vec(&Index {
+                    format_version: 2,
+                    jobs: Vec::new(),
+                })
+                .unwrap(),
+                false,
+            )
+            .unwrap();
+        let jobs = PhotoJobs::new(Arc::clone(&worker.workspace));
+        assert_eq!(jobs.history(), PhotoJobHistory::Unreadable);
+        // Job actions on that history say why and where to check.
+        let id = "0".repeat(32);
+        for refused in [
+            jobs.status(query(&id)).unwrap_err(),
+            jobs.list(PhotoJobListRequest {
+                offset: 0,
+                limit: 1,
+            })
+            .unwrap_err(),
+            jobs.cancel(query(&id)).unwrap_err(),
+        ] {
+            assert_eq!(refused.code(), "jobs_unavailable");
+            let message = refused.to_string();
+            assert!(
+                message.contains("unsupported photograph job history format"),
+                "{message}"
+            );
+            assert!(
+                message.contains("the `status` tool reports photo_jobs"),
+                "{message}"
+            );
+        }
     }
 
     #[test]
