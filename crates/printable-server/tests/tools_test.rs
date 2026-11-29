@@ -8276,6 +8276,15 @@ async fn photo_depth_is_advertised_and_forwarded_only_when_the_worker_can_estima
     let (endpoint, seen, task) = fake_depth_worker().await;
     let server = recon_server(root.path(), &endpoint).await;
     assert!(head_offers_reconstruct(&server));
+    // The status tool reports the history the worker last gave.
+    let status = server
+        .invoke_tool(CallToolRequestParams::new("status"))
+        .await
+        .unwrap();
+    assert_eq!(
+        status.structured_content.unwrap()["photo_jobs"],
+        json!({"configured": true, "available": false}),
+    );
     let tool = advertised(&server).expect("photo is advertised");
     assert!(tool.output_schema.is_none());
     let output = jsonschema::validator_for(&Value::Object(

@@ -900,6 +900,11 @@ async fn mcp_handshake_lists_tools_calls_status_and_resources() {
         json!(false),
         "unconfined: {status}"
     );
+    assert_eq!(
+        status["photo_jobs"],
+        json!({"configured": false, "available": null, "reason": "not_configured"}),
+        "no photograph worker: {status}"
+    );
 
     // 5. tools/call unknown name — a JSON-RPC method-not-found error.
     let bad = json!({
