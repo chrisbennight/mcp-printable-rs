@@ -76,7 +76,7 @@ The masks file is read with the same restricted loader as the model and may
 be at most 4 MiB. Each region must be a list of integer vertex indices
 within the model, with a short lowercase name. Repeated indices are dropped,
 because the published lips region lists some vertices twice. The command's
-output lists the regions it stored, and the `models` action reports them for
+output lists the regions it stored, and the `head_read` `models` action reports them for
 each mounted model. All FLAME releases number their vertices the same way,
 so one masks file serves every release.
 
@@ -97,7 +97,7 @@ python3 scripts/flame_model_convert.py generic_model.pkl \
 
 Each file is read as a plain NumPy array, without unpickling, and may be at
 most 1 MiB. It must hold one displacement for each model vertex, each finite
-and under 5 cm. The command's output, and the `models` action for each
+and under 5 cm. The command's output, and the `head_read` `models` action for each
 mounted model, report `eyelids` true for a model that has them.
 
 ## What the converter checks
@@ -148,14 +148,16 @@ docker compose --env-file .dev/compose.env -f compose.yaml -f compose.flame.yaml
 The converted files must be readable by the container user.
 
 Each valid file loads once at startup, keyed by its `variant`. When no model
-loads, the `head` tool is not advertised. `status` lists the loaded models and
+loads, the `head` and `head_read` tools are not advertised. `status` lists the loaded models and
 any file that was skipped, with the reason.
 
-The `head` workflow has seven actions. `reconstruct` and `photo_to_bust` need
+The read-only `head_read` tool has one action, `models`, which lists the
+mounted variants, their basis sizes, whether each has a texture layout and the
+regions it was converted with.
+
+The `head` tool has six actions. `reconstruct` and `photo_to_bust` need
 the photograph worker and return `unavailable` until it is ready:
 
-- `models` lists the mounted variants, their basis sizes, whether each has a
-  texture layout and the regions it was converted with.
 - `create` adds a head mesh to the Blender scene.
 - `update` re-evaluates an existing head in place, keeping its triangles.
 - `export` writes the head to the workspace as an OBJ file without using

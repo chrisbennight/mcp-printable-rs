@@ -314,10 +314,11 @@ fn public_workflow_contracts_describe_actual_family_results() {
         json!({"action":"family_select","params":{"project_id":"parts","family_id":"brackets","variant_id":"long"}}),
     ] {
         let contract = crate::resources::contracts::read(
-            &format!(
-                "printable://contracts/project/{}",
-                request["action"].as_str().unwrap()
-            ),
+            &match request["action"].as_str().unwrap() {
+                // Part families are changed with `project` and read with `catalog`.
+                "family_put" => "printable://contracts/project/family_put".to_owned(),
+                action => format!("printable://contracts/catalog/{action}"),
+            },
             crate::tools::workflows::Availability::default(),
         )
         .unwrap();

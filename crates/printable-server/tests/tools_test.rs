@@ -1552,8 +1552,13 @@ async fn storage_actions_report_usage_and_preserve_live_and_retained_inputs() {
         } else {
             json!({})
         };
+        let tool = if action == "cleanup" {
+            "artifact"
+        } else {
+            "artifact_read"
+        };
         let call = printable_server::tools::workflows::resolve(
-            "artifact",
+            tool,
             json!({"action":action,"params":params}),
         )
         .unwrap();
@@ -1561,7 +1566,7 @@ async fn storage_actions_report_usage_and_preserve_live_and_retained_inputs() {
             .await
             .unwrap();
         let contract = printable_server::resources::contracts::read(
-            &format!("printable://contracts/artifact/{action}"),
+            &format!("printable://contracts/{tool}/{action}"),
             Default::default(),
         )
         .unwrap();
@@ -3311,9 +3316,15 @@ async fn artifact_workflow_results_match_the_discovered_output_contract() {
         json!({"action": "stat", "params": {"path": "sample.stl"}}),
         json!({"action": "list", "params": {}}),
     ] {
+        // Only `write` changes anything; the reads are offered by `artifact_read`.
+        let tool = if arguments["action"] == "write" {
+            "artifact"
+        } else {
+            "artifact_read"
+        };
         let contract = printable_server::resources::contracts::read(
             &format!(
-                "printable://contracts/artifact/{}",
+                "printable://contracts/{tool}/{}",
                 arguments["action"].as_str().unwrap()
             ),
             Default::default(),
@@ -3322,7 +3333,7 @@ async fn artifact_workflow_results_match_the_discovered_output_contract() {
         let validator = jsonschema::validator_for(&contract["outputSchema"]).unwrap();
         let result = server
             .invoke_tool(
-                CallToolRequestParams::new("artifact")
+                CallToolRequestParams::new(tool)
                     .with_arguments(arguments.as_object().unwrap().clone()),
             )
             .await
@@ -3484,7 +3495,7 @@ async fn artifact_stat_resolves_project_paths_without_calling_blender() {
     ws.write_artifact("projects/organic/source.blend", b"source", false)
         .unwrap();
     let query = |path: &str| {
-        CallToolRequestParams::new("artifact").with_arguments(
+        CallToolRequestParams::new("artifact_read").with_arguments(
             json!({"action": "stat", "params": {"project_id": "organic", "path": path}})
                 .as_object()
                 .unwrap()
@@ -3549,7 +3560,7 @@ async fn collections_group_projects_through_the_mcp_tools() {
     let grouped = grouped.structured_content.unwrap();
     assert_eq!(grouped["collection"]["project_count"], 2);
     let members = call(
-        "project",
+        "catalog",
         json!({"action": "list", "params": {"collection_id": "makera-z1"}}),
     )
     .await
@@ -6028,7 +6039,13 @@ fn head_server_in(
 }
 
 fn head_call(arguments: Value) -> CallToolRequestParams {
-    CallToolRequestParams::new("head").with_arguments(arguments.as_object().unwrap().clone())
+    // Listing the mounted variants is the only read, offered by `head_read`.
+    let tool = if arguments["action"] == "models" {
+        "head_read"
+    } else {
+        "head"
+    };
+    CallToolRequestParams::new(tool).with_arguments(arguments.as_object().unwrap().clone())
 }
 
 const HEAD_SCENE_STATE: &str =

@@ -406,6 +406,22 @@ pub enum CollectionRequest {
     Delete(DeleteParams),
 }
 
+crate::tools::workflows::routed_request! {
+    // The writing `collection` tool. Collections are read with `catalog`.
+    pub enum CollectionTool {
+        /// Create a collection, optionally with existing projects.
+        Write Create(CreateParams) => "printable_collection" as CollectionRequest::Create,
+        /// Rename or describe a collection.
+        Write Update(UpdateParams) => "printable_collection" as CollectionRequest::Update,
+        /// Put existing projects in a collection, all or none.
+        Write AddProjects(AddParams) => "printable_collection" as CollectionRequest::AddProjects,
+        /// Make projects in a collection ungrouped.
+        Write RemoveProjects(RemoveParams) => "printable_collection" as CollectionRequest::RemoveProjects,
+        /// Delete a collection; never its projects.
+        Write Delete(DeleteParams) => "printable_collection" as CollectionRequest::Delete,
+    }
+}
+
 /// A project named in a collection response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Member {
@@ -1013,10 +1029,22 @@ mod tests {
             .map_err(|error| ToolError::Validation(error.to_string()))?;
         let value = dispatch(workspace, request)?;
         // Every success matches the advertised output contract.
-        let schema = crate::tools::output::action_schema("collection", action).unwrap();
+        // Collections are read through `catalog`.
+        let schema = match action {
+            "get" | "list" => {
+                crate::tools::output::action_schema("catalog", &format!("collection_{action}"))
+            }
+            _ => crate::tools::output::action_schema("collection", action),
+        }
+        .unwrap();
         let validator = jsonschema::validator_for(&schema).unwrap();
         assert!(validator.is_valid(&value), "{action}: {value}");
-        let whole = Value::Object(crate::tools::output::schema("collection").as_ref().clone());
+        let tool = if matches!(action, "get" | "list") {
+            "catalog"
+        } else {
+            "collection"
+        };
+        let whole = Value::Object(crate::tools::output::schema(tool).as_ref().clone());
         assert!(jsonschema::validator_for(&whole).unwrap().is_valid(&value));
         Ok(value)
     }

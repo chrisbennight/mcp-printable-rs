@@ -29,7 +29,7 @@ in-flight publication failed; avoid automatically repeating an uncertain
 mutation. See the
 [incoming-file guide](../../docs/workflow-interface.md#incoming-files).
 Use project-relative paths for slicing and resolve workspace paths through
-`project.resolve` for tools that need them. STEP needs conversion through
+`catalog.resolve` for tools that need them. STEP needs conversion through
 `cad_build` before slicing. Do not open or replace a shared Blender scene merely
 to slice an existing model.
 
@@ -120,9 +120,9 @@ or material assignments matter.
 
 ## Select a baseline, then make relevant changes
 
-Use `slice.profiles` for printer, process and filament discovery. Filter process
+Use `slice_read.profiles` for printer, process and filament discovery. Filter process
 and filament choices by the exact printer profile. Select the matching nozzle
-profile rather than overriding its identity or compatibility. Use `slice.settings`
+profile rather than overriding its identity or compatibility. Use `slice_read.settings`
 to inspect resolved values, their profile or override origin, and native definitions
 in the appropriate category; follow pagination for the settings needed. A null
 profile value is unspecified. A separately reported native default does not prove
@@ -157,7 +157,7 @@ style and settings; do not adopt a blanket prohibition from one experiment.
 
 ### OrcaSlicer 2.5 overrides
 
-Use these trials only when `slice.settings` lists the required keys and choices
+Use these trials only when `slice_read.settings` lists the required keys and choices
 for the selected profiles and packaged engine. Skip these examples on a release
 whose settings catalog lacks the keys. Prepare the unchanged baseline
 and each trial into separate output directories with the same source, layout,
@@ -374,14 +374,14 @@ material indices; slicing is not automatic material assignment. Keep the existin
 source/provenance chain and link a compatible `design_record` when available.
 Choose a work budget appropriate to the model.
 
-Retain the returned handle and inspect `slice.status` until terminal. After a
+Retain the returned handle and inspect `slice_read.status` until terminal. After a
 lost response, inspect that same output directory instead of submitting again.
 Read native warnings and failures; an unknown outcome is not permission to replay.
 Use the completed summary for package, plate and material identity, and retained
 `settings.json` for full resolved profile settings.
 
 If Orca rejects a Bambu Studio 3MF with `raft_first_layer_expansion: -1`,
-Bambu's `-1` means auto. Query the selected process with `slice.settings`. If
+Bambu's `-1` means auto. Query the selected process with `slice_read.settings`. If
 the setting's `value` is null, use `definition.default.value` (2 mm in Orca
 2.5.1). If the failed run's `settings.json` lacked that value, retry with it as a
 string in `process.overrides.raft_first_layer_expansion`.

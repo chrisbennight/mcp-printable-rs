@@ -252,6 +252,28 @@ pub enum SliceRequest {
     Compare(Box<comparison::CompareParams>),
 }
 
+crate::tools::workflows::routed_request! {
+    // The read-only `slice_read` tool.
+    pub enum SliceReadTool {
+        Read Profiles(ProfileQuery) => "printable_slice" as SliceRequest::Profiles,
+        Read Settings(profiles::SettingsQuery) => "printable_slice" as SliceRequest::Settings,
+        Read Status(SliceHandle) => "printable_slice" as SliceRequest::Status,
+        Read InspectPaint(paint::InspectPaintParams) => "printable_slice" as SliceRequest::InspectPaint,
+    }
+}
+
+crate::tools::workflows::routed_request! {
+    // The writing `slice` tool. Every action saves files or stops work.
+    pub enum SliceTool {
+        Write Prepare(Box<PrepareParams>) => "printable_slice" as SliceRequest::Prepare,
+        Write Cancel(SliceHandle) => "printable_slice" as SliceRequest::Cancel,
+        Write Review(review::ReviewParams) => "printable_slice" as SliceRequest::Review,
+        Write Capture(capture::CaptureParams) => "printable_slice" as SliceRequest::Capture,
+        Write InspectLayout(layout::InspectParams) => "printable_slice" as SliceRequest::InspectLayout,
+        Write Compare(Box<comparison::CompareParams>) => "printable_slice" as SliceRequest::Compare,
+    }
+}
+
 struct Active {
     output: String,
     state: Value,

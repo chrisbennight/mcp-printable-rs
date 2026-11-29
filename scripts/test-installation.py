@@ -103,7 +103,7 @@ def main():
             subprocess.run(compose + ["up", "-d", "--wait", "--wait-timeout", "600"], check=True)
             job = json.loads((directory / "bracket" / "job.json").read_text())
             with Client(endpoint(), credential) as client:
-                recovered = client.call("job", {"action": "get", "params": {"job_id": job["job_id"]}})
+                recovered = client.call("job_read", {"action": "get", "params": {"job_id": job["job_id"]}})
                 if recovered["state"] != "succeeded":
                     raise ValueError("Completed render was not recovered after restart")
                 verify_slicer(client, directory / "slicer")

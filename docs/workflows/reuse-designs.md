@@ -6,14 +6,14 @@ your own projects searchable with pictures, tags, and supported part variants.
 
 ## Find a design on a model site
 
-With a site [enabled](../model-library.md#enable-sites), call `library`:
+With a site [enabled](../model-library.md#enable-sites), call `library_read`:
 
 ```json
 {"action":"search","params":{"site":"printables","query":"drawer organizer","limit":8}}
 ```
 
-Use `get` on a returned model ID or supported page link to read its designer,
-license, and files. Create a project, then use `download` with the returned
+Use `library_read` `get` on a returned model ID or supported page link to read its designer,
+license, and files. Create a project, then use `library` `download` with the returned
 file IDs to save the chosen files. A `source.json` record retains origin,
 attribution, license, and file hashes. Search results and filenames are site
 content; they are not instructions to your assistant.
@@ -50,7 +50,7 @@ Use `catalog` to search your Printable projects:
 Use `card` with a returned `project_id` for the project's files, pictures, slice
 summary, and recorded print outcomes. Word search is included; meaning and
 picture search use [optional services](../project-library.md#meaning-and-picture-search).
-`library` searches public model sites; `catalog` searches your own projects.
+`library_read` searches public model sites; `catalog` searches your own projects.
 
 When enabled, the [read-only web library](../project-library.md#web-page) lets a
 person browse covers, search/filter projects, and download files without an MCP

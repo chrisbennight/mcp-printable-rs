@@ -172,8 +172,8 @@ checks. Use it for previews.
 ### Results and the cache
 
 The first request for a photograph and settings returns a `job_id`. Follow it
-with `status`, find it with `list` and stop it with `cancel`, as for object
-jobs. The job downloads any model files it needs, waits for the GPU, runs the
+with `photo_read` `status`, find it with `photo_read` `list` and stop it with
+`photo` `cancel`, as for object jobs. The job downloads any model files it needs, waits for the GPU, runs the
 models one at a time in one process, freeing each before loading the next,
 and publishes the result. The whole run must finish within
 `PRINTABLE_RECON_GEOMETRY_TIMEOUT_SECONDS` for each model it loads. A run that
@@ -269,7 +269,7 @@ The relief reads a shallow-subject analysis of the photograph, with the
 [recommended](#recommendations) Depth Anything 3 mono large depth. When that
 analysis is not yet cached, the response is the analysis job and a `next`
 instruction instead of a relief:
-follow the job with `status`, and repeat the same request once it succeeds,
+follow the job with `photo_read` `status`, and repeat the same request once it succeeds,
 which then reads the analysis from its cache. Give `analysis`, the `cache.key`
 of a finished analysis, in place of `image` to use one directly. A relief from
 `analysis` does not use the photograph worker, so it runs even when `status`

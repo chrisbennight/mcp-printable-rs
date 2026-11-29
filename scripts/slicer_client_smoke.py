@@ -54,7 +54,7 @@ def run(client, output):
             or measurement["requirements"]["criteria"]["envelope"]["status"] != "passed"):
         raise ValueError("Native CAD measurement did not retain its revision and scoped requirements")
     printer = "Bambu Lab X1 Carbon 0.4 nozzle"
-    profiles = call("slice", "profiles", {"category": "process", "printer": printer,
+    profiles = call("slice_read", "profiles", {"category": "process", "printer": printer,
                                            "query": "0.20mm Standard"})
     if profiles["total"] < 1:
         raise ValueError("Native process profiles are unavailable through MCP")
@@ -68,7 +68,7 @@ def run(client, output):
     deadline = time.monotonic() + 360
     while state["status"] == "running" and time.monotonic() < deadline:
         time.sleep(0.5)
-        state = call("slice", "status", handle)
+        state = call("slice_read", "status", handle)
     if state["status"] != "completed":
         raise ValueError("Public MCP slice did not complete")
     if state["setup"]["build_plate"] != "Textured PEI Plate":
@@ -138,7 +138,7 @@ def run(client, output):
     verify_camera_replay(replay["camera"], capture["camera"])
     if replay["image_sha256"] != capture["image_sha256"]:
         raise ValueError("Resolved Orca camera does not replay through public MCP")
-    current = call("slice", "status", handle)
+    current = call("slice_read", "status", handle)
     if current["artifacts"] != state["artifacts"] or current["provenance"] != state["provenance"]:
         raise ValueError("Layout capture changed completed preparation artifacts")
     print("SLICER_CLIENT_OK: native preparation, hashed downloads, toolpath review, layout capture and replay", flush=True)
@@ -147,7 +147,7 @@ def run(client, output):
 def verify_restored(client, output, phase="restored"):
     handle = json.loads((output / "handle.json").read_text())
     original = json.loads((output / "state.json").read_text())
-    state = client.call("slice", {"action": "status", "params": handle})
+    state = client.call("slice_read", {"action": "status", "params": handle})
     if (state["status"] != "completed" or state["artifacts"] != original["artifacts"]
             or state["provenance"] != original["provenance"]):
         raise ValueError("Completed slice artifacts changed after recovery")

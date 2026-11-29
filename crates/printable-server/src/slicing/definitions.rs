@@ -87,7 +87,7 @@ impl Definition {
             };
             if !valid {
                 return Err(ToolError::Validation(format!(
-                    "{key} violates the packaged Orca setting definition; inspect slice.settings"
+                    "{key} violates the packaged Orca setting definition; inspect slice_read.settings"
                 )));
             }
         }

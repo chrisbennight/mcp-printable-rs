@@ -104,6 +104,24 @@ pub enum CadRequest {
     Cancel(BuildHandle),
 }
 
+crate::tools::workflows::routed_request! {
+    // The read-only `cad_build_read` tool.
+    pub enum CadBuildReadTool {
+        Read Status(BuildHandle) => "printable_cad_build" as CadRequest::Status,
+    }
+}
+
+crate::tools::workflows::routed_request! {
+    // The writing `cad_build` tool.
+    pub enum CadBuildTool {
+        Write Model(BuildParams) => "printable_cad_build" as CadRequest::Model,
+        Write ImportStep(ImportParams) => "printable_cad_build" as CadRequest::ImportStep,
+        Write Inspect(inspection::InspectParams) => "printable_cad_build" as CadRequest::Inspect,
+        Write Export(inspection::InspectParams) => "printable_cad_build" as CadRequest::Export,
+        Write Cancel(BuildHandle) => "printable_cad_build" as CadRequest::Cancel,
+    }
+}
+
 impl CadRequest {
     fn parts(&self) -> Result<(&str, std::borrow::Cow<'_, BuildParams>), ToolError> {
         Ok(match self {
@@ -226,14 +244,15 @@ pub async fn forward(
         .await
         .map_err(|_| {
             ToolError::Cad(
-                "CAD connection failed; query cad_build.status with the same project_id and output_dir before deciding whether to submit again".into(),
+                "CAD connection failed; query cad_build_read.status with the same project_id and output_dir before deciding whether to submit again".into(),
             )
         })?;
     let status = response.status();
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| {
         ToolError::Cad(
-            "CAD response interrupted; query cad_build.status with the same build handle".into(),
+            "CAD response interrupted; query cad_build_read.status with the same build handle"
+                .into(),
         )
     })? {
         bytes.extend_from_slice(&chunk);
@@ -318,7 +337,7 @@ impl CadWorker {
         let (_, params) = request.parts()?;
         let background = params.background;
         let permit = Arc::clone(&self.admission).try_acquire_owned().map_err(|_| {
-            ToolError::Cad("CAD worker is busy; no build was admitted. Inspect your active build with cad_build.status before submitting another revision".into())
+            ToolError::Cad("CAD worker is busy; no build was admitted. Inspect your active build with cad_build_read.status before submitting another revision".into())
         })?;
         let handle = BuildHandle {
             project_id: params.project_id.clone(),
@@ -328,7 +347,7 @@ impl CadWorker {
             "execution_timeout_seconds":params.timeout_seconds,"cancel_requested":false,"progress":null});
         let mut active = self.active.lock().await;
         if !self.workspace.create_public_directory(&output)? {
-            return Err(ToolError::Cad("build directory already exists; query cad_build.status, then use a new output_dir for a revision".into()));
+            return Err(ToolError::Cad("build directory already exists; query cad_build_read.status, then use a new output_dir for a revision".into()));
         }
         self.workspace.write_generated_bytes(
             &format!("{output}/request.json"),
@@ -1334,7 +1353,7 @@ mod tests {
         );
         assert_eq!(reopened.status(handle(), false).await.unwrap(), done);
         let schema = crate::resources::contracts::read(
-            "printable://contracts/cad_build/status",
+            "printable://contracts/cad_build_read/status",
             Default::default(),
         )
         .unwrap();
@@ -1526,7 +1545,7 @@ while True: time.sleep(0.02)
                 .contains("native stderr before timeout")
         );
         let contract = crate::resources::contracts::read(
-            "printable://contracts/cad_build/status",
+            "printable://contracts/cad_build_read/status",
             crate::tools::workflows::Availability::default(),
         )
         .unwrap();
@@ -1586,7 +1605,7 @@ while True: time.sleep(0.02)
             "kept"
         );
         let schema = crate::resources::contracts::read(
-            "printable://contracts/cad_build/status",
+            "printable://contracts/cad_build_read/status",
             Default::default(),
         )
         .unwrap();
@@ -1710,7 +1729,7 @@ while True: time.sleep(0.02)
         assert_eq!(state["history"], "legacy_report");
         assert_eq!(state["result"], report);
         let contract = crate::resources::contracts::read(
-            "printable://contracts/cad_build/status",
+            "printable://contracts/cad_build_read/status",
             Default::default(),
         )
         .unwrap();
@@ -1812,7 +1831,7 @@ while True: time.sleep(0.02)
         assert_eq!(state["status"], "completed");
         assert_eq!(state["result"], revised);
         let status_contract = crate::resources::contracts::read(
-            "printable://contracts/cad_build/status",
+            "printable://contracts/cad_build_read/status",
             Default::default(),
         )
         .unwrap();

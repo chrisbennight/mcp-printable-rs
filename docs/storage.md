@@ -1,6 +1,6 @@
 # Storage accounting and cleanup
 
-Call `artifact` with `{"action":"usage","params":{}}` to inspect logical file
+Call `artifact_read` with `{"action":"usage","params":{}}` to inspect logical file
 bytes, the configured budget, unused live reservations, and totals by project
 and artifact class. `charged_bytes` adds logical bytes and unused reservations;
 the same bytes in a managed temporary directory are not counted twice.
@@ -68,9 +68,9 @@ temporary directory is disposable when unowned; it never serves as a retained
 revision, checkpoint, job result, or delivery record. Normal owner release
 attempts cleanup. Failure leaves the directory available for reconciliation.
 
-Call `artifact` with `{"action":"cleanup_preview","params":{}}`. Each entry
+Call `artifact_read` with `{"action":"cleanup_preview","params":{}}`. Each entry
 contains an identifier, observed bytes, and a reason for `protected` or
-`pending`. To remove selected pending entries, use
+`pending`. To remove selected pending entries, call `artifact` with
 `{"action":"cleanup","params":{"ids":["<identifier from preview>"]}}`.
 Identifiers are validated before deletion. A preview grants no deletion right:
 cleanup acquires the shared controller lock and checks live ownership again.

@@ -5,7 +5,8 @@ description, tags, when it was created and last changed, and a cover picture.
 Slices add a summary of what they were sliced for, and print records keep how
 each print ended. The read-only `catalog` tool reads the library: `card`
 gathers these records into one library card, `search` finds projects by their
-cards, and `status` reports the search index. The `project` tool changes the
+cards, `status` reports the search index, and `get` reads one project's stored
+record. The `project` tool changes the
 records with `update` and `cover`, and updates the index with `reindex`. An
 optional read-only [web page](#web-page) shows the cards to people. Read
 `printable://contracts/project/update`, `printable://contracts/project/cover`,
@@ -153,8 +154,8 @@ busy slicer or render worker.
 
 ## Slice summaries
 
-A completed slice records `summary.json` beside its outputs, and `slice status`
-returns it. The [slicing guide](slicing.md) lists its contents and how older
+A completed slice records `summary.json` beside its outputs, and `slice_read`
+`status` returns it. The [slicing guide](slicing.md) lists its contents and how older
 slices are summarised.
 
 ## Library cards

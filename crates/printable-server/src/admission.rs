@@ -80,24 +80,17 @@ fn acquire(semaphore: &Arc<Semaphore>) -> Option<WorkPermit> {
 }
 
 fn is_control_tool(params: &Value) -> bool {
-    params["name"] == "status"
-        || (params["name"] == "job"
-            && matches!(
-                params["arguments"]["action"].as_str(),
-                Some("get" | "list" | "cancel")
-            ))
-        || (matches!(params["name"].as_str(), Some("cad_build" | "slice"))
-            && matches!(
-                params["arguments"]["action"].as_str(),
-                Some("status" | "cancel")
-            ))
-        || (params["name"] == "print"
-            && matches!(
-                params["arguments"]["action"].as_str(),
-                Some("status" | "cancel" | "pause" | "stop")
-            ))
-        || (params["name"] == "printer" && params["arguments"]["action"] == "status")
-        || (params["name"] == "artifact" && params["arguments"]["action"] == "transfer_status")
+    let action = params["arguments"]["action"].as_str();
+    match params["name"].as_str() {
+        Some("status") => true,
+        Some("job_read") => matches!(action, Some("get" | "list")),
+        Some("cad_build_read" | "slice_read") => action == Some("status"),
+        Some("job" | "cad_build" | "slice") => action == Some("cancel"),
+        Some("printer") => action == Some("status"),
+        Some("print") => matches!(action, Some("record_status" | "cancel" | "pause" | "stop")),
+        Some("artifact_read") => action == Some("transfer_status"),
+        _ => false,
+    }
 }
 
 /// Keep a second owner until response data finishes or the client disconnects.
@@ -134,19 +127,19 @@ mod tests {
             .collect();
         for (name, action) in [
             ("status", ""),
-            ("job", "get"),
-            ("job", "list"),
+            ("job_read", "get"),
+            ("job_read", "list"),
             ("job", "cancel"),
-            ("cad_build", "status"),
+            ("cad_build_read", "status"),
             ("cad_build", "cancel"),
-            ("slice", "status"),
+            ("slice_read", "status"),
             ("slice", "cancel"),
-            ("print", "status"),
+            ("print", "record_status"),
             ("print", "cancel"),
             ("print", "pause"),
             ("print", "stop"),
             ("printer", "status"),
-            ("artifact", "transfer_status"),
+            ("artifact_read", "transfer_status"),
         ] {
             assert!(
                 admission.request(&call(name, action)).is_some(),

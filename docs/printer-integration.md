@@ -4,8 +4,8 @@ For the complete path through OrcaSlicer preparation to sending and starting a
 print, see [Slice, review, and send a print](workflows/model-to-printer.md).
 This page covers configuring Bambuddy and interpreting printer results.
 
-Printable exposes the `printer` and `print` workflows through the same
-authenticated MCP endpoint as modeling. Bambuddy provides device observations,
+Printable exposes the read-only `printer` workflow and the writing `print`
+workflow through the same authenticated MCP endpoint as modeling. Bambuddy provides device observations,
 library records, materials, queue management and physical control. It remains
 responsible for authoritative dispatch and scheduling.
 
@@ -28,7 +28,7 @@ the operator's configuration, not this repository.
 
 Read `printable://printing/workflow-v1` before physical printing. Discover a
 selected action using `printable://contracts/printer/status` or
-`printable://contracts/print/review`. Typed inputs and output schemas preserve
+`printable://contracts/printer/file_review`. Typed inputs and output schemas preserve
 known backend fields without forwarding arbitrary requests or raw bodies.
 Status defaults to a compact summary. Selected status sections, record detail
 and paginated materials/history provide richer information on demand. Unknown

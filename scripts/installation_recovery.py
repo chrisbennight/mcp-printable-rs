@@ -54,7 +54,7 @@ def exercise(config, compose_file, fixture_dir, server_image, blender_image, cre
     subprocess.run(compose + ["up", "-d", "--wait", "--wait-timeout", "600"], check=True)
     restored_video = fixture_dir / "restored.mp4"
     with Client(endpoint(), credential) as client:
-        recovered = client.call("job", {"action": "get", "params": {"job_id": job["job_id"]}})
+        recovered = client.call("job_read", {"action": "get", "params": {"job_id": job["job_id"]}})
         if recovered["state"] != "succeeded":
             raise ValueError("Restored job did not retain its completed state")
         client.download(artifacts["video"]["path"], restored_video)

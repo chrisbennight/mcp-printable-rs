@@ -99,6 +99,23 @@ pub enum LibraryRequest {
     SignIn(SignInParams),
 }
 
+crate::tools::workflows::routed_request! {
+    // The read-only `library_read` tool: finding designs on public model sites.
+    pub enum LibraryReadTool {
+        Read Search(SearchParams) => "printable_library" as LibraryRequest::Search,
+        Read Get(GetParams) => "printable_library" as LibraryRequest::Get,
+    }
+}
+
+crate::tools::workflows::routed_request! {
+    // The writing `library` tool: saving designs into a project.
+    pub enum LibraryTool {
+        Write Download(DownloadParams) => "printable_library" as LibraryRequest::Download,
+        /// Sign in to the server's Bambu Lab account for MakerWorld downloads.
+        Write SignIn(SignInParams) => "printable_library" as LibraryRequest::SignIn,
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SignInParams {

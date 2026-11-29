@@ -1788,6 +1788,16 @@ fn publish_annotations() -> ToolAnnotations {
         .open_world(false)
 }
 
+/// Writes only new files and refuses to replace an existing one, so nothing
+/// already present is changed or lost.
+fn additive_annotations() -> ToolAnnotations {
+    ToolAnnotations::new()
+        .read_only(false)
+        .destructive(false)
+        .idempotent(false)
+        .open_world(false)
+}
+
 fn code_annotations() -> ToolAnnotations {
     ToolAnnotations::new()
         .read_only(false)
@@ -1816,9 +1826,19 @@ fn reindex_annotations() -> ToolAnnotations {
         .open_world(true)
 }
 
-/// The user's project library: reads only, but a search may ask a configured
-/// embeddings or re-ranking service.
-fn catalog_annotations() -> ToolAnnotations {
+/// Writes, and may send workspace data to an outside service: the project
+/// tool's reindex may reach a configured embeddings service.
+fn write_open_world() -> ToolAnnotations {
+    ToolAnnotations::new()
+        .read_only(false)
+        .destructive(true)
+        .idempotent(false)
+        .open_world(true)
+}
+
+/// Reads only, but may ask an outside service: a configured embeddings or
+/// re-ranking service for the project library, or public model sites.
+fn read_only_open_world() -> ToolAnnotations {
     ToolAnnotations::new()
         .read_only(true)
         .destructive(false)
@@ -1925,7 +1945,7 @@ pub const TOOLS: &[ToolDef] = &[
         name: "printable_project_search",
         description: "Find projects in the derived search index by words, meaning or a picture, filters and sort order, returning concise or full library cards.",
         schema: schema_of::<crate::projects::index::SearchParams>,
-        annotations: catalog_annotations,
+        annotations: read_only_open_world,
     },
     ToolDef {
         name: "printable_project_card",

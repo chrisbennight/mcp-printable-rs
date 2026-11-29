@@ -55,12 +55,15 @@ nonblank thumbnail relationships, retained geometry, G-code, and build-plate set
 It also slices for the two-nozzle H2D with two filaments loaded, and checks
 process and filament overrides, slot colours and vendor subfolder profiles.
 
-Read `printable://contracts/slice/{action}` for exact request parameters.
+The `slice` tool prepares, reviews, captures, inspects, compares and cancels.
+The read-only `slice_read` tool holds `profiles`, `settings`, `status` and `inspect_paint`.
+Read `printable://contracts/slice/{action}` or
+`printable://contracts/slice_read/{action}` for exact request parameters.
 For uploaded-model preparation and profile choices, load
 [`prepare-fdm-print`](../skills/prepare-fdm-print/SKILL.md) through `skill.get`.
 The [preparation guide](fdm-preparation.md) describes the workflow, evidence
 behind its decisions, and capabilities that still need native support.
-Use `profiles` to find printer, process and filament profiles, and `settings` to
+Use `slice_read` `profiles` to find printer, process and filament profiles, and `settings` to
 inspect inherited settings before preparing a slice. Profiles come from the BBL
 collection, including its vendor subfolders such as Polymaker and the P1P
 variants. Search for `Fiberon` to find the Polymaker Fiberon presets by their
@@ -145,7 +148,7 @@ all plates); it does not select the build surface. Material ordering must match
 the input's filament indices. Slicing is not automatic material assignment.
 
 Preparation snapshots the source and retains resolved settings, progress, logs,
-state and output hashes. Poll `status` using the same project and output directory;
+state and output hashes. Poll `slice_read` `status` using the same project and output directory;
 do not submit the same operation again after a connection timeout. The worker
 admits one preparation or review at a time. `cancel` requests cancellation of
 active work. A restarted worker retains completed results and reports unfinished
@@ -153,7 +156,7 @@ work as interrupted; it never silently resumes or replays it.
 
 ### Source and final layout evidence
 
-`inspect_paint` accepts a project-relative 3MF and returns its source hash and
+`slice_read` `inspect_paint` accepts a project-relative 3MF and returns its source hash and
 the support, seam, material and fuzzy-skin paint reported by OrcaSlicer.
 Painted volumes use one-based object and volume indices. The category flags
 describe the full project, including volumes omitted from the response. A facet

@@ -32,14 +32,14 @@ describes every result the tool can return. Contract resources
 for printer workflows also describe the rejected-call envelope, including typed
 filament deficits and validation fields. Rejections retain the MCP `isError`
 flag; other failures may use the general error envelope.
-An action contract carries that action's own MCP annotations when the
-operation behind it declares them, so `printable://contracts/job/list` reports
-a read-only action although the `job` tool can submit and cancel work.
-`annotations_scope` is `action` in that case and `tool` when the contract
-repeats the tool-wide annotations because the operation declares none of its
-own. A tool that passes the whole request to one operation reports `tool` scope
-for every action, unless that operation is declared read-only, as the `skill`
-reader is. `tools/list` keeps the tool-wide annotations.
+Each tool holds only read-only actions or only writing actions, so the
+annotations in `tools/list` are true for every action of that tool. An action
+contract carries that action's own MCP annotations when the operation behind it
+declares them; `annotations_scope` is `action` in that case and `tool` when the
+contract repeats the tool-wide annotations because the operation declares none
+of its own. A tool that passes the whole request to one operation reports
+`tool` scope for every action, unless that operation is declared read-only, as
+the `skill` reader is.
 Optional fields of a request's parameter objects are advertised without
 `null` as a value: leave one out to use its default. A field that used to list
 `null` still accepts it, and the server reads it as leaving the field out.
@@ -77,24 +77,53 @@ Existing handler-level range, state, and file checks still run before mutation.
 | `blender_execute` | Direct `code`, `timeout_seconds`, optional `context` and `expected_scene` |
 | `scene` | `open_project`, `attach_cad`, `clear`, `checkpoint`, `restore`, `import`, `export`, and `prepare_print` (rebuild a workspace STL as a checked printable solid without Blender; see [prepare a mesh for printing](mesh-assessment.md#prepare-a-mesh-for-printing)) |
 | `scad_build` | `mesh`, `image`, `section` |
-| `cad_build` | `inspect`, `export`, `model`, `import_step`, `status`, `cancel` |
-| `slice` | `profiles`, `settings`, `prepare`, `status`, `cancel`, `review` |
+| `cad_build` | `model`, `import_step`, `inspect`, `export`, `cancel` |
+| `cad_build_read` | `status` (read-only progress and results of a retained CAD build) |
+| `slice` | `prepare`, `cancel`, `review`, `capture`, `inspect_layout`, `compare` |
+| `slice_read` | `profiles`, `settings`, `status`, `inspect_paint` (read-only profile discovery, slice progress and 3MF paint inspection) |
 | `view` | `native`, `dimensions`, `section`, `overhangs` |
 | `render` | `scene`, `product`, `gallery`, `turntable` |
 | `compare_renders` | Existing direct image-comparison parameters |
 | `validate_mesh` | Existing direct mesh-validation parameters |
 | `analyze_assembly` | Existing direct assembly-analysis parameters |
 | `bake_texture` | Source STL, grayscale PNG, planar region, signed depth and new output STL |
-| `job` | `submit`, `get`, `list`, `artifacts`, `cancel` |
-| `project` | `create`, `get`, `list`, `resolve`, `files`, `update`, `cover`, `reindex`, `revise`, `revision`, `export_files`, `export_blender`, `family_put`, `family`, `families`, `family_select` |
-| `collection` | `create`, `get`, `list`, `update`, `add_projects`, `remove_projects`, `delete` (group projects into [collections](project-collections.md), like folders; a project is in at most one) |
-| `catalog` | `search`, `card`, `status` (read-only search of the user's own [project library](project-library.md); designs on model sites are found with `library`) |
-| `head` | `models`, `create`, `update`, `export`, `prepare_print`, `reconstruct` and `photo_to_bust`, which return `unavailable` until the reconstruction worker is ready; advertised only when FLAME models are mounted |
-| `photo` | [`lithophane`](lithophanes.md) (a backlit lithophane or attenuation test strip STL, preview and report, on the CPU), `depth` (relative depth and surface normals from a photograph), `object` (an object's shape from a photograph, as an STL), `analyze` (cached depth, normals, subject mask, focal length and confidence for one photograph), `relief` (a checked relief STL, 16-bit heightmap and report from an analysis; one that starts from a photograph needs the geometry models, and one from a finished analysis's cache key runs without them), [`compare`](validation.md) (measures of maps and meshes against each other, an analysis and its photograph, or a synthetic scene, offered with `analyze`), and retained job `status`, `list` and `cancel`; always advertised with every action; an action the photograph worker cannot serve yet returns `unavailable`. Each needs a usable [depth model](photo-depth.md), an available [object generator](photo-object.md), including TRELLIS.2 configured for first-use downloads, configured [geometry models](photo-geometry.md#analyse-a-photograph), or retained job history for job management |
-| `library` | `search`, `get`, `download` (find designs on public model sites and save their files into a project), `sign_in` (finish a MakerWorld sign-in with a code from the user); advertised only when [model sites](model-library.md) are enabled |
-| `printer` | `list`, `status`, `refresh_status`, `materials`, `history`, `snapshot` |
-| `print` | `import`, `review`, `stage`, `list`, `history`, `status`, `start`, `update`, `control`, `cancel`, `pause`, `resume`, `stop`, `clear_plate` |
-| `artifact` | `stat`, `list`, `read`, `write`, `publish`, `ingest`, `transfer_status`, `upload_begin`, `upload_chunk`, `upload_commit`, `usage`, `cleanup_preview`, `cleanup` |
+| `job` | `submit`, `cancel` |
+| `job_read` | `get`, `list`, `artifacts` (read-only render job progress and outputs) |
+| `project` | `create`, `update`, `cover`, `reindex`, `revise`, `export_files`, `export_blender`, `family_put` |
+| `collection` | `create`, `update`, `add_projects`, `remove_projects`, `delete` (group projects into [collections](project-collections.md), like folders; a project is in at most one) |
+| `catalog` | `search`, `card`, `status`, `get`, `list`, `resolve`, `files`, `revision`, `family`, `families`, `family_select`, `collection_get`, `collection_list` (read-only access to the user's own [project library](project-library.md), projects and collections; designs on model sites are found with `library_read`) |
+| `head` | `create`, `update`, `export`, `prepare_print`, `reconstruct` and `photo_to_bust`, which return `unavailable` until the reconstruction worker is ready; advertised only when FLAME models are mounted |
+| `head_read` | `models` (read-only list of loaded FLAME models); advertised only when FLAME models are mounted |
+| `photo` | [`lithophane`](lithophanes.md) (a backlit lithophane or attenuation test strip STL, preview and report, on the CPU), `depth` (relative depth and surface normals from a photograph), `object` (an object's shape from a photograph, as an STL), `analyze` (cached depth, normals, subject mask, focal length and confidence for one photograph), `relief` (a checked relief STL, 16-bit heightmap and report from an analysis; one that starts from a photograph needs the geometry models, and one from a finished analysis's cache key runs without them), [`compare`](validation.md) (measures of maps and meshes against each other, an analysis and its photograph, or a synthetic scene, offered with `analyze`), and `cancel` for a retained job; always advertised with every action; an action the photograph worker cannot serve yet returns `unavailable`. Each needs a usable [depth model](photo-depth.md), an available [object generator](photo-object.md), including TRELLIS.2 configured for first-use downloads, configured [geometry models](photo-geometry.md#analyse-a-photograph), or retained job history for job management |
+| `photo_read` | `status`, `list` (read-only retained photograph jobs); always advertised. When the job history is not open yet, both return `jobs_unavailable` with the cause |
+| `library` | `download` (save a design's files from a public model site into a project), `sign_in` (finish a MakerWorld sign-in with a code from the user); advertised only when [model sites](model-library.md) are enabled |
+| `library_read` | `search`, `get` (read-only search of public model sites); advertised only when [model sites](model-library.md) are enabled |
+| `printer` | `list`, `status`, `refresh_status`, `materials`, `history`, `record_list`, `archive_list`, `file_review` (read-only printers, record and archive lists, and printer-ready file checks) |
+| `print` | `import`, `stage`, `start`, `update`, `control`, `cancel`, `pause`, `resume`, `stop`, `clear_plate`, `snapshot`, `record_status` (reads one print record and retains its queue observation as delivery evidence) |
+| `artifact` | `write`, `publish`, `ingest`, `upload_begin`, `upload_chunk`, `upload_commit`, `cleanup` |
+| `artifact_read` | `stat`, `list`, `read`, `transfer_status`, `usage`, `cleanup_preview` (read-only file metadata, contents, transfers and storage use) |
+
+### Moved actions
+
+Each tool holds only read-only or only writing actions. Callers written for the
+earlier catalog use these names instead; parameters and results are unchanged.
+
+| Earlier action | Current action |
+|---|---|
+| `printer.snapshot` | `print.snapshot` |
+| `print.list` | `printer.record_list` |
+| `print.history` | `printer.archive_list` |
+| `print.review` | `printer.file_review` |
+| `print.status` | `print.record_status` |
+| `project.get`, `list`, `resolve`, `files`, `family`, `families`, `family_select`, `revision` | `catalog` with the same action names |
+| `collection.get`, `collection.list` | `catalog.collection_get`, `catalog.collection_list` |
+| `library.search`, `library.get` | `library_read.search`, `library_read.get` |
+| `slice.profiles`, `settings`, `status`, `inspect_paint` | `slice_read` with the same action names |
+| `cad_build.status` | `cad_build_read.status` |
+| `job.get`, `list`, `artifacts` | `job_read` with the same action names |
+| `photo.status`, `photo.list` | `photo_read.status`, `photo_read.list` |
+| `head.models` | `head_read.models` |
+| `artifact.stat`, `list`, `read`, `usage`, `cleanup_preview`, `transfer_status` | `artifact_read` with the same action names |
 
 Mesh reports from `validate_mesh` and `scad_build` include a scoped
 `assessment`. See [mesh assessment](mesh-assessment.md) for checked criteria,
@@ -139,15 +168,16 @@ and [material-usage reads](https://github.com/maziggy/bambuddy/blob/v0.2.4.9/bac
 
 The `job` tool manages render execution; the `photo` tool manages its own retained
 object-generation and analysis jobs. The `upload` tool manages staged file transfer. Each
-identifier belongs to the tool that created it. Mixed-action
-tools with any mutating action use conservative mutating annotations for the
-whole tool; selecting a read action does not create a separate MCP
-authorization boundary. An action contract reports the action's own
-annotations when the operation behind it declares them (its
-`annotations_scope` is `action`); otherwise it repeats the tool's
-annotations, as for `project` actions such as `get`. Every `catalog` action only reads, so it is annotated
-read-only and idempotent; it is open-world because a search may ask a
-configured embeddings or re-ranking service.
+identifier belongs to the tool that created it, and its reads use the matching
+read-only tool: `job_read` for render jobs and `photo_read` for photograph
+jobs. A tool never mixes read-only and writing actions. Reads that sit beside
+writing actions have a read-only twin named `<tool>_read`, such as `slice_read`
+or `artifact_read`; `printer` and `catalog` are read-only themselves. The
+action argument is not an authorization boundary: a client that needs to limit
+writing should allow or deny whole tools. Every `catalog` action only reads, so
+it is annotated read-only and idempotent; it is open-world because a search may
+ask a configured embeddings or re-ranking service. `library_read` is open-world
+because it searches public model sites.
 
 [Render-worker isolation](render-worker.md) describes checkpoint execution and
 the migration from temporary live-session rendering to a separate worker.
@@ -216,7 +246,7 @@ requirements against its measurements.
 [Native slicing](slicing.md) converts project meshes or 3MF inputs into retained
 printer-ready packages and previews the actual generated toolpaths.
 
-Use `artifact` with `action: "stat"` to inspect one artifact without reading its
+Use `artifact_read` with `action: "stat"` to inspect one artifact without reading its
 contents, copying a snapshot, or enumerating a directory. Pass `params.path`
 as a workspace-relative path, or add `params.project_id` to resolve it within
 that existing project. The response retains the normalized workspace `path`,
@@ -248,7 +278,7 @@ shape. Additional operation-specific evidence remains available in those objects
 Text uses compact JSON; a host may still count both representations. Actual
 context usage must be measured in the consuming agent.
 
-Routine `job` queries use `action: "get"` with `params: {"job_id": "..."}`.
+Routine `job_read` queries use `action: "get"` with `params: {"job_id": "..."}`.
 They return progress, failure, cancellation, execution, and recovery information
 without repeating the saved specification or full mechanical report. Add
 `detail: true` inside `params` to retrieve the complete retained record, including
@@ -361,7 +391,7 @@ with a bounded retry policy. Cleanup retires the native entry, so later status
 may be unavailable rather than report a terminal cancellation. Only an explicit
 `cancelled: true` confirms cancellation; missing status does not confirm it.
 Cancellation never deletes a published workspace artifact. If an ingest response
-is lost, inspect the known destination using `artifact.stat`, then publish and
+is lost, inspect the known destination using `artifact_read.stat`, then publish and
 download the current artifact to compare its SHA-256 with the source. Matching
 size and hash establish the current bytes. A missing artifact or upload entry
 does not establish historical failure: publication might still be running or a
@@ -379,7 +409,7 @@ actual I/O and resource cleanup finish, even after those deadlines.
 Gateways can use the optional lifecycle methods named in the authorization's
 `lifecycle` object: `files/transferStatus` and `files/cancelUpload`, each with
 `{"uri": "<Printable-private URI>"}`. These are Printable extensions, not standard
-MCP methods. `artifact.transfer_status` continues to accept `params.uri` for the
+MCP methods. `artifact_read.transfer_status` continues to accept `params.uri` for the
 same private URI. Consumer clients should use their gateway's delivery handles
 rather than construct or retain Printable-private references.
 
@@ -427,8 +457,8 @@ compiled model so the selected geometry is consistent with mesh output.
 Use the `project` tool with `action: "create"` and `params` containing
 `project_id`, `name`, and optional `description`. Choose a stable identifier such
 as `sensor-enclosure`. Repeating the same creation returns the existing project;
-conflicting metadata returns an error instead of replacing it. The `get` and
-`list` actions discover projects after a server restart.
+conflicting metadata returns an error instead of replacing it. The `catalog`
+tool's `get` and `list` actions discover projects after a server restart.
 
 If a directory already exists without project metadata, creation requires
 `adopt_existing: true` to deliberately associate its files with the project.
@@ -436,13 +466,13 @@ A failed metadata write can leave the newly reserved directory behind; inspect
 it before retrying with adoption.
 
 Each result contains a workspace-relative `root`, such as
-`projects/sensor-enclosure`. The `resolve` action takes `project_id` and a
+`projects/sensor-enclosure`. The `catalog` `resolve` action takes `project_id` and a
 relative artifact `path`, for example `source/enclosure.scad`, and returns the
-workspace path accepted by artifact, OpenSCAD, and Blender tools. The `files`
-action lists a project's artifacts. Listings are bounded and report when the
+workspace path accepted by artifact, OpenSCAD, and Blender tools. The `catalog`
+`files` action lists a project's artifacts. Listings are bounded and report when the
 result limit is reached; get/resolve remain available by identifier.
 
-Use the `collection` tool to group related projects, and `project list` with
+Use the `collection` tool to group related projects, and `catalog` `list` with
 `collection_id` or `ungrouped` to list them. Collections never move project
 files; see [project collections](project-collections.md).
 

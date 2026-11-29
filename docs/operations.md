@@ -29,12 +29,12 @@ after changing its installation. `/healthz` remains process liveness; the
 container health checks use worker `/readyz`. Readiness is an observation, not
 a reservation or a guarantee that the next job will succeed.
 
-Use `job` actions `list` and `get` to inspect work before maintenance. Cancel
-unneeded jobs explicitly, then wait for their recorded terminal state. Running
+Use `job_read` actions `list` and `get` to inspect work before maintenance. Cancel
+unneeded jobs explicitly with `job` `cancel`, then wait for their recorded terminal state. Running
 cancellation is cooperative at a frame boundary. A lost connection or timeout
 does not prove that a scene mutation failed; inspect state before retrying.
-CAD builds have their own retained handles and are not render jobs in `job.list`.
-Use `cad_build.status` or `cad_build.cancel` with the original project and output
+CAD builds have their own retained handles and are not render jobs in `job_read.list`.
+Use `cad_build_read.status` or `cad_build.cancel` with the original project and output
 directory. Disconnecting a waiting client does not cancel admitted work. Keep
 output directories, including `state.json`, `report.json`, and `failure.json`;
 after a worker restart, unfinished state is reported as interrupted. Stop the
@@ -54,7 +54,7 @@ Background CAD builds and slicing return admission records before execution
 finishes. They are not held open by an HTTP request, so an idle HTTP drain can
 end while they are still running. Runtime teardown stops their owned native
 children; their retained state can remain unfinished. After restart,
-`cad_build.status` and `slice.status` report this state as `interrupted` rather
+`cad_build_read.status` and `slice_read.status` report this state as `interrupted` rather
 than replaying the operation or treating process exit as successful work.
 Completed reports and artifacts remain available. Check retained outputs before
 submitting work again, using a new output directory for a deliberate revision.
@@ -141,7 +141,7 @@ retain a live-scene restoration obligation and therefore a mutation fence.
 
 ## Storage and cleanup
 
-Use `artifact.usage` to inspect logical workspace bytes by project and artifact
+Use `artifact_read.usage` to inspect logical workspace bytes by project and artifact
 class, live temporary reservations, and accounting completeness. Configure
 `PRINTABLE_WORKSPACE_BUDGET_MIB` on the server to enable aggregate service
 admission limits. The server retains that policy for workers sharing its
@@ -158,7 +158,7 @@ limit, evicting terminal records first. Eviction does not delete their old
 frame and video files. Download grants expire automatically, but that expiry
 does not delete the original workspace artifact. Plan retention explicitly.
 
-`artifact.cleanup_preview` identifies abandoned managed temporary directories;
+`artifact_read.cleanup_preview` identifies abandoned managed temporary directories;
 `artifact.cleanup` rechecks ownership before deleting the selected identifiers.
 Live temporary inputs and all retained files remain protected. Failed removal
 stays pending until a later attempt confirms deletion. There is no automatic

@@ -73,7 +73,7 @@ reads rather than loading large models into memory.
 
 ## Browse and select
 
-`project families` searches a project's families using family names, categories,
+`catalog` `families` searches a project's families using family names, categories,
 descriptions, variant names and attribute values:
 
 ```json
@@ -85,14 +85,15 @@ Results contain family summaries rather than one card per variant. `total` and
 project's family definitions and supported workspace artifacts, independently
 of the search filter. Page limits are 1 to 100.
 
-Read the complete current definition with `family`, or include `revision` to
+Read the complete current definition with `catalog` `family`, or include `revision` to
 reopen a retained definition:
 
 ```json
 {"action":"family","params":{"project_id":"mounts","family_id":"brackets"}}
 ```
 
-Select with partial attributes to narrow the available choices:
+Select with `catalog` `family_select` and partial attributes to narrow the
+available choices:
 
 ```json
 {"action":"family_select","params":{"project_id":"mounts","family_id":"brackets","attributes":{"length":20}}}
@@ -164,6 +165,6 @@ quantities. Similar names do not prove fit. Printer, material and layer settings
 remain print-profile choices unless they actually change the design.
 
 Public request and response schemas are available at
-`printable://contracts/project/family_put`, `printable://contracts/project/family`,
-`printable://contracts/project/families` and
-`printable://contracts/project/family_select`.
+`printable://contracts/project/family_put`, `printable://contracts/catalog/family`,
+`printable://contracts/catalog/families` and
+`printable://contracts/catalog/family_select`.

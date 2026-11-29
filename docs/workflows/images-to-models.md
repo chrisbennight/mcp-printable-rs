@@ -67,7 +67,7 @@ photograph geometry models are configured:
 ```
 
 The first request returns the photograph's analysis job; follow it with
-`photo.status` and repeat the request once it succeeds. The result is a
+`photo_read.status` and repeat the request once it succeeds. The result is a
 binary STL, a 16-bit heightmap whose millimetre scale is in the report, and a
 report with the analysis models, settings, dimensions and printability checks.
 Presets are `plaque`, `coin`, `mold` (mirrored and inverted, inside a wall) and
@@ -128,8 +128,8 @@ side is set to `size_mm`; a single image cannot establish the original size.
 Hidden sides are invented. Thin structures, lettering, or ambiguous views can
 produce the wrong shape.
 
-The background request returns a `job_id`; use `photo.status` for that exact
-job, `photo.list` to find retained jobs, or `photo.cancel` to request cancellation.
+The background request returns a `job_id`; use `photo_read.status` for that exact
+job, `photo_read.list` to find retained jobs, or `photo.cancel` to request cancellation.
 TRELLIS.2 uses the same retained-job route with `model: "trellis2"` when configured.
 Compare alternatives by their geometry, not a promise that one backend is best
 for every subject.

@@ -33,7 +33,7 @@ def run(client, output):
             if time.monotonic() >= deadline:
                 raise TimeoutError("CAD smoke wait ended; retained build may still be running")
             time.sleep(0.2)
-            state = call("cad_build", "status", handle)
+            state = call("cad_build_read", "status", handle)
         if state["status"] != "completed":
             raise ValueError("CAD background build did not complete")
         result = state["result"]

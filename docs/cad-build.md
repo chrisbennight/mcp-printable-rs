@@ -27,8 +27,8 @@ build. It leaves Blender unchanged.
 }
 ```
 
-Inspection defaults to background admission. Use `status` or `cancel` with the
-returned build handle, as below; `background: false` waits synchronously.
+Inspection defaults to background admission. Use `cad_build_read` `status` or
+`cad_build` `cancel` with the returned build handle, as below; `background: false` waits synchronously.
 The positive `timeout_seconds` budget defaults to 600 seconds. The initial
 source import still loads the assembly; selecting a component does not promise
 partial STEP translation. Follow-up requests can reuse the returned native model.
@@ -189,9 +189,10 @@ measurement identity alongside its normal artifacts.
 ```
 
 `background: true` returns retained admission state and a `build` handle with
-`project_id` and `output_dir`. Query it with `cad_build` action `status`; a
-completed state includes the normal result in `result`. Use action `cancel`
-with the same handle to request cancellation. For example:
+`project_id` and `output_dir`. Query it with the read-only `cad_build_read`
+tool's `status` action; a completed state includes the normal result in
+`result`. Use the `cad_build` action `cancel` with the same handle to request
+cancellation. For example, pass this to `cad_build_read`:
 
 ```json
 {"action":"status","params":{"project_id":"enclosure","output_dir":"builds/revision-1"}}

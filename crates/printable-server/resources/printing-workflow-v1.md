@@ -1,9 +1,12 @@
 # Printer observation and physical printing
 
 Modeling, rendering and inspecting files do not require a printer or physical
-readiness answers. Printer integration is optional. Use `printer` for discovery,
-selected status sections, materials, history and project camera artifacts. Use
-`print` for prepared-file import, review, staged jobs, records and physical control.
+readiness answers. Printer integration is optional. The read-only `printer` tool
+covers discovery, selected status sections, materials, history, record and
+archive lists, and prepared-file review. The `print` tool changes things:
+prepared-file import, staged jobs, physical control, project camera snapshots,
+and `record_status`, which reads one print record and retains its queue
+observation as delivery evidence.
 Read a selected action schema through `printable://contracts/{tool}/{action}`.
 For visual print checks, load `inspect-printer-camera` through the `skill` tool
 with `action: "get"` and `params: {"name": "inspect-printer-camera"}`, or read
@@ -30,7 +33,7 @@ for a different surface. Review the toolpath with the slicer that produced it.
 ## Review, stage and start
 
 Import a project-relative printer-ready `.gcode.3mf`. Import does not print.
-Review the selected source, plate and target with `print.review`; inspect known,
+Review the selected source, plate and target with `printer.file_review`; inspect known,
 unknown and mismatched material, nozzle and model information. Default responses
 are compact; request selected sections or detail only when needed. Review is an
 observation, not a reservation or a guarantee of physical safety.
@@ -49,7 +52,8 @@ manual start and returns its effective setup.
 Inspect status before control, and start only with current physical readiness
 answers and an appropriate slice. Bambuddy owns scheduling and authoritative
 dispatch checks. Start acknowledgement is not print completion. Use printer
-status for physical observations and print status/history for job records.
+`status` for physical observations, `print.record_status` for one job record,
+and `printer.record_list` and `printer.archive_list` to list them.
 `clear_plate` acknowledges physical removal and may release queued automatic
 prints; never invoke it just to clear a software flag. Resume may cause motion.
 
@@ -75,5 +79,6 @@ acceptance does not prove that the printer resolved the condition.
 
 Caller authorization belongs to the gateway or authenticated MCP client boundary.
 Backend service credentials remain internal; they are not a second caller
-permission system. Tool-wide write annotations cover mixed actions and are not
-action-specific authorization rules.
+permission system. Each tool holds only read-only or only writing actions, so
+its annotations hold for every action; the action argument is not an
+authorization rule.

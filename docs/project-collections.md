@@ -17,7 +17,8 @@ design inside one project. The project page shows family categories under
 
 ## Group existing projects
 
-Create a collection and place projects in it in one request:
+The `collection` tool makes every change. Create a collection and place
+projects in it in one request:
 
 ```json
 {"action": "create", "params": {
@@ -61,13 +62,14 @@ never deletes a project.
 
 ## Read collections
 
-`list` returns one entry per collection, sorted by name: its ID, name,
+Collections are read with the read-only `catalog` tool. `collection_list`
+returns one entry per collection, sorted by name: its ID, name,
 description, project count, up to four sample projects by ID and name, and times. It also
-reports how many projects are in no collection. `get` returns one collection and
-its projects in project ID order, up to `limit` (100 by default).
+reports how many projects are in no collection. `collection_get` returns one
+collection and its projects in project ID order, up to `limit` (100 by default).
 
-The project tool reports each project's collection, or `null`, in `get`, `list`,
-`create` and `update`. `project list` accepts `collection_id` to list one
+Each project's collection, or `null`, is reported by `catalog` `get` and `list`
+and by `project` `create` and `update`. `catalog` `list` accepts `collection_id` to list one
 collection's projects, or `"ungrouped": true` to list projects in no collection;
 the filter applies before `limit`. `project create` accepts `collection_id` to
 start a new project in an existing collection. An unknown collection, or a
@@ -113,13 +115,13 @@ collections, and every project is ungrouped.
 If the file is damaged, or names a collection that does not exist, the server
 reports an error rather than guessing. Restore it from a backup, or remove it to
 start again with every project ungrouped. If a project's record is removed by
-hand while it is in a collection, `get` marks it `missing`, and `remove_projects`
+hand while it is in a collection, `collection_get` marks it `missing`, and `remove_projects`
 takes it out of the collection. A member whose record cannot be read is listed
 with a null name.
 
 Public request and response schemas are available at
-`printable://contracts/collection/create`, `printable://contracts/collection/get`,
-`printable://contracts/collection/list`, `printable://contracts/collection/update`,
+`printable://contracts/collection/create`, `printable://contracts/catalog/collection_get`,
+`printable://contracts/catalog/collection_list`, `printable://contracts/collection/update`,
 `printable://contracts/collection/add_projects`,
 `printable://contracts/collection/remove_projects` and
 `printable://contracts/collection/delete`.

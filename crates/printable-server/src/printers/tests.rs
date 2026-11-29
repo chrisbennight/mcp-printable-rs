@@ -137,28 +137,34 @@ async fn mcp_printer_pages_honor_large_counts_defaults_and_native_database_limit
             false,
         ),
         (
-            "print",
-            "list",
+            "printer",
+            "record_list",
             json!({"collection":"queue"}),
             "prints",
             false,
         ),
         (
-            "print",
-            "list",
+            "printer",
+            "record_list",
             json!({"collection":"library"}),
             "items",
             false,
         ),
         (
-            "print",
-            "list",
+            "printer",
+            "record_list",
             json!({"collection":"batches"}),
             "items",
             false,
         ),
-        ("print", "history", json!({"archive_id":1}), "items", false),
-        ("print", "history", json!({}), "archives", true),
+        (
+            "printer",
+            "archive_list",
+            json!({"archive_id":1}),
+            "items",
+            false,
+        ),
+        ("printer", "archive_list", json!({}), "archives", true),
         (
             "printer",
             "history",
@@ -421,6 +427,25 @@ async fn import_snapshots_project_bytes_and_uploads_once_on_a_current_thread_run
     backend.verify().await;
 }
 
+/// Every file under `root` with its bytes.
+fn workspace_files(
+    root: &std::path::Path,
+) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(&directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                files.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
 fn validate(name: &str, value: &Value) {
     let schema = output_schema(name);
     let validator = jsonschema::validator_for(&schema).unwrap();
@@ -547,6 +572,7 @@ async fn delivery_links_reviewed_bytes_to_acceptance_and_later_observations() {
             )
             .await
             .unwrap();
+        // Reading one record retains the observation, so `print` offers it.
         validate("print", &result);
         assert_eq!(result["delivery_evidence"]["execution"], execution);
         assert_eq!(
@@ -565,6 +591,18 @@ async fn delivery_links_reviewed_bytes_to_acceptance_and_later_observations() {
             }
             last = result["delivery_evidence"]["record"].clone();
         }
+    }
+    // The record reads `printer` offers leave retained evidence untouched.
+    get(&backend, "/api/v1/queue/", json!([job.clone()])).await;
+    let before = workspace_files(root.path());
+    for request in [
+        json!({"action":"list","params":{"collection":"queue"}}),
+        json!({"action":"review","params":{"source":{"kind":"queue","id":7}}}),
+    ] {
+        let _ = service
+            .control(serde_json::from_value(request).unwrap(), &ws)
+            .await;
+        assert_eq!(workspace_files(root.path()), before);
     }
     ws.write_artifact("projects/p/part.gcode.3mf", b"different", true)
         .unwrap();
@@ -754,10 +792,12 @@ async fn review_distinguishes_exact_variants_and_explicit_transparency_without_m
     let temp = tempfile::tempdir().unwrap();
     let ws = Arc::new(printable_workspace::Workspace::open(Some(temp.path()), None).unwrap());
     let review=service.control(serde_json::from_value(json!({"action":"review","params":{"source":{"kind":"library","id":9},"printer_id":1,"plate":1,"ams_mapping":[0,128],"flow_calibration":false,"options":{"preheat_override":"off"},"requirements":[{"slot_id":1,"product_name":"PLA Matte"},{"slot_id":1,"product_name":"Bambu PLA Basic"},{"slot_id":2,"subtype":"transparent","brand":"Example"}]}})).unwrap(),&ws).await.unwrap();
-    validate("print", &review);
-    let contract =
-        crate::resources::contracts::read("printable://contracts/print/review", Default::default())
-            .unwrap();
+    validate("printer", &review);
+    let contract = crate::resources::contracts::read(
+        "printable://contracts/printer/file_review",
+        Default::default(),
+    )
+    .unwrap();
     assert_eq!(contract["output_schema_scope"], "action");
     let selected = &contract["outputSchema"];
     assert!(
@@ -1077,11 +1117,16 @@ async fn staged_prints_with_auto_calibration_can_be_read_reviewed_and_started() 
     let temp = tempfile::tempdir().unwrap();
     let ws = Arc::new(printable_workspace::Workspace::open(Some(temp.path()), None).unwrap());
     let call = async |request: Value| {
+        // Record reads are offered by `printer`; `status` retains an observation, so `print` offers it.
+        let tool = match request["action"].as_str() {
+            Some("list" | "history" | "review") => "printer",
+            _ => "print",
+        };
         let result = service
             .control(serde_json::from_value(request).unwrap(), &ws)
             .await
             .unwrap();
-        validate("print", &result);
+        validate(tool, &result);
         result
     };
     for (options, nozzle_offset) in [
@@ -1147,7 +1192,7 @@ async fn print_records_preserve_options_requirements_and_run_identity() {
     let ws = Arc::new(printable_workspace::Workspace::open(Some(temp.path()), None).unwrap());
     for detail in [false, true] {
         let list = service.control(serde_json::from_value(json!({"action":"list","params":{"collection":"library","detail":detail,"limit":1}})).unwrap(),&ws).await.unwrap();
-        validate("print", &list);
+        validate("printer", &list);
         assert_eq!(list["items"].as_array().unwrap().len(), 1);
     }
     let queue = service
@@ -1187,7 +1232,7 @@ async fn print_records_preserve_options_requirements_and_run_identity() {
         )
         .await
         .unwrap();
-    validate("print", &runs);
+    validate("printer", &runs);
     assert_eq!(runs["items"][0]["id"], 10);
     assert_eq!(runs["items"][0]["archive_id"], 8);
     assert_eq!(runs["next_offset"], 1);

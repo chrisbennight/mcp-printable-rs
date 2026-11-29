@@ -103,6 +103,47 @@ pub enum PrintRequest {
     ClearPlate(PrinterId),
 }
 
+crate::tools::workflows::routed_request! {
+    // The read-only `printer` tool: printers and the print service's records.
+    pub enum PrinterTool {
+        Read List(ListParams) => "printable_printer" as PrinterRequest::List,
+        Read Status(observations::StatusParams) => "printable_printer" as PrinterRequest::Status,
+        /// Request full telemetry; does not prove fresh telemetry or reset a retained FAILED state.
+        Read RefreshStatus(PrinterId) => "printable_printer" as PrinterRequest::RefreshStatus,
+        Read Materials(materials::MaterialsParams) => "printable_printer" as PrinterRequest::Materials,
+        Read History(observations::HistoryParams) => "printable_printer" as PrinterRequest::History,
+        /// Queue entries, printer-ready library files or batches.
+        Read RecordList(print_jobs::ListJobsParams) => "printable_print" as PrintRequest::List,
+        /// Finished print archives, or the runs of one archive.
+        Read ArchiveList(print_jobs::HistoryParams) => "printable_print" as PrintRequest::History,
+        /// Check a printer-ready file against a printer.
+        Read FileReview(review::ReviewParams) => "printable_print" as PrintRequest::Review,
+    }
+}
+
+crate::tools::workflows::routed_request! {
+    // The writing `print` tool: staging, physical control and camera snapshots.
+    pub enum PrintTool {
+        Write Import(print_jobs::ImportParams) => "printable_print" as PrintRequest::Import,
+        Write Stage(print_jobs::StageParams) => "printable_print" as PrintRequest::Stage,
+        Write Start(operations::StartParams) => "printable_print" as PrintRequest::Start,
+        Write Update(operations::UpdateParams) => "printable_print" as PrintRequest::Update,
+        Write Control(operations::ControlParams) => "printable_print" as PrintRequest::Control,
+        Write Cancel(operations::CancelParams) => "printable_print" as PrintRequest::Cancel,
+        Write Pause(PrinterId) => "printable_print" as PrintRequest::Pause,
+        Write Resume(PrinterId) => "printable_print" as PrintRequest::Resume,
+        Write Stop(PrinterId) => "printable_print" as PrintRequest::Stop,
+        /// Acknowledge a physically cleared plate; queued automatic prints may start.
+        Write ClearPlate(PrinterId) => "printable_print" as PrintRequest::ClearPlate,
+        /// Save a camera snapshot as a new project JPEG.
+        Write Snapshot(SnapshotParams) => "printable_printer" as PrinterRequest::Snapshot,
+        /// One queue entry, library file, archive or batch. A queue entry
+        /// with a retained import receipt also retains this observation as
+        /// delivery evidence.
+        Write RecordStatus(records::StatusParams) => "printable_print" as PrintRequest::Status,
+    }
+}
+
 pub struct PrinterService {
     read: Arc<Client>,
     control: Arc<Client>,
