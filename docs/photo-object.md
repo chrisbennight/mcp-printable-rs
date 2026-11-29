@@ -107,10 +107,14 @@ Retained jobs stay inspectable when no photograph models are ready. The
 `available` is `true` when the worker holds retained jobs, `false` when it
 reports none, and `null` when that cannot be determined. A `null` comes with a
 `reason`: `worker_unreachable` when the worker did not answer its last
-readiness check, `history_unreadable` when it cannot open its job history, or
+readiness check, `history_unreadable` when it cannot open its job history or
+reach its workspace, or
 `not_configured` when no photograph worker is configured. The section reflects
-the server's last readiness check, made every 30 seconds, so a job admitted
-since then may not be counted yet; `list` answers from the worker directly. An
+the server's last readiness check. The server checks again 30 seconds after
+each check finishes, and a check waits up to 60 seconds for an answer, so the
+section can be more than a minute old: a job admitted since then may not be
+counted yet, and a worker that stopped answering may still appear available.
+`list` answers from the worker directly. An
 unknown history does not mean earlier jobs were deleted; check again once the
 worker answers.
 While no photograph model is ready and `available` is not `true`, `status`,
