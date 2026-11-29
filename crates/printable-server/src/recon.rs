@@ -816,6 +816,7 @@ impl ReconWorker {
             Ok(missing) => json!(missing),
             Err(error) => json!({"error": worker_message(&error)}),
         };
+        let workspace_ready = self.workspace.ready();
         let capabilities = Readiness {
             reconstruct: present(&reconstruct),
             depth: present(&depth),
@@ -827,7 +828,13 @@ impl ReconWorker {
                     .as_ref()
                     .is_some_and(|config| config.available()),
             trellis2_preparation: preparation,
-            photo_jobs: self.photo_jobs.history(),
+            // Without its workspace the worker cannot reach its job records,
+            // even if it opened the history earlier.
+            photo_jobs: if workspace_ready {
+                self.photo_jobs.history()
+            } else {
+                PhotoJobHistory::Unreadable
+            },
             geometry: geometry
                 .as_ref()
                 .and_then(|answer| answer.as_ref().ok())
@@ -841,7 +848,6 @@ impl ReconWorker {
         if let Some(answer) = geometry {
             missing["geometry"] = describe(answer.map(|_| Vec::new()));
         }
-        let workspace_ready = self.workspace.ready();
         if workspace_ready
             && (capabilities.reconstruct
                 || capabilities.depth
@@ -1882,6 +1888,15 @@ print(json.dumps({"result": result}))
         assert!(!ready);
         // A worker that is not ready still reports its job history.
         assert!(answer["capabilities"]["photo_jobs"].is_string(), "{answer}");
+        // Without a usable workspace its job records cannot be reached.
+        let detached = ReconWorker::new(
+            Arc::new(Workspace::open(None, None).unwrap()),
+            worker.config.clone(),
+        );
+        let (ready, answer) = detached.readiness().await;
+        assert!(!ready);
+        assert_eq!(answer["workspace_ready"], false);
+        assert_eq!(answer["capabilities"]["photo_jobs"], "unreadable");
         assert_eq!(answer["missing"]["depth"], json!(["manifest.json"]));
         assert_eq!(answer["missing"]["object"], json!(["pipeline.json"]));
         assert_eq!(
