@@ -321,9 +321,25 @@ impl PhotoJobs {
         }
     }
 
+    /// Open the history for `status`, `list` or `cancel`. A history that
+    /// cannot be opened is refused with its cause and where to check whether
+    /// earlier jobs can be reached.
+    fn open(&self) -> Result<(), ToolError> {
+        self.initialize().map_err(|error| {
+            reconstruction_error(
+                "jobs_unavailable",
+                format!(
+                    "the photograph job history cannot be read ({}), so earlier jobs cannot be \
+                     inspected now; the `status` tool reports photo_jobs",
+                    super::worker_message(&error)
+                ),
+            )
+        })
+    }
+
     fn status(&self, request: PhotoJobRequest) -> Result<Value, ToolError> {
         identifier(&request.job_id)?;
-        self.initialize()?;
+        self.open()?;
         self.lock()?
             .records
             .get(&request.job_id)
@@ -335,7 +351,7 @@ impl PhotoJobs {
         if request.limit == 0 {
             return Err(ToolError::Validation("limit must be positive".into()));
         }
-        self.initialize()?;
+        self.open()?;
         let store = self.lock()?;
         let records: Vec<_> = store
             .order
@@ -353,7 +369,7 @@ impl PhotoJobs {
 
     fn cancel(&self, request: PhotoJobRequest) -> Result<Value, ToolError> {
         identifier(&request.job_id)?;
-        self.initialize()?;
+        self.open()?;
         let mut store = self.lock()?;
         let mut record =
             store.records.get(&request.job_id).cloned().ok_or_else(|| {
@@ -994,6 +1010,28 @@ print(json.dumps({'result':{'seed':request['seed'],'triangles':1}}))
             .unwrap();
         let jobs = PhotoJobs::new(Arc::clone(&worker.workspace));
         assert_eq!(jobs.history(), PhotoJobHistory::Unreadable);
+        // Job actions on that history say why and where to check.
+        let id = "0".repeat(32);
+        for refused in [
+            jobs.status(query(&id)).unwrap_err(),
+            jobs.list(PhotoJobListRequest {
+                offset: 0,
+                limit: 1,
+            })
+            .unwrap_err(),
+            jobs.cancel(query(&id)).unwrap_err(),
+        ] {
+            assert_eq!(refused.code(), "jobs_unavailable");
+            let message = refused.to_string();
+            assert!(
+                message.contains("unsupported photograph job history format"),
+                "{message}"
+            );
+            assert!(
+                message.contains("the `status` tool reports photo_jobs"),
+                "{message}"
+            );
+        }
     }
 
     #[test]

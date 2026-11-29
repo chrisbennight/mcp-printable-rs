@@ -114,7 +114,9 @@ since then may not be counted yet; `list` answers from the worker directly. An
 unknown history does not mean earlier jobs were deleted; check again once the
 worker answers.
 While no photograph model is ready and `available` is not `true`, `status`,
-`list` and `cancel` return `unavailable` with the same explanation.
+`list` and `cancel` return `unavailable` with the same explanation. When a
+model is ready, these actions go to the worker, which returns
+`jobs_unavailable` with the cause if it cannot read its job history.
 
 The worker runs one GPU operation at a time. Model downloads happen before
 acquiring that GPU slot. `PRINTABLE_RECON_PHOTO_QUEUE_DEPTH` (default 8) bounds

@@ -1579,6 +1579,7 @@ fn foreground_code(code: Option<&str>) -> &'static str {
         Some("validation") => "validation",
         Some("already_exists") => "already_exists",
         Some("unavailable") => "unavailable",
+        Some("jobs_unavailable") => "jobs_unavailable",
         Some("cancelled") => "cancelled",
         Some("print_check_failed") => "print_check_failed",
         Some("geometry") => "geometry",
@@ -2763,19 +2764,24 @@ impl ReconClient {
             .send()
             .await
         {
-            Ok(response) => {
-                let status = response.status();
-                match response.json::<Answer>().await {
-                    Ok(answer) if status.is_success() => answer.capabilities,
-                    // A worker that is not ready runs no jobs, but its
-                    // answer still says whether its job history exists.
-                    Ok(answer) if status == reqwest::StatusCode::SERVICE_UNAVAILABLE => Readiness {
+            // Only a ready answer or a not-ready answer carries
+            // capabilities; any other response is not read.
+            Ok(response) if response.status().is_success() => response
+                .json::<Answer>()
+                .await
+                .map_or_else(|_| Readiness::unanswered(), |answer| answer.capabilities),
+            // A worker that is not ready runs no jobs, but its answer still
+            // says whether its job history exists.
+            Ok(response) if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE => {
+                response.json::<Answer>().await.map_or_else(
+                    |_| Readiness::unanswered(),
+                    |answer| Readiness {
                         photo_jobs: answer.capabilities.photo_jobs,
                         ..Readiness::unanswered()
                     },
-                    _ => Readiness::unanswered(),
-                }
+                )
             }
+            Ok(_) => Readiness::unanswered(),
             Err(_) => Readiness::unanswered(),
         };
         let changed = self.ready.send_if_modified(|current| {
