@@ -1788,6 +1788,16 @@ fn publish_annotations() -> ToolAnnotations {
         .open_world(false)
 }
 
+/// Writes only new files and refuses to replace an existing one, so nothing
+/// already present is changed or lost.
+fn additive_annotations() -> ToolAnnotations {
+    ToolAnnotations::new()
+        .read_only(false)
+        .destructive(false)
+        .idempotent(false)
+        .open_world(false)
+}
+
 fn code_annotations() -> ToolAnnotations {
     ToolAnnotations::new()
         .read_only(false)

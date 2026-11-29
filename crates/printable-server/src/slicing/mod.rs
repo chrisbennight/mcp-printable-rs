@@ -258,6 +258,7 @@ crate::tools::workflows::routed_request! {
         Read Profiles(ProfileQuery) => "printable_slice" as SliceRequest::Profiles,
         Read Settings(profiles::SettingsQuery) => "printable_slice" as SliceRequest::Settings,
         Read Status(SliceHandle) => "printable_slice" as SliceRequest::Status,
+        Read InspectPaint(paint::InspectPaintParams) => "printable_slice" as SliceRequest::InspectPaint,
     }
 }
 
@@ -269,7 +270,6 @@ crate::tools::workflows::routed_request! {
         Write Review(review::ReviewParams) => "printable_slice" as SliceRequest::Review,
         Write Capture(capture::CaptureParams) => "printable_slice" as SliceRequest::Capture,
         Write InspectLayout(layout::InspectParams) => "printable_slice" as SliceRequest::InspectLayout,
-        Write InspectPaint(paint::InspectPaintParams) => "printable_slice" as SliceRequest::InspectPaint,
         Write Compare(Box<comparison::CompareParams>) => "printable_slice" as SliceRequest::Compare,
     }
 }

@@ -79,8 +79,8 @@ Existing handler-level range, state, and file checks still run before mutation.
 | `scad_build` | `mesh`, `image`, `section` |
 | `cad_build` | `model`, `import_step`, `inspect`, `export`, `cancel` |
 | `cad_build_read` | `status` (read-only progress and results of a retained CAD build) |
-| `slice` | `prepare`, `cancel`, `review`, `capture`, `inspect_layout`, `inspect_paint`, `compare` |
-| `slice_read` | `profiles`, `settings`, `status` (read-only profile discovery and slice progress) |
+| `slice` | `prepare`, `cancel`, `review`, `capture`, `inspect_layout`, `compare` |
+| `slice_read` | `profiles`, `settings`, `status`, `inspect_paint` (read-only profile discovery, slice progress and 3MF paint inspection) |
 | `view` | `native`, `dimensions`, `section`, `overhangs` |
 | `render` | `scene`, `product`, `gallery`, `turntable` |
 | `compare_renders` | Existing direct image-comparison parameters |
@@ -118,7 +118,7 @@ earlier catalog use these names instead; parameters and results are unchanged.
 | `project.get`, `list`, `resolve`, `files`, `family`, `families`, `family_select`, `revision` | `catalog` with the same action names |
 | `collection.get`, `collection.list` | `catalog.collection_get`, `catalog.collection_list` |
 | `library.search`, `library.get` | `library_read.search`, `library_read.get` |
-| `slice.profiles`, `settings`, `status` | `slice_read` with the same action names |
+| `slice.profiles`, `settings`, `status`, `inspect_paint` | `slice_read` with the same action names |
 | `cad_build.status` | `cad_build_read.status` |
 | `job.get`, `list`, `artifacts` | `job_read` with the same action names |
 | `photo.status`, `photo.list` | `photo_read.status`, `photo_read.list` |

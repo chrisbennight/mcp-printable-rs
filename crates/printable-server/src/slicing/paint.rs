@@ -479,7 +479,7 @@ if content == b"invalid":
         );
         let schema = output::schema("slice");
         assert!(jsonschema::is_valid(&json!(schema.as_ref()), &painted));
-        let schema = output::action_schema("slice", "inspect_paint").unwrap();
+        let schema = output::action_schema("slice_read", "inspect_paint").unwrap();
         assert!(jsonschema::is_valid(&schema, &painted));
 
         let plain = worker.inspect_paint(request("plain.3mf")).await.unwrap();

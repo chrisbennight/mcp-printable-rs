@@ -56,7 +56,7 @@ It also slices for the two-nozzle H2D with two filaments loaded, and checks
 process and filament overrides, slot colours and vendor subfolder profiles.
 
 The `slice` tool prepares, reviews, captures, inspects, compares and cancels.
-The read-only `slice_read` tool holds `profiles`, `settings` and `status`.
+The read-only `slice_read` tool holds `profiles`, `settings`, `status` and `inspect_paint`.
 Read `printable://contracts/slice/{action}` or
 `printable://contracts/slice_read/{action}` for exact request parameters.
 For uploaded-model preparation and profile choices, load
@@ -156,7 +156,7 @@ work as interrupted; it never silently resumes or replays it.
 
 ### Source and final layout evidence
 
-`inspect_paint` accepts a project-relative 3MF and returns its source hash and
+`slice_read` `inspect_paint` accepts a project-relative 3MF and returns its source hash and
 the support, seam, material and fuzzy-skin paint reported by OrcaSlicer.
 Painted volumes use one-based object and volume indices. The category flags
 describe the full project, including volumes omitted from the response. A facet

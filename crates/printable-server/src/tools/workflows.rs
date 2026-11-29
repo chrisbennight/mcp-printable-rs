@@ -975,13 +975,13 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "slice",
-        description: "Prepare STL/3MF prints on an explicit build surface. inspect_layout reports source solids; inspect_paint reads 3MF paint assignments when supported. cancel stops work; review shows toolpaths; capture shows model placement and estimated towers; compare retains objectives and evidence for completed candidates. Discover profiles and settings and follow progress with slice_read; load prepare-fdm-print with skill.get before choosing settings. Preparation flags supported collisions; missing clearance stays unresolved. Actions never start a print. Inspect retained state before retrying.",
+        description: "Prepare STL/3MF prints on an explicit build surface. inspect_layout reports source solids. cancel stops work; review shows toolpaths; capture shows model placement and estimated towers; compare retains objectives and evidence for completed candidates. Discover profiles and settings and follow progress with slice_read; load prepare-fdm-print with skill.get before choosing settings. Preparation flags supported collisions; missing clearance stays unresolved. Actions never start a print. Inspect retained state before retrying.",
         schema: workflow_schema_of::<crate::slicing::SliceTool>,
         annotations: write_annotations,
     },
     ToolDef {
         name: "slice_read",
-        description: "Read slicing state without changing anything: profiles lists compatible printer, process and filament profiles; settings lists a profile's settings and build plates; status reports a preparation started with slice. Use slice to prepare, review, capture, compare or cancel.",
+        description: "Read slicing state without changing anything: profiles lists compatible printer, process and filament profiles; settings lists a profile's settings and build plates; status reports a preparation started with slice; inspect_paint reads 3MF paint assignments when supported. Use slice to prepare, review, capture, compare or cancel.",
         schema: workflow_schema_of::<crate::slicing::SliceReadTool>,
         annotations: read_only_idempotent,
     },
@@ -1079,7 +1079,7 @@ pub const TOOLS: &[ToolDef] = &[
         name: "bake_texture",
         description: "Bake a grayscale PNG into an STL as raised or recessed geometry. Select an upward-facing rectangular planar region and signed depth in millimetres. Black means zero relief and white means full depth. Writes a new watertight STL and returns input and output hashes. Use slice to check fine detail against the chosen nozzle and layer heights.",
         schema: schema_of::<bake_texture::BakeTextureParams>,
-        annotations: write_annotations,
+        annotations: additive_annotations,
     },
     ToolDef {
         name: "job",
