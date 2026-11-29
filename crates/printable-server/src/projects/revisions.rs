@@ -419,10 +419,13 @@ mod tests {
         .unwrap();
         let full = serde_json::to_value(crate::tools::output::schema("project")).unwrap();
         let full = jsonschema::validator_for(&full).unwrap();
-        for (action, value) in [("revise", revised), ("revision", reopened)] {
+        for (tool, action, value) in [
+            ("project", "revise", revised),
+            ("catalog", "revision", reopened),
+        ] {
             full.validate(&value).unwrap();
             let contract = crate::resources::contracts::read(
-                &format!("printable://contracts/project/{action}"),
+                &format!("printable://contracts/{tool}/{action}"),
                 Default::default(),
             )
             .unwrap();

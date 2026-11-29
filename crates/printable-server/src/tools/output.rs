@@ -420,6 +420,27 @@ pub(crate) fn cad_action_schema(action: &str) -> Option<Value> {
     ))
 }
 
+fn project_list() -> Value {
+    object(
+        json!({"projects":{"type":"array","items":{"type":"object"}},"limit_reached":{"type":"boolean"}}),
+        &["projects", "limit_reached"],
+    )
+}
+
+fn resolved_path() -> Value {
+    object(
+        json!({"project_id":{"type":"string"},"path":{"type":"string"}}),
+        &["project_id", "path"],
+    )
+}
+
+fn project_files() -> Value {
+    object(
+        json!({"project_id":{"type":"string"},"entries":{"type":"array","items":artifact()},"limit_reached":{"type":"boolean"}}),
+        &["project_id", "entries", "limit_reached"],
+    )
+}
+
 fn scene_state() -> Value {
     object(
         json!({
@@ -906,17 +927,25 @@ pub fn action_schema(name: &str, action: &str) -> Option<Value> {
         ("catalog", "search") => typed::<SearchView>(name),
         ("catalog", "card") => typed::<Card>(name),
         ("catalog", "status") => typed::<index::IndexStatus>(name),
-        ("project", "create" | "get" | "update") => typed::<crate::projects::ProjectView>(name),
+        ("catalog", "get") | ("project", "create" | "update") => {
+            typed::<crate::projects::ProjectView>(name)
+        }
         ("project", "cover") => typed::<Project>(name),
         ("collection", "create" | "update" | "add_projects" | "remove_projects" | "delete") => {
             typed::<crate::projects::collections::ChangeResponse>(name)
         }
-        ("collection", "get") => typed::<crate::projects::collections::GetResponse>(name),
-        ("collection", "list") => typed::<crate::projects::collections::ListResponse>(name),
+        ("catalog", "collection_get") => typed::<crate::projects::collections::GetResponse>(name),
+        ("catalog", "collection_list") => typed::<crate::projects::collections::ListResponse>(name),
         ("project", "reindex") => typed::<index::PassReport>(name),
-        ("project", "family_put" | "family") => typed::<crate::projects::families::Response>(name),
-        ("project", "families") => typed::<crate::projects::families::Listing>(name),
-        ("project", "family_select") => typed::<crate::projects::families::Selection>(name),
+        ("project", "family_put") | ("catalog", "family") => {
+            typed::<crate::projects::families::Response>(name)
+        }
+        ("catalog", "families") => typed::<crate::projects::families::Listing>(name),
+        ("catalog", "revision") => typed::<crate::projects::revisions::Response>(name),
+        ("catalog", "list") => with_errors(name, project_list()),
+        ("catalog", "resolve") => with_errors(name, resolved_path()),
+        ("catalog", "files") => with_errors(name, project_files()),
+        ("catalog", "family_select") => typed::<crate::projects::families::Selection>(name),
         ("scene", "prepare_print") => with_errors(name, mesh_preparation()),
         _ => return None,
     };
@@ -967,7 +996,7 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
             schema["type"] = json!("object");
             schema
         }
-        "slice" => {
+        "slice" | "slice_read" => {
             let mut generator = schemars::SchemaGenerator::default();
             let comparison = generator.subschema_for::<crate::slicing::comparison::CompareResult>();
             let paint = generator.subschema_for::<crate::slicing::paint::PaintInspection>();
@@ -1023,7 +1052,7 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
             }),
             &["scene_state"],
         ),
-        "head" => json!({"type": "object", "anyOf": [
+        "head" | "head_read" => json!({"type": "object", "anyOf": [
             {"required": ["reconstruct", "print"], "properties": {
                 "reconstruct": {"type": "object", "required": ["variant", "identity", "expression", "pose", "displacement"]},
                 "print": {"type": "object", "required": ["artifact", "bust", "validation"]},
@@ -1094,7 +1123,7 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
                 "elapsed_ms",
             ],
         ),
-        "cad_build" => {
+        "cad_build" | "cad_build_read" => {
             let mut qualification = serde_json::to_value(schemars::schema_for!(
                 crate::cad::qualification::Qualification
             ))
@@ -1206,7 +1235,7 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
                 ],
             )
         }
-        "job" => json!({"type": "object", "anyOf": [
+        "job" | "job_read" => json!({"type": "object", "anyOf": [
             object(json!({
                 "job_id": {"type": "string"},
                 "state": {"enum": ["queued", "running", "succeeded", "failed", "cancelled"]},
@@ -1224,8 +1253,19 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
             let search = generator.subschema_for::<crate::projects::catalog::SearchView>();
             let card = generator.subschema_for::<crate::projects::card::Card>();
             let status = generator.subschema_for::<crate::projects::index::IndexStatus>();
-            json!({"type":"object","anyOf":[search, card, status],
-                "$defs":generator.take_definitions(true)})
+            let revision = generator.subschema_for::<crate::projects::revisions::Response>();
+            let view = generator.subschema_for::<crate::projects::ProjectView>();
+            let family = generator.subschema_for::<crate::projects::families::Response>();
+            let families = generator.subschema_for::<crate::projects::families::Listing>();
+            let selection = generator.subschema_for::<crate::projects::families::Selection>();
+            let collection = generator.subschema_for::<crate::projects::collections::GetResponse>();
+            let collections =
+                generator.subschema_for::<crate::projects::collections::ListResponse>();
+            json!({"type":"object","anyOf":[
+                search, card, status, revision, view, family, families, selection,
+                collection, collections,
+                project_list(), resolved_path(), project_files()
+            ],"$defs":generator.take_definitions(true)})
         }
         "project" => {
             let mut generator = schemars::SchemaGenerator::default();
@@ -1234,26 +1274,16 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
             let view = generator.subschema_for::<crate::projects::ProjectView>();
             let pass = generator.subschema_for::<crate::projects::index::PassReport>();
             let family = generator.subschema_for::<crate::projects::families::Response>();
-            let families = generator.subschema_for::<crate::projects::families::Listing>();
-            let selection = generator.subschema_for::<crate::projects::families::Selection>();
             json!({"type":"object","anyOf":[
-            revision,
-            project, view,
-            pass, family, families, selection,
-            object(json!({"projects":{"type":"array","items":{"type":"object"}},"limit_reached":{"type":"boolean"}}), &["projects","limit_reached"]),
-            object(json!({"project_id":{"type":"string"},"path":{"type":"string"}}), &["project_id","path"]),
-            object(json!({"project_id":{"type":"string"},"entries":{"type":"array","items":artifact()},"limit_reached":{"type":"boolean"}}), &["project_id","entries","limit_reached"]),
-            selected_bundle(), native_bundle()
+            revision, project, view, pass, family, selected_bundle(), native_bundle()
         ],"$defs":generator.take_definitions(true)})
         }
         "collection" => {
             let mut generator = schemars::SchemaGenerator::default();
             let change = generator.subschema_for::<crate::projects::collections::ChangeResponse>();
-            let get = generator.subschema_for::<crate::projects::collections::GetResponse>();
-            let list = generator.subschema_for::<crate::projects::collections::ListResponse>();
-            json!({"type":"object","anyOf":[change, get, list],"$defs":generator.take_definitions(true)})
+            json!({"type":"object","anyOf":[change],"$defs":generator.take_definitions(true)})
         }
-        "library" => {
+        "library" | "library_read" => {
             let mut generator = schemars::SchemaGenerator::default();
             let page = generator.subschema_for::<model_library::SearchPage>();
             let detail = generator.subschema_for::<model_library::ModelDetail>();
@@ -1286,10 +1316,15 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
                 }),
                 &["site", "state"],
             );
-            json!({"type": "object", "anyOf": [page, detail, download, sign_in],
+            let variants = if name == "library_read" {
+                json!([page, detail])
+            } else {
+                json!([download, sign_in])
+            };
+            json!({"type": "object", "anyOf": variants,
                 "$defs": generator.take_definitions(true)})
         }
-        "photo" => {
+        "photo" | "photo_read" => {
             let [relief, waiting] = photo_relief();
             json!({"type": "object", "anyOf": [
                 object(
@@ -1349,7 +1384,7 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
                 }), &["jobs","requested_limit","returned","next_offset"])
             ]})
         }
-        "artifact" => json!({"type": "object", "anyOf": [
+        "artifact" | "artifact_read" => json!({"type": "object", "anyOf": [
             artifact(),
             object(json!({"format_version":{"const":1},"logical_bytes":{"type":"integer"},"reserved_remaining_bytes":{"type":"integer"},"charged_bytes":{"type":"integer"},"complete":{"type":"boolean"},"by_project":{"type":"object"},"by_class":{"type":"object"},"accounting":{"type":"string"}}), &["format_version","logical_bytes","reserved_remaining_bytes","charged_bytes","complete","by_project","by_class","accounting"]),
             object(json!({"cleanup":{"type":"array","items":object(json!({"id":{"type":"string"},"bytes":{"type":["integer","null"]},"state":{"enum":["protected","pending","deleted"]},"reason":{"type":"string"}}), &["id","bytes","state","reason"])},"retained_artifacts":{"type":"string"}}), &["cleanup","retained_artifacts"]),

@@ -45,7 +45,7 @@ result = cq.Workplane("XY").box(parameters["width"], 30, 5).faces(">Z").workplan
         client.download(result["measurement"]["path"], measured)
         assert hashlib.sha256(measured.read_bytes()).hexdigest() == result["measurement"]["sha256"]
         assert json.loads(measured.read_text())["revision"] == parent
-        reopened = call("project", "revision", {"project_id": project["project_id"], "revision": parent})
+        reopened = call("catalog", "revision", {"project_id": project["project_id"], "revision": parent})
         assert reopened["revision"] == revision["revision"]
         retained.append({"identity": parent, "measurement": result["measurement"], "requirements": result["requirements"]})
     (output / "revision-evidence.json").write_text(json.dumps(retained, indent=2) + "\n")

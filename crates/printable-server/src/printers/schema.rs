@@ -235,7 +235,6 @@ pub(super) fn selected_output(name: &str, action: Option<&str>) -> Option<Value>
             variant!("status", PrinterObservation);
             variant!("refresh_status", RefreshStatus);
             variant!("list", PrinterList);
-            variant!("snapshot", Snapshot);
             variant!("materials", Materials<Material>);
             variant!("materials", Materials<Spool>);
             variant!("materials", Materials<Preset>);
@@ -243,18 +242,21 @@ pub(super) fn selected_output(name: &str, action: Option<&str>) -> Option<Value>
             variant!("history", SensorHistory);
             variant!("history", Page<MaintenanceHistoryResponse>);
             variant!("history", Page<SpoolUsageHistoryResponse>);
+            variant!("record_status", PrintStatus);
+            variant!("record_status", LibraryStatus);
+            variant!("record_status", ArchiveStatus);
+            variant!("record_status", BatchStatus);
+            variant!("record_list", QueueList);
+            variant!("archive_list", ArchiveList);
+            variant!("record_list", Page<FileListResponse>);
+            variant!("record_list", Page<PrintBatch>);
+            variant!("archive_list", Page<PrintRun>);
+            variant!("file_review", PrintReview);
         }
         "print" => {
-            variant!("status" | "stage" | "start", PrintStatus);
-            variant!("status" | "import", LibraryStatus);
-            variant!("status", ArchiveStatus);
-            variant!("status", BatchStatus);
-            variant!("list", QueueList);
-            variant!("history", ArchiveList);
-            variant!("list", Page<FileListResponse>);
-            variant!("list", Page<PrintBatch>);
-            variant!("history", Page<PrintRun>);
-            variant!("review", PrintReview);
+            variant!("stage" | "start", PrintStatus);
+            variant!("import", LibraryStatus);
+            variant!("snapshot", Snapshot);
             variant!(
                 "control" | "pause" | "resume" | "stop" | "clear_plate",
                 Control

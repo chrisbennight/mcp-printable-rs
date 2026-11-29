@@ -6,7 +6,7 @@ requirements are never inferred from old files. The
 [project library](project-library.md) describes the project record itself.
 
 Read `printable://contracts/project/revise` and
-`printable://contracts/project/revision` for the typed requests. A revision
+`printable://contracts/catalog/revision` for the typed requests. A revision
 contains a version 1 manifest, explicit millimetre modeling coordinates,
 numeric parameter definitions, requirements, and descriptive assumptions.
 Assumptions and descriptions are data; the service never executes them.
@@ -57,7 +57,7 @@ cannot both replace the same parent: a contender receives busy or stale-state
 rejection and must reopen the current revision. There is no automatic replay.
 Ordinary source files are never overwritten by a revision update.
 
-Read the current record with `project.revision` using `project_id`, or supply
+Read the current record with `catalog.revision` using `project_id`, or supply
 `revision` to reopen a specific identity. Sources and records live in the
 reserved `.printable/revisions` namespace and reject ordinary artifact writes.
 Retain this directory in backups. A crash during capture can leave an orphan
@@ -72,7 +72,7 @@ this build. STEP imports can also reference revisions with no script parameters.
 
 The result adds `revision`, `requirements`, and a `measurement` descriptor.
 The latter names a reserved immutable report and its digest. Its evidence
-pointers are relative to the native `report` object. `project.revision` returns
+pointers are relative to the native `report` object. `catalog.revision` returns
 the measurements directory for artifact discovery. Reports can be reopened by
 their recorded paths and verified against their digests.
 

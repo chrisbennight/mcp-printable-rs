@@ -172,7 +172,7 @@ class Client:
                 raise TimeoutError("CAD wait ended; query the same build handle. Native work was not cancelled or repeated.")
             return remaining
         while True:
-            state = self.call("cad_build", {"action": "status", "params": handle}, timeout=min(180, remaining_budget()), deadline=deadline)
+            state = self.call("cad_build_read", {"action": "status", "params": handle}, timeout=min(180, remaining_budget()), deadline=deadline)
             remaining = remaining_budget()
             if state["status"] in {"completed", "failed", "cancelled", "interrupted"}:
                 return state

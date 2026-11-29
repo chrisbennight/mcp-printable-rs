@@ -31,13 +31,13 @@ walls, supports, fit, and surface-finish settings for the intended use. Loading
 instructions does not slice or print. Check source dimensions and units and
 identify critical faces or loads before making those choices.
 
-Discover profiles with `slice.profiles`, then inspect relevant inherited
-values and allowed setting names with `slice.settings`. Match the actual
+Discover profiles with `slice_read.profiles`, then inspect relevant inherited
+values and allowed setting names with `slice_read.settings`. Match the actual
 printer model and nozzle, filament product/variant, and installed build surface.
 The packaged BBL profile collection includes vendor filaments; a profile's
 presence does not prove compatibility with every printer.
 
-For the example setup, pass this to `slice`:
+For the example setup, pass this to `slice_read`:
 
 ```json
 {"action":"profiles","params":{"category":"printer","query":"X1 Carbon 0.4","limit":5}}
@@ -58,7 +58,7 @@ profiles and surface for your actual machine before using it physically.
 python3 scripts/printable_client.py call slice examples/workflows/slice.json
 ```
 
-Retain the returned handle. Use `slice` with the following request until its
+Retain the returned handle. Use `slice_read` with the following request until its
 status is terminal, with waiting owned by your client rather than repeated
 assistant messages:
 
@@ -110,7 +110,7 @@ all those physical facts.
    `evidence.toolpath_review` from review, each as the returned path/SHA-256
    reference. Printable checks their relationship to the exact upload.
 2. **Review the target.** Read `printer.list`, selected status and materials.
-   Call `print.review` with `source: {"kind":"library","id":…}` using the
+   Call `printer.file_review` with `source: {"kind":"library","id":…}` using the
    library file identity returned by import, the chosen `printer_id`, plate,
    and proposed material mapping. Resolve unknowns and mismatches. Review
    observes state; it does not reserve a printer.
@@ -123,13 +123,13 @@ all those physical facts.
    readiness, then explicitly call `print.start` with the returned `print_id`.
    Keep filament checks enabled. Bambuddy owns authoritative scheduling and
    dispatch checks.
-5. **Observe what happened.** Read `print.status` for the job and selected
+5. **Observe what happened.** Read `printer.record_status` for the job and selected
    `printer.status` sections. A start acknowledgement means the request was
    accepted; later observations establish whether execution or completion was
    reported. Inspect the physical part for its intended fit and use.
 
 Use the selected action contracts for exact parameters:
-`printable://contracts/print/import`, `printable://contracts/print/review`,
+`printable://contracts/print/import`, `printable://contracts/printer/file_review`,
 `printable://contracts/print/stage`, and `printable://contracts/print/start`.
 The ellipsis above represents an actual returned identity, not a value to copy.
 Keep those identities and [delivery evidence](../delivery-evidence.md) with the
@@ -138,7 +138,7 @@ bytes ultimately executed by Bambuddy.
 
 ## Monitor and recover
 
-`printer.snapshot` saves a camera frame to the project. The
+`print.snapshot` saves a camera frame to the project. The
 [camera inspection skill](../printer-camera-inspection.md) guides a client's
 vision model in reporting visible failures and blind spots. A schedule,
 notifications, or automatic intervention needs the corresponding client runtime

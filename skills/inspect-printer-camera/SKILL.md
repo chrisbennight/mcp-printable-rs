@@ -52,7 +52,7 @@ layer/progress, timing information, and documented fault meanings. Use a stable
 job identifier when available; a print filename is not a unique job identifier.
 Do not invent meanings for diagnostic codes.
 
-Call `printer.snapshot` with that printer ID, a valid project ID, and a new
+Call `print.snapshot` with that printer ID, a valid project ID, and a new
 project-relative JPEG filename. Use an existing suitable project or create a
 dedicated camera-snapshot project. Publish the returned `image.path` through
 `artifact.publish` and use the environment's file-download mechanism. Verify the

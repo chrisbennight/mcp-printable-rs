@@ -37,7 +37,7 @@ pub enum WsError {
     ChangedWhileReading,
     #[error("limit must be positive")]
     InvalidLimit,
-    #[error("workspace storage budget exceeded; inspect artifact usage and cleanup preview")]
+    #[error("workspace storage budget exceeded; inspect artifact_read usage and cleanup_preview")]
     StorageBudgetExceeded,
     #[error(
         "workspace storage accounting is incomplete; resolve inaccessible or unreadable directory entries before admission"

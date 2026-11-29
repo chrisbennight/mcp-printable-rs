@@ -560,7 +560,7 @@ async fn exercise_incoming_files(transfer_base: Option<&str>) {
             Some(&session),
             &json!({
                 "jsonrpc":"2.0", "id":5, "method":"tools/call", "params":{
-                    "name":"artifact", "arguments":{"action":"stat","params":{"path":"board.step"}}
+                    "name":"artifact_read", "arguments":{"action":"stat","params":{"path":"board.step"}}
                 }
             }),
         )
@@ -845,7 +845,9 @@ async fn mcp_handshake_lists_tools_calls_status_and_resources() {
             "scene",
             "scad_build",
             "cad_build",
+            "cad_build_read",
             "slice",
+            "slice_read",
             "view",
             "render",
             "compare_renders",
@@ -853,11 +855,14 @@ async fn mcp_handshake_lists_tools_calls_status_and_resources() {
             "analyze_assembly",
             "bake_texture",
             "job",
+            "job_read",
             "project",
             "collection",
             "catalog",
             "photo",
+            "photo_read",
             "artifact",
+            "artifact_read",
             "printer",
             "print",
             "skill",
@@ -1201,13 +1206,17 @@ async fn strict_http_client_can_consume_actionable_tool_failures() {
     .await;
     for (name, arguments, code) in [
         (
-            "job",
+            "job_read",
             json!({"action": "get", "params": {"job_id": "missing-job"}}),
             "job_not_found",
         ),
-        ("job", json!({"action": "get", "params": {}}), "validation"),
         (
-            "artifact",
+            "job_read",
+            json!({"action": "get", "params": {}}),
+            "validation",
+        ),
+        (
+            "artifact_read",
             json!({"action": "stat", "params": {"path": "missing.stl"}}),
             "not_found",
         ),
@@ -1595,7 +1604,7 @@ async fn workflow_artifact_upload_and_job_queries_have_separate_lifecycles() {
             Some(&session),
             &call(
                 6,
-                "job",
+                "job_read",
                 json!({
                     "action": "list", "params": {}
                 }),
@@ -1615,9 +1624,16 @@ async fn workflow_artifact_upload_and_job_queries_have_separate_lifecycles() {
     assert_eq!(jobs["structuredContent"]["jobs"], json!([]));
     {
         let arguments = json!({"action": "list", "params": {"path": "."}});
-        let listed =
-            rpc_result(post(&http, &mcp, Some(&session), &call(7, "artifact", arguments)).await)
-                .await;
+        let listed = rpc_result(
+            post(
+                &http,
+                &mcp,
+                Some(&session),
+                &call(7, "artifact_read", arguments),
+            )
+            .await,
+        )
+        .await;
         assert_eq!(listed["isError"], false);
         assert!(listed["structuredContent"].is_object());
         let text: Value =
@@ -1901,13 +1917,13 @@ async fn retained_work_saturation(modern: bool) {
         );
         for (name, arguments) in [
             ("status", json!({})),
-            ("job", json!({"action": "list", "params": {}})),
+            ("job_read", json!({"action": "list", "params": {}})),
             (
                 "job",
                 json!({"action": "cancel", "params": {"job_id": "missing-job"}}),
             ),
             (
-                "cad_build",
+                "cad_build_read",
                 json!({"action": "status", "params": {"project_id": "missing", "output_dir": "missing"}}),
             ),
             (
@@ -1915,7 +1931,7 @@ async fn retained_work_saturation(modern: bool) {
                 json!({"action": "cancel", "params": {"project_id": "missing", "output_dir": "missing"}}),
             ),
             (
-                "slice",
+                "slice_read",
                 json!({"action": "status", "params": {"project_id": "missing", "output_dir": "missing"}}),
             ),
             (

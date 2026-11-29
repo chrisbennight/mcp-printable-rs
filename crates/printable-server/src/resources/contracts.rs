@@ -161,9 +161,10 @@ mod tests {
             ),
             ("view", Some("section"), &["section", "cutaway"][..]),
             ("compare_renders", None, &["comparison", "same view"][..]),
-            ("project", Some("resolve"), &["project", "resolve"][..]),
+            ("catalog", Some("resolve"), &["project", "resolve"][..]),
             ("scene", Some("checkpoint"), &["checkpoint"][..]),
-            ("artifact", Some("publish"), &["publish", "transfer"][..]),
+            ("artifact", Some("publish"), &["publish", "ingest"][..]),
+            ("artifact_read", Some("transfer_status"), &["transfer"][..]),
         ] {
             let uri = match action {
                 Some(action) => format!("{ROOT}/{tool}/{action}"),
@@ -252,10 +253,16 @@ mod tests {
             ..workflows::Availability::default()
         };
         for (uri, scope, read_only, destructive) in [
-            ("printable://contracts/job/list", "action", true, false),
+            ("printable://contracts/job_read/list", "action", true, false),
             ("printable://contracts/job/submit", "action", false, true),
-            ("printable://contracts/artifact/stat", "action", true, false),
-            ("printable://contracts/project/get", "tool", false, true),
+            (
+                "printable://contracts/artifact_read/stat",
+                "action",
+                true,
+                false,
+            ),
+            ("printable://contracts/catalog/get", "action", true, false),
+            ("printable://contracts/project/update", "tool", false, true),
             ("printable://contracts/head/create", "tool", false, true),
             ("printable://contracts/status", "tool", true, false),
         ] {
@@ -325,8 +332,16 @@ mod tests {
         assert!(listed(depth));
         assert!(listed(object));
         assert!(read("printable://contracts/photo/lithophane", none).is_some());
-        for action in ["status", "relief", "depth", "object", "analyze", "compare"] {
-            let uri = format!("printable://contracts/photo/{action}");
+        for (tool, action) in [
+            ("photo_read", "status"),
+            ("photo", "cancel"),
+            ("photo", "relief"),
+            ("photo", "depth"),
+            ("photo", "object"),
+            ("photo", "analyze"),
+            ("photo", "compare"),
+        ] {
+            let uri = format!("printable://contracts/{tool}/{action}");
             assert!(read(&uri, none).is_some(), "{action}");
             assert_eq!(read(&uri, none), read(&uri, both), "{action}");
         }

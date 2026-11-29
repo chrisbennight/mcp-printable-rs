@@ -64,7 +64,7 @@ For photographs, use supplied measured depth when available. Otherwise, when
 `coin`, `mold` or `artwork`), the width or coin diameter and the relief depth,
 and it returns a checked STL, a 16-bit heightmap with its millimetre scale and
 a report. The first request for a photograph returns an analysis job; follow it
-with `photo.status` and repeat the same request once it succeeds. Review the
+with `photo_read.status` and repeat the same request once it succeeds. Review the
 report's `checks`, narrow ridges and grooves, and the analysis warnings, then
 continue with the validation and slicing below. For painted artwork, the
 default depth model invents sculpted depth; name a MoGe model in

@@ -52,7 +52,7 @@ def run(client, output):
         client.download(artifact, output / destination)
     deadline = time.monotonic() + 900
     while time.monotonic() < deadline:
-        status = call("job", "get", {"job_id": job_id, "detail": True})
+        status = call("job_read", "get", {"job_id": job_id, "detail": True})
         (output / "job.json").write_text(json.dumps(status, indent=2))
         if status["state"] == "succeeded":
             break
@@ -61,7 +61,7 @@ def run(client, output):
         time.sleep(2)
     else:
         raise ValueError("Tutorial wait expired; the job remains available by its recorded ID")
-    artifacts = call("job", "artifacts", {"job_id": job_id})
+    artifacts = call("job_read", "artifacts", {"job_id": job_id})
     (output / "artifacts.json").write_text(json.dumps(artifacts, indent=2))
     client.download(artifacts["video"]["path"], output / "turntable.mp4")
     return artifacts

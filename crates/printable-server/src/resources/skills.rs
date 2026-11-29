@@ -44,6 +44,14 @@ pub enum SkillRequest {
     Get(GetParams),
 }
 
+crate::tools::workflows::routed_request! {
+    // The read-only `skill` tool.
+    pub enum SkillTool {
+        Read List(ListParams) => "printable_skill" as SkillRequest::List,
+        Read Get(GetParams) => "printable_skill" as SkillRequest::Get,
+    }
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct SkillMetadata {
     name: &'static str,

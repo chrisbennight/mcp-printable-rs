@@ -51,8 +51,9 @@ discovery and the tool catalog against the corresponding client lifecycle.
 Legacy clients initialize a session; current clients use per-request metadata.
 
 The tool catalog follows configuration only and does not change while the
-server runs. `head` is listed when FLAME models are mounted and `library` when
-model sites are enabled; every other tool, including all of `photo` and
+server runs. `head` and `head_read` are listed when FLAME models are mounted,
+and `library` and `library_read` when model sites are enabled; every other
+tool, including all of `photo`, `photo_read` and
 `head`'s `reconstruct` and `photo_to_bust`, is always advertised in full. An
 advertised action whose worker or model is not ready returns `unavailable`
 when called, and `status` reports which capabilities are ready. Because the

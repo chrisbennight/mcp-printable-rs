@@ -27,7 +27,7 @@ class DownloadTests(unittest.TestCase):
         with patch.object(client.time, "monotonic", side_effect=[0, 0.1, 0.2, 1.2, 1.3]), patch.object(client.time, "sleep"):
             result = instance.wait_cad("project", "builds/one", 10)
         self.assertEqual(result, {"status":"failed", "available_artifacts":["evidence"]})
-        self.assertTrue(all(call.args == ("cad_build", {"action":"status", "params":{"project_id":"project", "output_dir":"builds/one"}})
+        self.assertTrue(all(call.args == ("cad_build_read", {"action":"status", "params":{"project_id":"project", "output_dir":"builds/one"}})
                             for call in instance.call.call_args_list))
         self.assertEqual([call.kwargs["timeout"] for call in instance.call.call_args_list], [9.9, 8.8])
 

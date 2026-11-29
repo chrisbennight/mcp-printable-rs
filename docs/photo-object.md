@@ -87,7 +87,7 @@ before admitting the job. Editing the original photograph or disconnecting the
 client does not change or cancel it. Pixal3D supports the same workflow with
 `background: true`.
 
-Use the `photo` tool to inspect the job:
+Use the read-only `photo_read` tool to inspect the job:
 
 ```json
 {"action": "status", "params": {"job_id": "<returned job_id>"}}
@@ -96,7 +96,8 @@ Use the `photo` tool to inspect the job:
 Status reports the state and current phase, such as preparing models, waiting
 for the GPU, generating or delivering. A successful job includes the result and
 artifact. Add `detail: true` to inspect its retained request and source hash.
-`list` accepts `offset` and `limit` to discover recent jobs. `cancel` accepts a
+`photo_read` `list` accepts `offset` and `limit` to discover recent jobs. The
+`photo` tool's `cancel` action accepts a
 `job_id`; cancellation is available until publication starts. The job becomes
 `cancelled` after its subprocess has been killed and reaped. Check the returned
 `cancellable` and `cancellation_requested` fields rather than assuming that a
@@ -114,13 +115,17 @@ the server's last readiness check. The server checks again 30 seconds after
 each check finishes, and a check waits up to 60 seconds for an answer, so the
 section can be more than a minute old: a job admitted since then may not be
 counted yet, and a worker that stopped answering may still appear available.
-`list` answers from the worker directly. An
+`photo_read` `list` answers from the worker directly. An
 unknown history does not mean earlier jobs were deleted; check again once the
 worker answers.
-While no photograph model is ready and `available` is not `true`, `status`,
-`list` and `cancel` return `unavailable` with the same explanation. When a
-model is ready, these actions go to the worker, which returns
-`jobs_unavailable` with the cause if it cannot read its job history.
+While no photograph model is ready and `available` is not `true`, `photo_read`
+`status` and `list` and `photo` `cancel` return `unavailable` with the same
+explanation; the refusal names the tool and action, for example "`photo_read`
+`status` is unavailable", and points to the `status` tool's `photo_jobs`
+section. When a model is ready, these actions go to the worker. The worker
+opens its job history when it starts, during each readiness check, and before
+a submit or cancel. `photo_read` `status` and `list` do not open the history
+themselves: until it is open they return `jobs_unavailable` with the cause.
 
 The worker runs one GPU operation at a time. Model downloads happen before
 acquiring that GPU slot. `PRINTABLE_RECON_PHOTO_QUEUE_DEPTH` (default 8) bounds
@@ -134,7 +139,8 @@ Jobs survive client disconnects, but execution is never replayed automatically
 after a worker restart. Unfinished work becomes `interrupted`; a restart during
 publication reports `outcome_unknown`. Inspect `mesh_path` before submitting
 again. Job history remains discoverable when generation models are absent.
-These identifiers belong to `photo`; rendering jobs use the separate `job` tool.
+These identifiers belong to `photo` and `photo_read`; rendering jobs use the
+separate `job` and `job_read` tools.
 
 ## Mesh size
 

@@ -103,7 +103,8 @@ write fails, the session stays in memory and `status` reports
 
 ## Use
 
-`search` lists models by keyword, one site at a time:
+The read-only `library_read` tool's `search` action lists models by keyword,
+one site at a time:
 
 ```json
 {"action": "search", "params": {"site": "printables", "query": "bowl", "sort": "popular", "limit": 10}}
@@ -114,8 +115,8 @@ write fails, the session stays in memory and `status` reports
 the limit it used. Results include each model's `model_id`, page URL, designer, license
 when the site reports one, image URL and counts. Follow `next_page` for more.
 
-`get` describes one model by its `model_id` or by a pasted page link, and lists
-its files:
+`library_read` `get` describes one model by its `model_id` or by a pasted page
+link, and lists its files:
 
 ```json
 {"action": "get", "params": {"site": "makerworld", "model": "https://makerworld.com/en/models/1514079-mesh-bowl"}}

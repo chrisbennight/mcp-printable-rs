@@ -33,7 +33,7 @@ The advertised server exposes exactly these unprefixed tool names; the gateway s
 | project | Durable project identities, shared file discovery, and project-relative path resolution |
 | artifact | Workspace file listing/read/write/publication and multipart transfer |
 
-Jobs are render execution. Upload handles and chunking belong exclusively to artifact transfer. Mixed-action tools receive conservative whole-tool MCP annotations; an action argument is not an independent authorization boundary.
+Jobs are render execution. Upload handles and chunking belong exclusively to artifact transfer. Each tool holds only read-only actions or only writing actions, so the hints it advertises in `tools/list` are true for every one of its actions. A read that would otherwise sit beside writing actions belongs to a read-only twin named `<tool>_read`, such as `job_read` or `artifact_read`. The action argument is still not an authorization boundary; allow or deny whole tools.
 
 ## Architecture and intent
 

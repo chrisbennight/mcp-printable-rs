@@ -426,9 +426,15 @@ impl Workspace {
         self.walk_to(&split_rel(&path), &path, Missing::Error)
     }
 
+    /// List scratch directories cleanup would consider, without changing
+    /// anything: a workspace that has never used scratch space has none.
     pub fn cleanup_preview(&self) -> Result<Vec<CleanupEntry>, WsError> {
         let _lock = self.storage_lock()?;
-        let parent = self.walk_to(&split_rel(SCRATCH), SCRATCH, Missing::Create)?;
+        let parent = match self.walk_to(&split_rel(SCRATCH), SCRATCH, Missing::Error) {
+            Ok(parent) => parent,
+            Err(WsError::NotFound(_)) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
         let mut entries = Vec::new();
         for entry in Dir::read_from(&parent).map_err(errno_io)? {
             let entry = entry.map_err(errno_io)?;

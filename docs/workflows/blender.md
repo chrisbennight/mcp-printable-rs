@@ -63,7 +63,7 @@ settings. The separate worker renders an immutable snapshot; overwriting the
 original checkpoint does not change the queued job. The processes still share
 physical GPU resources.
 
-Retain the returned `job_id`, read `job.get` for progress, and use `job.artifacts`
+Retain the returned `job_id`, read `job_read.get` for progress, and use `job_read.artifacts`
 to find frame images and the completed video. Cancellation and restart recovery
 follow the [render worker guide](../render-worker.md). Retrieve the files with
 the client's file mechanism or the [direct client](../getting-started.md#retrieve-files).

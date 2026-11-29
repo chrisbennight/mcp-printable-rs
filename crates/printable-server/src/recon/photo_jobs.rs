@@ -178,6 +178,9 @@ impl Record {
 #[derive(Default)]
 struct Store {
     lease: Option<OwnedFd>,
+    /// Why the history could not be opened, kept only in memory so a read
+    /// can report the cause without opening the history itself.
+    open_error: Option<String>,
     order: Vec<String>,
     records: BTreeMap<String, Record>,
     active: HashMap<String, CancellationToken>,
@@ -243,11 +246,21 @@ impl PhotoJobs {
         Ok(())
     }
 
+    /// Open the history: take its lease and save unfinished jobs from an
+    /// earlier run as interrupted. This writes, so it runs only at worker
+    /// startup, in the readiness check and before a job is submitted or
+    /// cancelled, never for `status` or `list`.
     pub(super) fn initialize(&self) -> Result<(), ToolError> {
         let mut store = self.lock()?;
         if store.lease.is_some() {
             return Ok(());
         }
+        let opened = self.load(&mut store);
+        store.open_error = opened.as_ref().err().map(super::worker_message);
+        opened
+    }
+
+    fn load(&self, store: &mut Store) -> Result<(), ToolError> {
         let lease = self
             .workspace
             .try_lock_reserved(&format!("{ROOT}/owner.lock"))?;
@@ -321,25 +334,30 @@ impl PhotoJobs {
         }
     }
 
-    /// Open the history for `status`, `list` or `cancel`. A history that
-    /// cannot be opened is refused with its cause and where to check whether
-    /// earlier jobs can be reached.
+    /// Open the history for `cancel`. A history that cannot be opened is
+    /// refused with its cause and where to check whether earlier jobs can be
+    /// reached.
     fn open(&self) -> Result<(), ToolError> {
-        self.initialize().map_err(|error| {
-            reconstruction_error(
-                "jobs_unavailable",
-                format!(
-                    "the photograph job history cannot be read ({}), so earlier jobs cannot be \
-                     inspected now; the `status` tool reports photo_jobs",
-                    super::worker_message(&error)
-                ),
-            )
-        })
+        self.initialize()
+            .map_err(|error| history_unreadable(&super::worker_message(&error)))
+    }
+
+    /// Require an already open history for `status` and `list`, which only
+    /// read. Opening it would save unfinished jobs as interrupted, so a
+    /// history that is not open yet is refused with the last cause.
+    fn opened(&self) -> Result<(), ToolError> {
+        let store = self.lock()?;
+        if store.lease.is_some() {
+            return Ok(());
+        }
+        Err(history_unreadable(store.open_error.as_deref().unwrap_or(
+            "it has not been opened yet; the worker opens it at its next readiness check",
+        )))
     }
 
     fn status(&self, request: PhotoJobRequest) -> Result<Value, ToolError> {
         identifier(&request.job_id)?;
-        self.open()?;
+        self.opened()?;
         self.lock()?
             .records
             .get(&request.job_id)
@@ -351,7 +369,7 @@ impl PhotoJobs {
         if request.limit == 0 {
             return Err(ToolError::Validation("limit must be positive".into()));
         }
-        self.open()?;
+        self.opened()?;
         let store = self.lock()?;
         let records: Vec<_> = store
             .order
@@ -485,6 +503,16 @@ impl JobControl {
         store.records.insert(self.id.clone(), record);
         Ok(())
     }
+}
+
+fn history_unreadable(cause: &str) -> ToolError {
+    reconstruction_error(
+        "jobs_unavailable",
+        format!(
+            "the photograph job history cannot be read ({cause}), so earlier jobs cannot be \
+             inspected now; the `status` tool reports photo_jobs"
+        ),
+    )
 }
 
 impl ReconWorker {
@@ -1074,6 +1102,35 @@ print(json.dumps({'result':{'seed':request['seed'],'triangles':1}}))
             .unwrap();
         drop(worker);
         let jobs = PhotoJobs::new(workspace);
+        // Reading jobs before the history is opened changes nothing: the
+        // unfinished records stay as they were and the lease is not taken.
+        let records = || {
+            ids.iter()
+                .map(|id| {
+                    jobs.workspace
+                        .read_generated_bytes(&record_path(id))
+                        .unwrap()
+                        .1
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = records();
+        for refused in [
+            jobs.status(query(&ids[0])).unwrap_err(),
+            jobs.list(PhotoJobListRequest {
+                offset: 0,
+                limit: 1,
+            })
+            .unwrap_err(),
+        ] {
+            assert_eq!(refused.code(), "jobs_unavailable");
+            assert!(
+                refused.to_string().contains("not been opened yet"),
+                "{refused}"
+            );
+        }
+        assert_eq!(records(), before);
+        assert!(jobs.lock().unwrap().lease.is_none());
         jobs.initialize().unwrap();
         for (index, id) in ids.iter().enumerate() {
             let state = jobs.status(query(id)).unwrap();

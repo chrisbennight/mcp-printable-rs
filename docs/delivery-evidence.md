@@ -34,12 +34,12 @@ they do not certify a physical part or independently attest to a printer backend
 6. For library files imported with a retained receipt, `print.stage` and
    `print.start` save an intent before sending the mutation and retain an
    accepted submission afterward. Their `delivery_evidence.execution` remains
-   `not_observed`, even after an accepted start. `print.status` reads the actual
+   `not_observed`, even after an accepted start. `printer.record_status` reads the actual
    queue record and retains a separate observation: `printing_observed`,
    `completion_observed`, or `not_observed`. These are backend observations,
    not physical inspection or digest verification.
 
-Use `artifact.read` for retained metadata or `artifact.publish` to transfer larger
+Use `artifact_read.read` for retained metadata or `artifact.publish` to transfer larger
 files. Responses carry compact references; full settings and records stay in the
 workspace. Queue observations link up to 100 known submission receipts; the
 retained record explicitly reports whether that list is complete. Repeated

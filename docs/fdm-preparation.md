@@ -201,7 +201,7 @@ The current catalog exposes relevant process and filament overrides: wall and
 shell thickness controls, feature-specific line widths, infill, ironing, fuzzy
 skin, seam/scarf controls, support interfaces, temperatures, cooling, material
 flow, pressure advance and volumetric-speed limits. Presence does not establish
-calibrated performance or hardware support. `slice.settings` reports available
+calibrated performance or hardware support. `slice_read.settings` reports available
 native definitions, their pinned source identity, profile value origins and
 explicit unknown fields. Literal definitions support early range/choice checks;
 dynamic combinations and effective output still require native validation.

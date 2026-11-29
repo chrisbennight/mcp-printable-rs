@@ -922,7 +922,7 @@ mod tests {
         assert!(files.cancel(uri).await.is_err());
         assert!(files.status(uri).await.is_err());
         let contract = crate::resources::contracts::read(
-            "printable://contracts/artifact/transfer_status",
+            "printable://contracts/artifact_read/transfer_status",
             crate::tools::workflows::Availability::default(),
         )
         .unwrap();
@@ -965,7 +965,7 @@ mod tests {
         assert_eq!(cancellation["cancelled"], false);
         assert!(!transfer.cancellation.is_cancelled());
         let contract = crate::resources::contracts::read(
-            "printable://contracts/artifact/transfer_status",
+            "printable://contracts/artifact_read/transfer_status",
             crate::tools::workflows::Availability::default(),
         )
         .unwrap();
@@ -1119,7 +1119,7 @@ mod tests {
         assert_eq!(status["state"], "publishing");
         assert_eq!(status["path"], "known.3mf");
         let contract = crate::resources::contracts::read(
-            "printable://contracts/artifact/transfer_status",
+            "printable://contracts/artifact_read/transfer_status",
             crate::tools::workflows::Availability::default(),
         )
         .unwrap();
@@ -1456,7 +1456,7 @@ mod tests {
         assert_eq!(files.status(&uri).await.unwrap()["state"], "cancelling");
         assert_eq!(files.capabilities()["available_staging_slots"], 0);
         let contract = crate::resources::contracts::read(
-            "printable://contracts/artifact/transfer_status",
+            "printable://contracts/artifact_read/transfer_status",
             crate::tools::workflows::Availability::default(),
         )
         .unwrap();

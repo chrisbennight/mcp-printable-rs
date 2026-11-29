@@ -41,7 +41,7 @@ configured printer integration and perform no camera capture or print control.
 ## Run a check
 
 After loading the instructions, the parent agent resolves the requested printer,
-reads its status, obtains a project camera artifact using `printer.snapshot`,
+reads its status, obtains a project camera artifact using `print.snapshot`,
 and publishes it using `artifact.publish`. Transfer and verify the image through
 the client's file mechanism, then open its actual pixels. A supplied image can
 be inspected directly without contacting a printer. See

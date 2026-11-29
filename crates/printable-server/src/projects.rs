@@ -146,6 +146,51 @@ pub enum CatalogRequest {
     Status(index::IndexParams),
 }
 
+crate::tools::workflows::routed_request! {
+    // The writing `project` tool.
+    pub enum ProjectTool {
+        Write Create(CreateParams) => "printable_project" as ProjectRequest::Create,
+        Write Update(UpdateParams) => "printable_project" as ProjectRequest::Update,
+        Write Cover(cover::CoverParams) => "printable_project_cover",
+        /// Update the library search index now.
+        Write Reindex(index::ReindexParams) => "printable_project_reindex",
+        /// Create or replace one part family, guarded by its previous revision.
+        Write FamilyPut(Box<families::PutParams>) => "printable_project" as ProjectRequest::FamilyPut,
+        Write Revise(revisions::ReviseParams) => "printable_project" as ProjectRequest::Revise,
+        Write ExportFiles(export::ExportFilesParams) => "printable_project" as ProjectRequest::ExportFiles,
+        Write ExportBlender(NativeExportParams) => "printable_project_export_blender",
+    }
+}
+
+crate::tools::workflows::routed_request! {
+    // The read-only `catalog` tool for the user's own projects and collections.
+    pub enum CatalogTool {
+        // Boxed: its filters make it far larger than the others.
+        Read Search(Box<index::SearchParams>) => "printable_project_search",
+        /// One project's full card, built from its current records.
+        Read Card(ProjectParams) => "printable_project_card",
+        /// The index's coverage, failures, latest pass and search methods.
+        Read Status(index::IndexParams) => "printable_project_index_status",
+        /// One project's stored record.
+        Read Get(ProjectParams) => "printable_project" as ProjectRequest::Get,
+        /// Project records page by page, without searching.
+        Read List(ListParams) => "printable_project" as ProjectRequest::List,
+        Read Resolve(PathParams) => "printable_project" as ProjectRequest::Resolve,
+        Read Files(FilesParams) => "printable_project" as ProjectRequest::Files,
+        /// Read one current or retained part family definition.
+        Read Family(families::GetParams) => "printable_project" as ProjectRequest::Family,
+        /// Browse/search part families in a project and account for its files.
+        Read Families(families::ListParams) => "printable_project" as ProjectRequest::Families,
+        /// Narrow supported combinations and verify an exact selection's files.
+        Read FamilySelect(families::SelectParams) => "printable_project" as ProjectRequest::FamilySelect,
+        Read Revision(revisions::GetParams) => "printable_project" as ProjectRequest::Revision,
+        /// One collection and its projects.
+        Read CollectionGet(collections::GetParams) => "printable_collection" as collections::CollectionRequest::Get,
+        /// Every collection with its project count and a few project names.
+        Read CollectionList(collections::ListParams) => "printable_collection" as collections::CollectionRequest::List,
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
@@ -536,7 +581,7 @@ fn existing_project(
         {
             Ok(Some(existing))
         }
-        Ok(_) => Err(ToolError::Validation("project_id already exists with different metadata; use project.get or choose another identifier".into())),
+        Ok(_) => Err(ToolError::Validation("project_id already exists with different metadata; use catalog.get or choose another identifier".into())),
         Err(ToolError::Workspace(WsError::NotFound(_))) => Ok(None),
         Err(error) => Err(error),
     }

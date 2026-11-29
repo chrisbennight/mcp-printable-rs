@@ -264,7 +264,7 @@ async fn library_is_advertised_only_when_a_site_is_enabled() {
     assert_eq!(annotations.open_world_hint, Some(true));
     let refused = call(
         &fixture.server,
-        "library",
+        "library_read",
         json!({"action": "search", "params": {"site": "makerworld", "query": "bowl"}}),
     )
     .await;
@@ -305,7 +305,7 @@ async fn download_saves_hashed_files_and_a_source_record() {
 
     let read = call(
         &fixture.server,
-        "artifact",
+        "artifact_read",
         json!({"action": "read", "params": {"path": value["manifest"]["path"]}}),
     )
     .await;
@@ -359,7 +359,7 @@ async fn a_failed_transfer_leaves_the_project_unchanged() {
     assert_eq!(structured(&failed)["error"]["code"], "library_unavailable");
     let listed = call(
         &fixture.server,
-        "project",
+        "catalog",
         json!({"action": "files", "params": {"project_id": "bowls"}}),
     )
     .await;
