@@ -621,7 +621,9 @@ pub fn refuse_unserved(
     let Some(action) = arguments["action"].as_str() else {
         return Ok(());
     };
-    if name == PHOTO_READ {
+    // Only `photo_read`'s own actions depend on the job history; any other
+    // action is left to request validation whatever the worker's state.
+    if name == PHOTO_READ && action_access(name, action).is_some() {
         return if photo_jobs_served(available) {
             Ok(())
         } else {
@@ -1648,6 +1650,15 @@ mod tests {
                     "{error}"
                 );
             }
+        }
+        // An action `photo_read` does not offer is left to validation.
+        for history in [Empty, Unreadable, Unreachable, NotConfigured] {
+            let available = Availability {
+                photo_jobs: history,
+                ..Availability::default()
+            };
+            assert!(refuse_unserved(PHOTO_READ, available, &json!({"action": "cancel"})).is_ok());
+            assert!(resolve(PHOTO_READ, json!({"action": "cancel", "params": {}})).is_err());
         }
         // Retained jobs stay inspectable with no models ready.
         let retained = Availability {
