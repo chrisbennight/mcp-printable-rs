@@ -307,8 +307,18 @@ impl PhotoJobs {
         Ok(())
     }
 
-    pub(super) fn has_history(&self) -> bool {
-        self.initialize().is_ok() && self.lock().is_ok_and(|store| !store.order.is_empty())
+    /// Whether retained jobs can be inspected. A history that cannot be
+    /// opened is reported as unreadable, never as empty.
+    pub(super) fn history(&self) -> super::PhotoJobHistory {
+        use super::PhotoJobHistory::{Empty, Retained, Unreadable};
+        if self.initialize().is_err() {
+            return Unreadable;
+        }
+        match self.lock() {
+            Ok(store) if store.order.is_empty() => Empty,
+            Ok(_) => Retained,
+            Err(_) => Unreadable,
+        }
     }
 
     fn status(&self, request: PhotoJobRequest) -> Result<Value, ToolError> {
@@ -768,10 +778,9 @@ print(json.dumps({'result':{'seed':request['seed'],'triangles':1}}))
             complete["image_sha256"],
             file_digest(&worker.workspace.resolve(&input, true).unwrap()).unwrap()
         );
-        assert!(
-            worker.readiness().await.1["capabilities"]["photo_jobs"]
-                .as_bool()
-                .unwrap()
+        assert_eq!(
+            worker.readiness().await.1["capabilities"]["photo_jobs"],
+            "retained"
         );
         let page = worker
             .list_photo_jobs(PhotoJobListRequest {
@@ -958,6 +967,33 @@ print(json.dumps({'result':{'seed':request['seed'],'triangles':1}}))
                 .1,
             b"another writer"
         );
+    }
+
+    #[test]
+    fn history_that_cannot_be_read_is_never_reported_as_empty() {
+        use crate::recon::PhotoJobHistory;
+        let (_root, worker, _) = fixture();
+        let owner = PhotoJobs::new(Arc::clone(&worker.workspace));
+        assert_eq!(owner.history(), PhotoJobHistory::Empty);
+        // Another owner holds the history, so this one cannot open it.
+        let other = PhotoJobs::new(Arc::clone(&worker.workspace));
+        assert_eq!(other.history(), PhotoJobHistory::Unreadable);
+
+        let (_root, worker, _) = fixture();
+        worker
+            .workspace
+            .write_reserved_artifact(
+                INDEX,
+                &serde_json::to_vec(&Index {
+                    format_version: 2,
+                    jobs: Vec::new(),
+                })
+                .unwrap(),
+                false,
+            )
+            .unwrap();
+        let jobs = PhotoJobs::new(Arc::clone(&worker.workspace));
+        assert_eq!(jobs.history(), PhotoJobHistory::Unreadable);
     }
 
     #[test]

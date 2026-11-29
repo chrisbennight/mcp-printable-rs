@@ -102,6 +102,17 @@ artifact. Add `detail: true` to inspect its retained request and source hash.
 `cancellable` and `cancellation_requested` fields rather than assuming that a
 cancellation request deleted an output.
 
+Retained jobs stay inspectable when no photograph models are ready. The
+`status` tool's `photo_jobs` section says whether they can be reached:
+`available` is `true` when the worker holds retained jobs, `false` when it
+reports none, and `null` when that cannot be determined. A `null` comes with a
+`reason`: `worker_unreachable` when the worker did not answer its last
+readiness check, `history_unreadable` when it cannot open its job history, or
+`not_configured` when no photograph worker is configured. An unknown history
+does not mean earlier jobs were deleted; check again once the worker answers.
+While no photograph model is ready and `available` is not `true`, `status`,
+`list` and `cancel` return `unavailable` with the same explanation.
+
 The worker runs one GPU operation at a time. Model downloads happen before
 acquiring that GPU slot. `PRINTABLE_RECON_PHOTO_QUEUE_DEPTH` (default 8) bounds
 the admitted queued and running object jobs; a full queue reports `busy`.
