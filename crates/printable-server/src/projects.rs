@@ -173,7 +173,7 @@ crate::tools::workflows::routed_request! {
         Read Status(index::IndexParams) => "printable_project_index_status",
         /// One project's stored record.
         Read Get(ProjectParams) => "printable_project" as ProjectRequest::Get,
-        /// Project records page by page, without searching.
+        /// Project records up to limit, without searching; limit_reached says whether more exist.
         Read List(ListParams) => "printable_project" as ProjectRequest::List,
         Read Resolve(PathParams) => "printable_project" as ProjectRequest::Resolve,
         Read Files(FilesParams) => "printable_project" as ProjectRequest::Files,
