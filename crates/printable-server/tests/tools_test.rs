@@ -8085,7 +8085,7 @@ async fn fake_recon_worker_with(
                 if ready {
                     (
                         axum::http::StatusCode::OK,
-                        Json(json!({"ready": true, "capabilities": {"reconstruct": true, "depth": false}})),
+                        Json(json!({"ready": true, "capabilities": {"reconstruct": true, "depth": false, "photo_jobs": "empty"}})),
                     )
                 } else {
                     (
@@ -8163,7 +8163,7 @@ async fn fake_depth_worker() -> (
         .route(
             "/readyz",
             get(|| async {
-                Json(json!({"ready": true, "capabilities": {"reconstruct": false, "depth": true}}))
+                Json(json!({"ready": true, "capabilities": {"reconstruct": false, "depth": true, "photo_jobs": "empty"}}))
             }),
         )
         .route(
@@ -8350,7 +8350,7 @@ async fn fake_object_worker() -> (
         .route(
             "/readyz",
             get(|| async {
-                Json(json!({"ready": true, "capabilities": {"reconstruct": false, "depth": false, "object": true}}))
+                Json(json!({"ready": true, "capabilities": {"reconstruct": false, "depth": false, "object": true, "photo_jobs": "empty"}}))
             }),
         )
         .route(

@@ -1958,12 +1958,19 @@ print(json.dumps({"result": result}))
         assert!(!answer.depth);
         assert_eq!(idle.photo_job_history(), PhotoJobHistory::Empty);
 
-        // An answer the server cannot read leaves the history unknown.
-        let garbled = client(&readiness_endpoint(503, json!({"ready": false})).await);
-        assert_eq!(
-            garbled.refresh().await.photo_jobs,
-            PhotoJobHistory::Unreachable
-        );
+        // An answer the server cannot read leaves the history unknown,
+        // including one whose capabilities leave out the history.
+        for body in [
+            json!({"ready": false}),
+            json!({"ready": true, "capabilities": {"reconstruct": false, "depth": true}}),
+        ] {
+            let status = if body["ready"] == true { 200 } else { 503 };
+            let garbled = client(&readiness_endpoint(status, body).await);
+            assert_eq!(
+                garbled.refresh().await.photo_jobs,
+                PhotoJobHistory::Unreachable
+            );
+        }
     }
 
     #[test]
@@ -2614,8 +2621,8 @@ pub struct Readiness {
     #[serde(default)]
     pub trellis2_preparation: Option<PreparationStatus>,
     /// Whether retained photograph jobs can be inspected; they remain
-    /// queryable even if model mounts change.
-    #[serde(default)]
+    /// queryable even if model mounts change. Required: an answer without it
+    /// is unreadable, not a sign that no worker is configured.
     pub photo_jobs: PhotoJobHistory,
     /// How far each geometry model is prepared; absent when the models are
     /// not configured or their check failed.

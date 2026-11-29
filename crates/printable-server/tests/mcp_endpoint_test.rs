@@ -1994,7 +1994,8 @@ async fn switchable_recon_worker(
             let ready = ready.load(std::sync::atomic::Ordering::SeqCst);
             async move {
                 if ready {
-                    let mut capabilities = json!({"reconstruct": false, "depth": false});
+                    let mut capabilities =
+                        json!({"reconstruct": false, "depth": false, "photo_jobs": "empty"});
                     capabilities[capability] = json!(true);
                     (
                         axum::http::StatusCode::OK,
