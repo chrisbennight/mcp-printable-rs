@@ -1689,8 +1689,8 @@ mod tests {
             (
                 "project",
                 "export_blender",
-                json!({"project_id": "parts", "files": ["a.py"], "entrypoint": "a.py",
-                    "output_path": "out.blend", "timeout_seconds": 60}),
+                json!({"project_id": "parts", "files": ["scene.blend"], "entrypoint": "scene.blend",
+                    "output_path": "scene.zip", "timeout_seconds": 60}),
             ),
             (CATALOG, "search", json!({})),
             (CATALOG, "card", json!({"project_id": "parts"})),
