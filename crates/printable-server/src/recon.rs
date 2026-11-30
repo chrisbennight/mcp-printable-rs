@@ -1643,7 +1643,9 @@ fn file_tail(path: &Path) -> Vec<u8> {
             length.saturating_sub(ERROR_OUTPUT_TAIL_BYTES as u64),
         ))?;
         let mut tail = Vec::new();
-        file.read_to_end(&mut tail)?;
+        // A process the runtime started may still be appending.
+        file.take(ERROR_OUTPUT_TAIL_BYTES as u64)
+            .read_to_end(&mut tail)?;
         Ok(tail)
     };
     read().unwrap_or_default()
