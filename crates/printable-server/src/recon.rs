@@ -42,6 +42,11 @@ pub(crate) const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// Largest JSON response read from the Python process. Each photograph's
 /// pixel labels travel in it as a small PNG.
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+/// Bytes kept from the end of a runtime's error output, to explain a run that
+/// stops without an answer.
+const ERROR_OUTPUT_TAIL_BYTES: usize = 4096;
+/// Characters of that error output quoted in a failure message.
+const ERROR_OUTPUT_QUOTED_CHARS: usize = 1200;
 /// Largest displacement map committed to the workspace.
 const MAX_MAP_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const IMAGE_SUFFIXES: &[&str] = &[".jpg", ".jpeg", ".png", ".webp"];
@@ -1422,12 +1427,17 @@ impl ReconWorker {
         })?;
         let mut group = ProcessGroup(child.id());
         let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
         let run = async {
             let mut response = Vec::new();
             let mut bounded = stdout.take(MAX_RESPONSE_BYTES as u64 + 1);
-            let (status, read) = tokio::join!(child.wait(), bounded.read_to_end(&mut response));
+            let (status, read, errors) = tokio::join!(
+                child.wait(),
+                bounded.read_to_end(&mut response),
+                read_tail(stderr, ERROR_OUTPUT_TAIL_BYTES),
+            );
             read?;
-            Ok::<_, std::io::Error>((status?, response))
+            Ok::<_, std::io::Error>((status?, response, errors?))
         };
         let cancelled = async {
             match control {
@@ -1440,7 +1450,7 @@ impl ReconWorker {
             _ = cancelled => None,
             outcome = tokio::time::timeout(timeout, run) => Some(outcome),
         };
-        let (status, response) = match outcome {
+        let (status, response, errors) = match outcome {
             Some(Ok(result)) => {
                 let result = result?;
                 group.disarm();
@@ -1475,10 +1485,7 @@ impl ReconWorker {
                     format!("the {activity} runtime returned no answer"),
                 )
             } else {
-                reconstruction_error(
-                    "resource_limit",
-                    format!("{activity} ran out of memory or stopped unexpectedly"),
-                )
+                stopped_without_answer(activity, status, &errors)
             }
         })?;
         if let Some(error) = envelope.get("error") {
@@ -1526,7 +1533,7 @@ impl ReconWorker {
             .env("HF_HUB_OFFLINE", "1")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
         // The NVIDIA container runtime selects devices through the first two;
         // kernels compiled at run time must be cached where files may execute.
@@ -1626,6 +1633,80 @@ impl Drop for ProcessGroup {
     }
 }
 
+/// Read `reader` to its end, keeping only its last `keep` bytes, so a runtime
+/// that writes a great deal of error output can neither block on a full pipe
+/// nor make the worker hold all of it.
+async fn read_tail(
+    mut reader: impl tokio::io::AsyncRead + Unpin,
+    keep: usize,
+) -> std::io::Result<Vec<u8>> {
+    let mut tail = Vec::new();
+    let mut buffer = [0_u8; 8192];
+    loop {
+        let read = reader.read(&mut buffer).await?;
+        if read == 0 {
+            return Ok(tail);
+        }
+        tail.extend_from_slice(&buffer[..read]);
+        if tail.len() > keep {
+            tail.drain(..tail.len() - keep);
+        }
+    }
+}
+
+/// The error for a runtime that exited unsuccessfully without an answer: how
+/// it ended and the end of its error output. A kill by SIGKILL, which the
+/// kernel sends when the worker reaches its memory limit, or a reported
+/// memory error is a resource limit; any other stop is a failure.
+fn stopped_without_answer(
+    activity: &str,
+    status: std::process::ExitStatus,
+    errors: &[u8],
+) -> ToolError {
+    use std::os::unix::process::ExitStatusExt;
+    let output = String::from_utf8_lossy(errors);
+    let output = output.trim();
+    let memory_error = ["MemoryError", "OutOfMemoryError", "out of memory"]
+        .iter()
+        .any(|sign| output.contains(sign));
+    let (killed, ending) = match (status.signal(), status.code()) {
+        (Some(9), _) => (
+            true,
+            format!(
+                "{activity} was killed by signal 9 (SIGKILL), as the kernel does when the photograph worker reaches its memory limit"
+            ),
+        ),
+        (Some(signal), _) => (false, format!("{activity} stopped on signal {signal}")),
+        (None, Some(code)) => (false, format!("{activity} exited with status {code}")),
+        (None, None) => (false, format!("{activity} stopped unexpectedly")),
+    };
+    tracing::warn!(
+        activity,
+        signal = status.signal(),
+        exit_code = status.code(),
+        error_output = %output,
+        "photograph runtime stopped without an answer"
+    );
+    let quoted: String = {
+        let chars: Vec<char> = output.chars().collect();
+        let start = chars.len().saturating_sub(ERROR_OUTPUT_QUOTED_CHARS);
+        chars[start..].iter().collect()
+    };
+    let message = if quoted.is_empty() {
+        format!("{ending}; it wrote no error output")
+    } else {
+        format!("{ending}; the end of its error output: {quoted}")
+    };
+    reconstruction_error(
+        if killed || memory_error {
+            "resource_limit"
+        } else {
+            "failed"
+        },
+        message,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1645,7 +1726,13 @@ if "noface" in name:
 if "slow" in name:
     time.sleep(30)
 if "crash" in name:
+    print("ValueError: the photograph could not be decoded", file=sys.stderr)
     sys.exit(1)
+if "killed" in name:
+    import os, signal
+    os.kill(os.getpid(), signal.SIGKILL)
+if "memory" in name:
+    raise MemoryError()
 open(request["displacement"], "wb").write(b"\x89PNG\r\n\x1a\nfake")
 print(json.dumps({"result": {"identity": [0.5] * 300, "expression": [0.0] * 50, "jaw": [0.1, 0.0, 0.0],
     "images": len(request["images"]), "device": request["device"], "primary": request.get("primary", "absent"),
@@ -1715,6 +1802,8 @@ print(json.dumps({"result": result}))
             "noface.jpg",
             "slow.jpg",
             "crash.jpg",
+            "killed.jpg",
+            "memory.jpg",
             "oom.jpg",
             "blank.png",
         ] {
@@ -2371,6 +2460,17 @@ print(json.dumps({"result": result}))
     }
 
     #[tokio::test]
+    async fn error_output_keeps_only_its_end() {
+        let long: Vec<u8> = (0..20_000).map(|i| b'a' + (i % 26) as u8).collect();
+        let tail = super::read_tail(&long[..], 100).await.unwrap();
+        assert_eq!(tail, long[long.len() - 100..]);
+        assert_eq!(
+            super::read_tail(&b"short"[..], 100).await.unwrap(),
+            b"short"
+        );
+    }
+
+    #[tokio::test]
     async fn failures_are_reported_with_their_cause() {
         let (_root, worker) = worker(Duration::from_secs(2));
         let code = |result: Result<Value, ToolError>| result.unwrap_err().code();
@@ -2378,10 +2478,31 @@ print(json.dumps({"result": result}))
             code(worker.reconstruct(request(&["noface.jpg"], "a.png")).await),
             "no_face"
         );
-        assert_eq!(
-            code(worker.reconstruct(request(&["crash.jpg"], "b.png")).await),
-            "resource_limit"
-        );
+        // A runtime that stops without an answer reports how it ended and
+        // the end of its error output; only a kill or a memory error is a
+        // resource limit.
+        let crash = worker
+            .reconstruct(request(&["crash.jpg"], "b.png"))
+            .await
+            .unwrap_err();
+        assert_eq!(crash.code(), "failed");
+        let message = worker_message(&crash);
+        assert!(message.contains("exited with status 1"), "{message}");
+        assert!(message.contains("could not be decoded"), "{message}");
+        let killed = worker
+            .reconstruct(request(&["killed.jpg"], "e.png"))
+            .await
+            .unwrap_err();
+        assert_eq!(killed.code(), "resource_limit");
+        let message = worker_message(&killed);
+        assert!(message.contains("signal 9 (SIGKILL)"), "{message}");
+        assert!(message.contains("no error output"), "{message}");
+        let memory = worker
+            .reconstruct(request(&["memory.jpg"], "f.png"))
+            .await
+            .unwrap_err();
+        assert_eq!(memory.code(), "resource_limit");
+        assert!(worker_message(&memory).contains("MemoryError"));
         assert_eq!(
             code(worker.reconstruct(request(&["absent.jpg"], "c.png")).await),
             "not_found"
