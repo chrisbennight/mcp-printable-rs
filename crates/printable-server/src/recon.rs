@@ -48,9 +48,6 @@ const ERROR_OUTPUT_TAIL_BYTES: usize = 4096;
 /// Characters of a runtime's last error line quoted in a failure message;
 /// the worker's log keeps the whole retained tail.
 const ERROR_LINE_QUOTED_CHARS: usize = 300;
-/// How long to keep reading error output after a runtime has exited, in case
-/// a process it started still holds the stream open.
-const ERROR_OUTPUT_GRACE: Duration = Duration::from_secs(1);
 /// Largest displacement map committed to the workspace.
 const MAX_MAP_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const IMAGE_SUFFIXES: &[&str] = &[".jpg", ".jpeg", ".png", ".webp"];
@@ -1418,11 +1415,15 @@ impl ReconWorker {
         let request_path = staging.join("request.json");
         std::fs::write(&request_path, serde_json::to_vec(job)?)?;
 
+        // Error output goes to a file in the run's own directory, so the
+        // runtime never blocks on it and nothing waits for it to close; only
+        // its end is read, and only when the runtime stops without an answer.
+        let errors_path = staging.join("errors.log");
         command
             .arg(&request_path)
             .current_dir(staging)
             .env("HOME", staging)
-            .stderr(std::process::Stdio::piped());
+            .stderr(std::fs::File::create(&errors_path)?);
         command.as_std_mut().process_group(0);
         let mut child = command.spawn().map_err(|_| {
             reconstruction_error(
@@ -1432,13 +1433,6 @@ impl ReconWorker {
         })?;
         let mut group = ProcessGroup(child.id());
         let stdout = child.stdout.take().expect("piped stdout");
-        let stderr = child.stderr.take().expect("piped stderr");
-        let errors = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut errors_read = tokio::spawn(read_tail(
-            stderr,
-            ERROR_OUTPUT_TAIL_BYTES,
-            Arc::clone(&errors),
-        ));
         let run = async {
             let mut response = Vec::new();
             let mut bounded = stdout.take(MAX_RESPONSE_BYTES as u64 + 1);
@@ -1485,19 +1479,7 @@ impl ReconWorker {
                 ));
             }
         };
-        // The runtime has exited; stop reading its error output soon even if a
-        // process it started keeps the stream open.
-        if tokio::time::timeout(ERROR_OUTPUT_GRACE, &mut errors_read)
-            .await
-            .is_err()
-        {
-            errors_read.abort();
-        }
-        let errors = std::mem::take(
-            &mut *errors
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let stopped = || stopped_without_answer(activity, status, &file_tail(&errors_path));
         let envelope: Value = serde_json::from_slice(&response).map_err(|_| {
             if status.success() {
                 reconstruction_error(
@@ -1505,7 +1487,7 @@ impl ReconWorker {
                     format!("the {activity} runtime returned no answer"),
                 )
             } else {
-                stopped_without_answer(activity, status, &errors)
+                stopped()
             }
         })?;
         if let Some(error) = envelope.get("error") {
@@ -1525,10 +1507,7 @@ impl ReconWorker {
             return Err(reconstruction_error(code, message));
         }
         if !status.success() {
-            return Err(reconstruction_error(
-                "failed",
-                format!("the {activity} runtime stopped unsuccessfully"),
-            ));
+            return Err(stopped());
         }
         envelope
             .get("result")
@@ -1653,26 +1632,21 @@ impl Drop for ProcessGroup {
     }
 }
 
-/// Read `reader` to its end into `tail`, keeping only its last `keep` bytes,
-/// so a runtime that writes a great deal of error output can neither block on
-/// a full pipe nor make the worker hold all of it. `tail` holds what was read
-/// so far if reading is stopped early.
-async fn read_tail(
-    mut reader: impl tokio::io::AsyncRead + Unpin,
-    keep: usize,
-    tail: Arc<std::sync::Mutex<Vec<u8>>>,
-) {
-    let mut buffer = [0_u8; 8192];
-    while let Ok(read @ 1..) = reader.read(&mut buffer).await {
-        let mut tail = tail
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        tail.extend_from_slice(&buffer[..read]);
-        if tail.len() > keep {
-            let excess = tail.len() - keep;
-            tail.drain(..excess);
-        }
-    }
+/// The last [`ERROR_OUTPUT_TAIL_BYTES`] of a runtime's error output file, or
+/// nothing when it cannot be read.
+fn file_tail(path: &Path) -> Vec<u8> {
+    use std::io::{Read, Seek, SeekFrom};
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut file = std::fs::File::open(path)?;
+        let length = file.metadata()?.len();
+        file.seek(SeekFrom::Start(
+            length.saturating_sub(ERROR_OUTPUT_TAIL_BYTES as u64),
+        ))?;
+        let mut tail = Vec::new();
+        file.read_to_end(&mut tail)?;
+        Ok(tail)
+    };
+    read().unwrap_or_default()
 }
 
 /// The error for a runtime that exited unsuccessfully without an answer: how
@@ -1687,6 +1661,13 @@ fn stopped_without_answer(
     use std::os::unix::process::ExitStatusExt;
     let output = String::from_utf8_lossy(errors);
     let output = output.trim();
+    // An uncaught exception ends the output with its type and message.
+    let last_line = output
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
     let memory_error = [
         "MemoryError",
         "OutOfMemoryError",
@@ -1694,7 +1675,7 @@ fn stopped_without_answer(
         "out of memory",
     ]
     .iter()
-    .any(|sign| output.contains(sign));
+    .any(|sign| last_line.contains(sign));
     let (killed, ending) = match (status.signal(), status.code()) {
         (Some(9), _) => (
             true,
@@ -1715,15 +1696,7 @@ fn stopped_without_answer(
     );
     // The message, which the job record keeps, quotes only the last line;
     // a traceback above it can name deployment paths, and the log keeps it.
-    let last_line: String = output
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or_default()
-        .chars()
-        .take(ERROR_LINE_QUOTED_CHARS)
-        .collect();
+    let last_line: String = last_line.chars().take(ERROR_LINE_QUOTED_CHARS).collect();
     let message = if last_line.is_empty() {
         format!("{ending}; it wrote no error output")
     } else {
@@ -1762,6 +1735,8 @@ if "crash" in name:
     sys.exit(1)
 if "killed" in name:
     import os, signal
+    if "answer" in name:
+        print("{}", flush=True)
     os.kill(os.getpid(), signal.SIGKILL)
 if "memory" in name:
     raise MemoryError()
@@ -1838,6 +1813,7 @@ print(json.dumps({"result": result}))
             "slow.jpg",
             "crash.jpg",
             "killed.jpg",
+            "killed-answer.jpg",
             "memory.jpg",
             "lingering.jpg",
             "oom.jpg",
@@ -2495,16 +2471,19 @@ print(json.dumps({"result": result}))
         );
     }
 
-    #[tokio::test]
-    async fn error_output_keeps_only_its_end() {
-        async fn tail_of(input: &[u8]) -> Vec<u8> {
-            let tail = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            super::read_tail(input, 100, std::sync::Arc::clone(&tail)).await;
-            tail.lock().unwrap().clone()
-        }
+    #[test]
+    fn error_output_keeps_only_its_end() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("errors.log");
         let long: Vec<u8> = (0..20_000).map(|i| b'a' + (i % 26) as u8).collect();
-        assert_eq!(tail_of(&long).await, long[long.len() - 100..]);
-        assert_eq!(tail_of(b"short").await, b"short");
+        std::fs::write(&path, &long).unwrap();
+        assert_eq!(
+            super::file_tail(&path),
+            long[long.len() - super::ERROR_OUTPUT_TAIL_BYTES..]
+        );
+        std::fs::write(&path, b"short").unwrap();
+        assert_eq!(super::file_tail(&path), b"short");
+        assert!(super::file_tail(&directory.path().join("absent")).is_empty());
     }
 
     #[tokio::test]
@@ -2546,6 +2525,13 @@ print(json.dumps({"result": result}))
         let message = worker_message(&killed);
         assert!(message.contains("signal 9 (SIGKILL)"), "{message}");
         assert!(message.contains("no error output"), "{message}");
+        // A partial answer does not hide how the runtime ended.
+        let killed = worker
+            .reconstruct(request(&["killed-answer.jpg"], "h.png"))
+            .await
+            .unwrap_err();
+        assert_eq!(killed.code(), "resource_limit");
+        assert!(worker_message(&killed).contains("signal 9 (SIGKILL)"));
         let memory = worker
             .reconstruct(request(&["memory.jpg"], "f.png"))
             .await
