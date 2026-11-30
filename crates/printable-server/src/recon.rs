@@ -1670,14 +1670,15 @@ fn stopped_without_answer(
         .map(str::trim)
         .find(|line| !line.is_empty())
         .unwrap_or_default();
+    let lowered = last_line.to_ascii_lowercase();
     let memory_error = [
-        "MemoryError",
-        "OutOfMemoryError",
-        "CUDA_ERROR_OUT_OF_MEMORY",
+        "memoryerror",
+        "outofmemoryerror",
+        "cuda_error_out_of_memory",
         "out of memory",
     ]
     .iter()
-    .any(|sign| last_line.contains(sign));
+    .any(|sign| lowered.contains(sign));
     let (killed, ending) = match (status.signal(), status.code()) {
         (Some(9), _) => (
             true,
@@ -1741,6 +1742,8 @@ if "killed" in name:
         print("{}", flush=True)
     os.kill(os.getpid(), signal.SIGKILL)
 if "memory" in name:
+    if "worded" in name:
+        raise RuntimeError("Out of memory while loading the model")
     raise MemoryError()
 if "lingering" in name:
     import subprocess
@@ -1817,6 +1820,7 @@ print(json.dumps({"result": result}))
             "killed.jpg",
             "killed-answer.jpg",
             "memory.jpg",
+            "memory-worded.jpg",
             "lingering.jpg",
             "oom.jpg",
             "blank.png",
@@ -2540,6 +2544,11 @@ print(json.dumps({"result": result}))
             .unwrap_err();
         assert_eq!(memory.code(), "resource_limit");
         assert!(worker_message(&memory).contains("MemoryError"));
+        let worded = worker
+            .reconstruct(request(&["memory-worded.jpg"], "i.png"))
+            .await
+            .unwrap_err();
+        assert_eq!(worded.code(), "resource_limit");
         assert_eq!(
             code(worker.reconstruct(request(&["absent.jpg"], "c.png")).await),
             "not_found"
