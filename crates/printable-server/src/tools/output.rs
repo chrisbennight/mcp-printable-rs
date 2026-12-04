@@ -2009,6 +2009,12 @@ mod tests {
             ),
             ("head", "create", blender_head.clone()),
             ("head", "update", blender_head),
+            (
+                "head",
+                "export",
+                json!({"artifact": artifact.clone(), "units": "millimetres", "variant": "test",
+                    "vertices": 4, "triangles": 4, "texture_coordinates": false, "head": {}}),
+            ),
             ("head_read", "models", json!({"models": [], "skipped": []})),
             (
                 "photo",
