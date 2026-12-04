@@ -2041,8 +2041,13 @@ mod tests {
             ),
             ("artifact", "cleanup", cleanup.clone()),
             ("artifact_read", "cleanup_preview", cleanup),
-            ("artifact_read", "stat", artifact.clone()),
-            ("artifact_read", "read", artifact),
+            ("artifact_read", "stat", artifact),
+            (
+                "artifact_read",
+                "read",
+                json!({"path": "parts/a.stl", "size_bytes": 3, "media_type": "model/stl",
+                    "data_base64": "YWJj"}),
+            ),
             ("artifact_read", "list", json!({"entries": []})),
             (
                 "artifact_read",
