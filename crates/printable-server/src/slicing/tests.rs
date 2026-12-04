@@ -231,7 +231,8 @@ shutil.copyfile(root/'fixture.gcode',output/'plate_1.gcode')
         state["artifacts"]["result.json"]["sha256"],
         provenance::digest(&native_report)
     );
-    let schema = crate::tools::output::schema("slice");
+    // The terminal record is read through `slice_read` `status`.
+    let schema = crate::tools::output::schema("slice_read");
     let schema = json!(schema.as_ref());
     assert!(jsonschema::is_valid(&schema, &state));
     let mut invalid_state = state.clone();
