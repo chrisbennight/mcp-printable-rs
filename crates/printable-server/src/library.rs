@@ -163,8 +163,9 @@ pub fn configure(
 }
 
 /// Read the library settings like [`configure`], but send every site request
-/// to one plain-HTTP loopback origin, such as a fake site in a test. Any
-/// other origin is refused.
+/// to one plain-HTTP loopback origin, such as a fake site in a test. A base
+/// that is not a plain-HTTP loopback origin is refused, and downloads may
+/// only come from plain-HTTP loopback addresses.
 #[cfg(feature = "loopback-library")]
 pub fn configure_loopback(
     get: &impl Fn(&str) -> Option<String>,

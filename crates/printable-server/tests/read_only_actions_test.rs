@@ -81,6 +81,7 @@ impl Backends {
                 json!({"inventory_remain_g": {}}),
             ),
             ("/api/v1/printers/1/slot-presets", json!({})),
+            ("/api/v1/printers/1/ams-labels", json!({})),
         ] {
             Mock::given(method("GET"))
                 .and(path(route))
@@ -327,6 +328,10 @@ fn params(tool: &str, action: &str) -> Value {
         ("skill", "get") => json!({"name": "prepare-fdm-print"}),
         // Taking the temporary snapshot is what could leave a trace.
         ("validate_mesh", "") => json!({"path": "projects/parts/bracket.stl"}),
+        ("job_read", "get" | "artifacts") => json!({"job_id": "job-1"}),
+        ("artifact_read", "transfer_status") => {
+            json!({"uri": "mcp-file://printable/upload/missing"})
+        }
         ("printer", "status" | "refresh_status") => json!({"printer_id": 1}),
         ("printer", "materials") => json!({"scope": "inventory"}),
         ("printer", "history") => json!({"target": {"subject": "material_usage"}}),
@@ -416,6 +421,47 @@ fn backend(tool: &str) -> Option<Backend> {
     }
 }
 
+const STATUS_READS: &[(&str, &str)] = &[
+    ("GET", "/api/v1/printers/1/status"),
+    ("GET", "/api/v1/cloud/builtin-filaments"),
+    ("GET", "/api/v1/inventory/assignments"),
+    ("GET", "/api/v1/printers/1/ams-labels"),
+    ("GET", "/api/v1/printers/1/inventory-remain"),
+    ("GET", "/api/v1/printers/1/slot-presets"),
+];
+
+/// The requests each `printer` action may send to Bambuddy.
+const PRINTER_READS: &[(&str, &[(&str, &str)])] = &[
+    ("list", &[("GET", "/api/v1/printers/")]),
+    ("status", STATUS_READS),
+    // Asks the printer to send its full status again (an MQTT pushall);
+    // nothing on the printer or in Bambuddy changes.
+    (
+        "refresh_status",
+        &[("POST", "/api/v1/printers/1/refresh-status")],
+    ),
+    ("materials", &[("GET", "/api/v1/inventory/spools")]),
+    ("history", &[("GET", "/api/v1/inventory/usage")]),
+    ("record_list", &[("GET", "/api/v1/queue/")]),
+    ("archive_list", &[("GET", "/api/v1/archives/")]),
+    (
+        "file_review",
+        &[
+            ("GET", "/api/v1/printers/"),
+            ("GET", "/api/v1/printers/1/status"),
+            ("GET", "/api/v1/cloud/builtin-filaments"),
+            ("GET", "/api/v1/inventory/assignments"),
+            ("GET", "/api/v1/printers/1/ams-labels"),
+            ("GET", "/api/v1/printers/1/inventory-remain"),
+            ("GET", "/api/v1/printers/1/slot-presets"),
+            ("GET", "/api/v1/slicer/printer-models"),
+            ("GET", "/api/v1/library/files/9"),
+            ("GET", "/api/v1/library/files/9/filament-requirements"),
+            ("GET", "/api/v1/library/files/9/plates"),
+        ],
+    ),
+];
+
 /// Whether a read may send `request`. The HTTP method alone cannot tell:
 /// the workers take every action as a POST that names it in the body, and
 /// photograph job and Printables queries are POSTs that only read.
@@ -431,23 +477,24 @@ fn allowed(tool: &str, action: &str, to: Backend, request: &Request) -> bool {
     }
     let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
     match tool {
-        "printer" => {
-            (route.0 == "GET" && route.1.starts_with("/api/v1/"))
-                // Asks the printer to send its full status again (an MQTT
-                // pushall); nothing on the printer or in Bambuddy changes.
-                || (action == "refresh_status"
-                    && route == ("POST", "/api/v1/printers/1/refresh-status"))
-        }
+        "printer" => PRINTER_READS
+            .iter()
+            .any(|(listed, routes)| *listed == action && routes.contains(&route)),
         "photo_read" => route == ("POST", format!("/photo/jobs/{action}").as_str()),
         "slice_read" => route == ("POST", "/slice") && body["action"] == action,
         "cad_build_read" => route == ("POST", "/build") && body["action"] == action,
         "library_read" => {
+            // The operation name travels beside the GraphQL document, so the
+            // document itself must be the named query, not a mutation.
+            let operation = match action {
+                "search" => "SearchModels",
+                _ => "ModelFiles",
+            };
             route == ("POST", "/printables/graphql/")
-                && body["operationName"]
-                    == match action {
-                        "search" => "SearchModels",
-                        _ => "ModelFiles",
-                    }
+                && body["operationName"] == operation
+                && body["query"]
+                    .as_str()
+                    .is_some_and(|query| query.starts_with(&format!("query {operation}(")))
         }
         _ => false,
     }
