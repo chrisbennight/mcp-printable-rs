@@ -2327,6 +2327,22 @@ print(json.dumps({"result": result}))
         }
         // Built in two parts so this test's own text does not match.
         let call = concat!("reconstruction_error", "(");
+        // A first argument that is not a literal must be one of these forms,
+        // listed with the codes it can choose. Any other form, including a
+        // literal after a comment, fails the test, so the scan never skips a
+        // code without saying so.
+        let other_forms: [(&str, &[&str]); 5] = [
+            // The function's own definition.
+            ("code: &'static str", &[]),
+            // A code from `RUNTIME_CODES`, or one that has already been
+            // through `foreground_code`.
+            ("code", &[]),
+            ("if killed || memory_error {", &["resource_limit", "failed"]),
+            ("if outcome.is_none() {", &["cancelled", "timeout"]),
+            // A failed rebuild's own code, passed on unchanged. Those codes
+            // come from other crates and are not checked here.
+            ("error.code()", &[]),
+        ];
         let mut codes = std::collections::BTreeSet::new();
         for file in &files {
             let text = std::fs::read_to_string(file).unwrap();
@@ -2341,6 +2357,18 @@ print(json.dumps({"result": result}))
                     None => (argument.strip_prefix('"'), 0),
                 };
                 let Some(literal) = literal else {
+                    let form = argument.lines().next().unwrap_or_default();
+                    let form = form.split(',').next().unwrap_or_default().trim();
+                    let (_, chosen) = other_forms
+                        .iter()
+                        .find(|(known, _)| *known == form)
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "unrecognised first argument {form:?} in {}; list the codes it can choose in this test",
+                                file.display()
+                            )
+                        });
+                    codes.extend(chosen.iter().map(|code| (*code).to_owned()));
                     continue;
                 };
                 let end = format!("\"{}", "#".repeat(hashes));
@@ -2374,29 +2402,31 @@ print(json.dumps({"result": result}))
     /// A well-formed photograph job identifier.
     const JOB_ID: &str = "0123456789abcdef0123456789abcdef";
 
-    /// A stand-in worker that refuses photograph job status and cancel
-    /// requests with `code`, as the photograph worker does. Like the worker,
-    /// it refuses any other job ID with `validation`, and it serves no other
-    /// route.
-    async fn refusing_endpoint(code: &'static str) -> String {
+    /// A stand-in worker that refuses photograph job status requests with
+    /// `status` and cancel requests with `cancel`, as the photograph worker
+    /// does. Like the worker, it refuses any other job ID with `validation`,
+    /// and it serves no other route.
+    async fn refusing_endpoint(status: &'static str, cancel: &'static str) -> String {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let refuse = move |axum::Json(request): axum::Json<Value>| async move {
-            let code = if request["job_id"] == JOB_ID {
-                code
-            } else {
-                "validation"
-            };
-            (
-                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-                json!({"code": code, "message": format!("refused with {code}")}).to_string(),
-            )
+        let refuse = |code: &'static str| {
+            move |axum::Json(request): axum::Json<Value>| async move {
+                let code = if request["job_id"] == JOB_ID {
+                    code
+                } else {
+                    "validation"
+                };
+                (
+                    axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                    json!({"code": code, "message": format!("refused with {code}")}).to_string(),
+                )
+            }
         };
         let app = axum::Router::new()
-            .route("/photo/jobs/status", axum::routing::post(refuse))
-            .route("/photo/jobs/cancel", axum::routing::post(refuse));
+            .route("/photo/jobs/status", axum::routing::post(refuse(status)))
+            .route("/photo/jobs/cancel", axum::routing::post(refuse(cancel)));
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         endpoint
     }
@@ -2407,18 +2437,20 @@ print(json.dumps({"result": result}))
             job_id: JOB_ID.into(),
             detail: false,
         };
-        let not_found = client(&refusing_endpoint("job_not_found").await);
-        let error = not_found.photo_job_status(&request).await.unwrap_err();
+        // Each route refuses with its own code, so a request sent to the
+        // wrong route fails the test.
+        let worker = client(&refusing_endpoint("job_not_found", "outcome_unknown").await);
+        let error = worker.photo_job_status(&request).await.unwrap_err();
         assert_eq!(error.code(), "job_not_found");
         assert_eq!(worker_message(&error), "refused with job_not_found");
-        let error = not_found.cancel_photo_job(&request).await.unwrap_err();
-        assert_eq!(error.code(), "job_not_found");
-
-        let unknown = client(&refusing_endpoint("outcome_unknown").await);
-        let error = unknown.cancel_photo_job(&request).await.unwrap_err();
+        let error = worker.cancel_photo_job(&request).await.unwrap_err();
         assert_eq!(error.code(), "outcome_unknown");
         // The worker's own message, not the server's lost-connection advice.
         assert_eq!(worker_message(&error), "refused with outcome_unknown");
+
+        let worker = client(&refusing_endpoint("busy", "job_not_found").await);
+        let error = worker.cancel_photo_job(&request).await.unwrap_err();
+        assert_eq!(error.code(), "job_not_found");
     }
 
     #[tokio::test]
