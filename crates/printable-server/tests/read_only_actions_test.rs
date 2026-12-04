@@ -328,6 +328,19 @@ fn params(tool: &str, action: &str) -> Value {
         ("skill", "get") => json!({"name": "prepare-fdm-print"}),
         // Taking the temporary snapshot is what could leave a trace.
         ("validate_mesh", "") => json!({"path": "projects/parts/bracket.stl"}),
+        ("catalog", "family" | "family_select") => {
+            json!({"project_id": "parts", "family_id": "brackets"})
+        }
+        ("catalog", "revision") => json!({"project_id": "parts"}),
+        ("inspect", "dependencies") => json!({
+            "project_id": "parts",
+            "expected_scene": {"generation": "00000000-0000-0000-0000-000000000000", "revision": 0}
+        }),
+        ("inspect", "object" | "node_tree") => json!({"name": "Bracket"}),
+        ("analyze_assembly", "") => json!({
+            "fixed_path": "projects/parts/bracket.stl",
+            "moving_path": "projects/parts/bracket.stl"
+        }),
         ("job_read", "get" | "artifacts") => json!({"job_id": "job-1"}),
         ("artifact_read", "transfer_status") => {
             json!({"uri": "mcp-file://printable/upload/missing"})
@@ -492,9 +505,9 @@ fn allowed(tool: &str, action: &str, to: Backend, request: &Request) -> bool {
             };
             route == ("POST", "/printables/graphql/")
                 && body["operationName"] == operation
-                && body["query"]
-                    .as_str()
-                    .is_some_and(|query| query.starts_with(&format!("query {operation}(")))
+                && body["query"].as_str().is_some_and(|query| {
+                    query.starts_with(&format!("query {operation}(")) && !query.contains("mutation")
+                })
         }
         _ => false,
     }
@@ -557,6 +570,29 @@ async fn call_every_read_action(
             assert!(
                 changed.is_empty(),
                 "{} {arguments} changed the workspace: {changed:?}",
+                tool.name
+            );
+
+            // Input that fails to decode is refused before any handler
+            // runs, which would leave the handler unchecked.
+            let refusal = result
+                .structured_content
+                .as_ref()
+                .and_then(|content| content["error"]["message"].as_str())
+                .unwrap_or_default();
+            let undecoded = refusal.starts_with("invalid arguments")
+                && [
+                    "missing field",
+                    "unknown field",
+                    "invalid type",
+                    "invalid value",
+                    "unknown variant",
+                ]
+                .iter()
+                .any(|reason| refusal.contains(reason));
+            assert!(
+                !undecoded,
+                "{} {arguments} never reached its handler: {refusal}",
                 tool.name
             );
 
