@@ -5960,7 +5960,21 @@ mod tests {
             crate::tools::workflows::Availability::default(),
         )
         .unwrap();
-        jsonschema::validator_for(&contract["outputSchema"])
+        // Check the page against the frame-page shape itself; the open job
+        // record shape would also accept it because it carries a job id and
+        // state.
+        let page = contract["outputSchema"]["anyOf"][0]["anyOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|shape| {
+                shape["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("frames"))
+            })
+            .expect("job_read lists the frame page");
+        jsonschema::validator_for(page)
             .unwrap()
             .validate(&artifacts)
             .unwrap();

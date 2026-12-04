@@ -1589,6 +1589,30 @@ mod tests {
         shape(&json!({ "required": required }))
     }
 
+    /// A validator for each success shape a tool's fallback output contract
+    /// lists, keyed by the shape's name, so a result can be checked against
+    /// the one shape it should match rather than the whole union.
+    fn shape_validators(tool: &str) -> Vec<(String, jsonschema::Validator)> {
+        let contract = Value::Object(schema(tool).as_ref().clone());
+        let success = &contract["anyOf"][0];
+        let variants = match success["anyOf"].as_array() {
+            Some(variants) => variants.clone(),
+            None => vec![success.clone()],
+        };
+        variants
+            .into_iter()
+            .map(|mut variant| {
+                if let Some(definitions) = contract.get("$defs") {
+                    variant["$defs"] = definitions.clone();
+                }
+                (
+                    shape(&variant),
+                    jsonschema::validator_for(&variant).unwrap(),
+                )
+            })
+            .collect()
+    }
+
     /// The success shapes a tool's fallback output contract lists.
     fn listed_shapes(tool: &str) -> Vec<String> {
         let contract = Value::Object(schema(tool).as_ref().clone());
@@ -1851,12 +1875,12 @@ mod tests {
         let index =
             crate::resources::contracts::read(crate::resources::contracts::ROOT, every_tool)
                 .unwrap();
-        for (tool, actions) in expected {
+        for (tool, actions) in &expected {
             let offered: std::collections::BTreeSet<&str> = index["tools"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|entry| entry["tool"] == tool)
+                .find(|entry| entry["tool"] == *tool)
                 .unwrap_or_else(|| panic!("{tool} is not advertised"))["actions"]
                 .as_array()
                 .unwrap()
@@ -1869,8 +1893,10 @@ mod tests {
                 described, offered,
                 "{tool}: actions without a stated result"
             );
-            let returned: std::collections::BTreeSet<String> =
-                actions.into_iter().flat_map(|(_, shapes)| shapes).collect();
+            let returned: std::collections::BTreeSet<String> = actions
+                .iter()
+                .flat_map(|(_, shapes)| shapes.iter().cloned())
+                .collect();
             let listed = listed_shapes(tool);
             let unique: std::collections::BTreeSet<String> = listed.iter().cloned().collect();
             assert_eq!(
@@ -1911,6 +1937,137 @@ mod tests {
             assert!(
                 !validator(rejects).unwrap().is_valid(&result),
                 "{rejects}: {result}"
+            );
+        }
+
+        // A result for each action whose shape is written out in this
+        // module matches the shape the table names for that action, not
+        // merely some shape in the union. Typed results (comparisons, paint,
+        // CAD inspection and qualification, head prints and reconstructions,
+        // photo analysis, reliefs, lithophanes and comparisons) are checked
+        // with real values in their own modules' tests.
+        let digest = "a".repeat(64);
+        let digest = digest.as_str();
+        let artifact = json!({"path": "parts/a.stl", "size_bytes": 3, "media_type": "model/stl"});
+        let slice_record = json!({"id": "s1", "slice": {"project_id": "p", "output_dir": "slice"}, "status": "running"});
+        let cad_job = json!({"build": {"project_id": "p", "output_dir": "build"}, "status": "running", "phase": "native_execution"});
+        let job = json!({"job_id": "j1", "state": "queued"});
+        let cleanup = json!({"cleanup": [{"id": "t1", "bytes": 3, "state": "pending", "reason": "scratch"}],
+            "retained_artifacts": "protected"});
+        let blender_head = json!({"scene_state": {"generation": "12345678-1234-4234-8234-123456789abc", "revision": 1},
+            "name": "Bust", "head": {"variant": "test", "units": "millimetres", "joints": {}}});
+        for (tool, action, result) in [
+            ("slice", "prepare", slice_record.clone()),
+            ("slice", "cancel", slice_record.clone()),
+            ("slice_read", "status", slice_record),
+            (
+                "slice",
+                "review",
+                json!({"kind": "actual_toolpath", "source_sha256": digest,
+                "image": {"path": "toolpath.png"}, "metadata_path": "toolpath.json"}),
+            ),
+            (
+                "slice",
+                "capture",
+                json!({"kind": "native_orca_layout", "representation": "model_placement",
+                "source_sha256": digest, "image": {}, "image_sha256": digest,
+                "metadata_path": "layout.json", "camera": {}, "plates": []}),
+            ),
+            (
+                "slice",
+                "inspect_layout",
+                json!({"source_sha256": digest, "state": "passed",
+                "instances": [], "instances_count": 0, "instances_truncated": false,
+                "findings": [], "findings_count": 0, "findings_truncated": false, "unresolved": [],
+                "report_artifact": artifact.clone(), "report_sha256": digest,
+                "generated_toolpath_clearance": "unmeasured"}),
+            ),
+            (
+                "slice_read",
+                "profiles",
+                json!({"profiles": [], "total": 0, "next_offset": null}),
+            ),
+            (
+                "slice_read",
+                "settings",
+                json!({"profile": "p", "settings": [], "build_plates": [],
+                "total": 0, "next_offset": null}),
+            ),
+            ("cad_build", "cancel", cad_job.clone()),
+            ("cad_build_read", "status", cad_job),
+            ("job", "submit", job.clone()),
+            ("job", "cancel", job.clone()),
+            ("job_read", "get", job),
+            ("job_read", "list", json!({"jobs": [], "next_offset": null})),
+            (
+                "job_read",
+                "artifacts",
+                json!({"job_id": "j1", "state": "succeeded",
+                "frames": [{"sequence_index": 1, "source_frame": 1, "path": "f.png", "media_type": "image/png"}],
+                "requested_limit": 10, "effective_limit": 10, "returned": 1, "next_offset": null,
+                "available_frames": 1, "total_frames": 1, "video": null, "mechanical_analysis": null}),
+            ),
+            ("head", "create", blender_head.clone()),
+            ("head", "update", blender_head),
+            ("head_read", "models", json!({"models": [], "skipped": []})),
+            (
+                "photo",
+                "depth",
+                json!({"width": 4, "height": 4, "device": "cuda", "image_sha256": digest,
+                "depth": {"artifact": artifact.clone(), "near": 0.1, "far": 1.0}}),
+            ),
+            (
+                "photo_read",
+                "list",
+                json!({"jobs": [], "requested_limit": 1, "returned": 0, "next_offset": null}),
+            ),
+            ("artifact", "write", artifact.clone()),
+            ("artifact", "ingest", artifact.clone()),
+            ("artifact", "upload_commit", artifact.clone()),
+            ("artifact", "upload_begin", json!({"upload_id": "u1"})),
+            ("artifact", "upload_chunk", json!({"bytes_written": 3})),
+            (
+                "artifact",
+                "publish",
+                json!({"file": {"uri": "mcp-file://printable/1", "name": "a.stl",
+                "mimeType": "model/stl", "size": 3,
+                "digest": {"algorithm": "sha-256", "value": "A".repeat(43)}}}),
+            ),
+            ("artifact", "cleanup", cleanup.clone()),
+            ("artifact_read", "cleanup_preview", cleanup),
+            ("artifact_read", "stat", artifact.clone()),
+            ("artifact_read", "read", artifact),
+            ("artifact_read", "list", json!({"entries": []})),
+            (
+                "artifact_read",
+                "transfer_status",
+                json!({"state": "ready"}),
+            ),
+            (
+                "artifact_read",
+                "usage",
+                json!({"format_version": 1, "logical_bytes": 3,
+                "reserved_remaining_bytes": 0, "charged_bytes": 3, "complete": true,
+                "by_project": {}, "by_class": {}, "accounting": "logical"}),
+            ),
+        ] {
+            let declared = &expected
+                .iter()
+                .find(|(name, _)| *name == tool)
+                .unwrap()
+                .1
+                .iter()
+                .find(|(name, _)| *name == action)
+                .unwrap_or_else(|| panic!("{tool}.{action} is not in the table"))
+                .1;
+            let matched: Vec<String> = shape_validators(tool)
+                .into_iter()
+                .filter(|(_, validator)| validator.is_valid(&result))
+                .map(|(shape, _)| shape)
+                .collect();
+            assert!(
+                matched.iter().any(|shape| declared.contains(shape)),
+                "{tool}.{action}: {result} matches {matched:?}, not {declared:?}"
             );
         }
     }
