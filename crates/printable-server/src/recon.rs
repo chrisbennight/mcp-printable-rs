@@ -2321,11 +2321,20 @@ print(json.dumps({"result": result}))
         for file in &files {
             let text = std::fs::read_to_string(file).unwrap();
             for (start, _) in text.match_indices(call) {
-                let Some(literal) = text[start + call.len()..].trim_start().strip_prefix('"')
-                else {
+                // Accept raw string literals too, such as r"code" or r#"code"#.
+                let argument = text[start + call.len()..].trim_start();
+                let (literal, hashes) = match argument.strip_prefix('r') {
+                    Some(raw) => {
+                        let hashes = raw.len() - raw.trim_start_matches('#').len();
+                        (raw[hashes..].strip_prefix('"'), hashes)
+                    }
+                    None => (argument.strip_prefix('"'), 0),
+                };
+                let Some(literal) = literal else {
                     continue;
                 };
-                let code = &literal[..literal.find('"').unwrap()];
+                let end = format!("\"{}", "#".repeat(hashes));
+                let code = &literal[..literal.find(&end).unwrap()];
                 assert!(
                     !code.is_empty()
                         && code
