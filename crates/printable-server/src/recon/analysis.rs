@@ -534,6 +534,15 @@ print(json.dumps({'result': {'manifest': {'width': 2, 'height': 2, 'settings': r
         assert_eq!(accepted["action"], "analyze");
         let done = finished(&worker, &accepted).await;
         assert_eq!(done["state"], "succeeded", "{done}");
+        // A job list holding an analysis job matches photo_read's contract.
+        let page = worker
+            .list_photo_jobs(crate::recon::PhotoJobListRequest {
+                offset: 0,
+                limit: 10,
+            })
+            .unwrap();
+        assert_eq!(page["jobs"][0]["action"], "analyze", "{page}");
+        check_output("photo_read", &page);
         let result = &done["result"];
         assert_eq!(result["cache"]["hit"], false);
         let key = result["cache"]["key"].as_str().unwrap();

@@ -1652,8 +1652,33 @@ async fn workspace_write_read_list_round_trip() {
         .filter_map(|m| m["path"].as_str())
         .collect();
     assert!(paths.contains(&"a.stl"), "listed: {listed}");
-    // The recorded read and list results match artifact_read's contracts.
-    for (action, result) in [("read", &read), ("list", &listed)] {
+    let usage = dispatch(
+        &ws,
+        &up,
+        &blender,
+        &cfg,
+        "printable_workspace_usage",
+        json!({}),
+    )
+    .await
+    .expect("usage ok");
+    let preview = dispatch(
+        &ws,
+        &up,
+        &blender,
+        &cfg,
+        "printable_workspace_cleanup_preview",
+        json!({}),
+    )
+    .await
+    .expect("cleanup preview ok");
+    // The recorded results match artifact_read's contracts.
+    for (action, result) in [
+        ("read", &read),
+        ("list", &listed),
+        ("usage", &usage),
+        ("cleanup_preview", &preview),
+    ] {
         let contract = printable_server::resources::contracts::read(
             &format!("printable://contracts/artifact_read/{action}"),
             Default::default(),

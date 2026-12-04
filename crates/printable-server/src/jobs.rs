@@ -5978,6 +5978,31 @@ mod tests {
             .unwrap()
             .validate(&artifacts)
             .unwrap();
+        // The recorded submission, status and listing match their actions'
+        // published contracts.
+        let listed = registry
+            .list(RenderJobListParams {
+                offset: 0,
+                limit: 10,
+                state: None,
+            })
+            .await
+            .unwrap();
+        for (uri, result) in [
+            ("printable://contracts/job/submit", &submitted),
+            ("printable://contracts/job_read/get", &completed),
+            ("printable://contracts/job_read/list", &listed),
+        ] {
+            let contract = crate::resources::contracts::read(
+                uri,
+                crate::tools::workflows::Availability::default(),
+            )
+            .unwrap();
+            jsonschema::validator_for(&contract["outputSchema"])
+                .unwrap()
+                .validate(result)
+                .unwrap_or_else(|error| panic!("{uri}: {error}"));
+        }
         assert!(
             temp.path().join(frame_path(&job_id, 0)).is_file(),
             "frame is durable in the workspace"
