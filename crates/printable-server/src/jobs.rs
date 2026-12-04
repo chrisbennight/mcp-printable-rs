@@ -5988,9 +5988,13 @@ mod tests {
             })
             .await
             .unwrap();
+        // `get` answers with the progress projection unless detail is asked for.
+        let progress =
+            crate::tools::workflows::ResponseProjection::JobProgress.apply(completed.clone());
         for (uri, result) in [
             ("printable://contracts/job/submit", &submitted),
             ("printable://contracts/job_read/get", &completed),
+            ("printable://contracts/job_read/get", &progress),
             ("printable://contracts/job_read/list", &listed),
         ] {
             let contract = crate::resources::contracts::read(
