@@ -477,7 +477,7 @@ if content == b"invalid":
             painted["categories"],
             json!({"supports":true,"seam":true,"material":true,"fuzzy_skin":true})
         );
-        let schema = output::schema("slice");
+        let schema = output::schema("slice_read");
         assert!(jsonschema::is_valid(&json!(schema.as_ref()), &painted));
         let schema = output::action_schema("slice_read", "inspect_paint").unwrap();
         assert!(jsonschema::is_valid(&schema, &painted));
