@@ -1652,6 +1652,18 @@ async fn workspace_write_read_list_round_trip() {
         .filter_map(|m| m["path"].as_str())
         .collect();
     assert!(paths.contains(&"a.stl"), "listed: {listed}");
+    // The recorded read and list results match artifact_read's contracts.
+    for (action, result) in [("read", &read), ("list", &listed)] {
+        let contract = printable_server::resources::contracts::read(
+            &format!("printable://contracts/artifact_read/{action}"),
+            Default::default(),
+        )
+        .unwrap();
+        jsonschema::validator_for(&contract["outputSchema"])
+            .unwrap()
+            .validate(result)
+            .unwrap();
+    }
 }
 
 #[tokio::test]

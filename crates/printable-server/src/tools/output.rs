@@ -1995,20 +1995,27 @@ mod tests {
             (
                 "slice_read",
                 "profiles",
-                json!({"profiles": [], "total": 0, "next_offset": null}),
+                json!({"profiles": [{"name": "0.20mm Standard", "resolvable": true}],
+                    "total": 1, "next_offset": null}),
             ),
             (
                 "slice_read",
                 "settings",
-                json!({"profile": "p", "settings": [], "build_plates": [],
-                "total": 0, "next_offset": null}),
+                json!({"profile": "p", "settings": [{"key": "layer_height", "value": "0.2",
+                    "value_source": {"kind": "profile", "profile": "p", "inherited": false}}],
+                    "build_plates": [],
+                "total": 1, "next_offset": null}),
             ),
             ("cad_build", "cancel", cad_job.clone()),
             ("cad_build_read", "status", cad_job),
             ("job", "submit", job.clone()),
             ("job", "cancel", job.clone()),
             ("job_read", "get", job),
-            ("job_read", "list", json!({"jobs": [], "next_offset": null})),
+            (
+                "job_read",
+                "list",
+                json!({"jobs": [{"job_id": "j1", "state": "running"}], "next_offset": null}),
+            ),
             (
                 "job_read",
                 "artifacts",
@@ -2035,6 +2042,7 @@ mod tests {
             (
                 "photo_read",
                 "list",
+                // A populated page of real jobs is checked in the photo job tests.
                 json!({"jobs": [], "requested_limit": 1, "returned": 0, "next_offset": null}),
             ),
             ("artifact", "write", artifact.clone()),
@@ -2058,7 +2066,13 @@ mod tests {
                 json!({"path": "parts/a.stl", "size_bytes": 3, "media_type": "model/stl",
                     "data_base64": "YWJj"}),
             ),
-            ("artifact_read", "list", json!({"entries": []})),
+            (
+                "artifact_read",
+                "list",
+                json!({"requested_limit": 10, "returned": 1, "entries": [
+                    {"path": "parts/a.stl", "size_bytes": 3, "media_type": "model/stl"}
+                ]}),
+            ),
             (
                 "artifact_read",
                 "transfer_status",
