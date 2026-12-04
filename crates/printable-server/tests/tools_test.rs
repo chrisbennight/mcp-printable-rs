@@ -1652,6 +1652,43 @@ async fn workspace_write_read_list_round_trip() {
         .filter_map(|m| m["path"].as_str())
         .collect();
     assert!(paths.contains(&"a.stl"), "listed: {listed}");
+    let usage = dispatch(
+        &ws,
+        &up,
+        &blender,
+        &cfg,
+        "printable_workspace_usage",
+        json!({}),
+    )
+    .await
+    .expect("usage ok");
+    let preview = dispatch(
+        &ws,
+        &up,
+        &blender,
+        &cfg,
+        "printable_workspace_cleanup_preview",
+        json!({}),
+    )
+    .await
+    .expect("cleanup preview ok");
+    // The recorded results match artifact_read's contracts.
+    for (action, result) in [
+        ("read", &read),
+        ("list", &listed),
+        ("usage", &usage),
+        ("cleanup_preview", &preview),
+    ] {
+        let contract = printable_server::resources::contracts::read(
+            &format!("printable://contracts/artifact_read/{action}"),
+            Default::default(),
+        )
+        .unwrap();
+        jsonschema::validator_for(&contract["outputSchema"])
+            .unwrap()
+            .validate(result)
+            .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -6429,6 +6466,19 @@ async fn head_models_reports_mounted_variants_without_blender() {
         .collect();
     assert_eq!(variants, ["alpha", "beta"]);
     assert_eq!(value["models"][0]["identity_components"], 2);
+    // The populated list matches the read-only tool's published contract.
+    let contract = printable_server::resources::contracts::read(
+        "printable://contracts/head_read/models",
+        printable_server::tools::workflows::Availability {
+            head: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    jsonschema::validator_for(&contract["outputSchema"])
+        .unwrap()
+        .validate(&value)
+        .unwrap();
 }
 
 fn head_print_server(

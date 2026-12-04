@@ -5955,6 +5955,58 @@ mod tests {
             .expect("job artifacts");
         assert_eq!(artifacts["frames"][0]["sequence_index"], json!(1));
         assert_eq!(artifacts["frames"][0]["media_type"], json!("image/png"));
+        let contract = crate::resources::contracts::read(
+            "printable://contracts/job_read/artifacts",
+            crate::tools::workflows::Availability::default(),
+        )
+        .unwrap();
+        // Check the page against the frame-page shape itself; the open job
+        // record shape would also accept it because it carries a job id and
+        // state.
+        let page = contract["outputSchema"]["anyOf"][0]["anyOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|shape| {
+                shape["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("frames"))
+            })
+            .expect("job_read lists the frame page");
+        jsonschema::validator_for(page)
+            .unwrap()
+            .validate(&artifacts)
+            .unwrap();
+        // The recorded submission, status and listing match their actions'
+        // published contracts.
+        let listed = registry
+            .list(RenderJobListParams {
+                offset: 0,
+                limit: 10,
+                state: None,
+            })
+            .await
+            .unwrap();
+        // `get` answers with the progress projection unless detail is asked for.
+        let progress =
+            crate::tools::workflows::ResponseProjection::JobProgress.apply(completed.clone());
+        for (uri, result) in [
+            ("printable://contracts/job/submit", &submitted),
+            ("printable://contracts/job_read/get", &completed),
+            ("printable://contracts/job_read/get", &progress),
+            ("printable://contracts/job_read/list", &listed),
+        ] {
+            let contract = crate::resources::contracts::read(
+                uri,
+                crate::tools::workflows::Availability::default(),
+            )
+            .unwrap();
+            jsonschema::validator_for(&contract["outputSchema"])
+                .unwrap()
+                .validate(result)
+                .unwrap_or_else(|error| panic!("{uri}: {error}"));
+        }
         assert!(
             temp.path().join(frame_path(&job_id, 0)).is_file(),
             "frame is durable in the workspace"

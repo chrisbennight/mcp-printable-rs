@@ -737,6 +737,15 @@ pathlib.Path('capture.png').write_bytes(b'incomplete PNG' if behavior == 'bad-pn
         params.camera.orientation = Some([0.9238795, 0.3826834, 0., 0.]);
         let first = worker.capture(params.clone()).await.unwrap();
         assert_eq!(first["plates"], json!([1, 3]));
+        let contract = crate::resources::contracts::read(
+            "printable://contracts/slice/capture",
+            crate::tools::workflows::Availability::default(),
+        )
+        .unwrap();
+        jsonschema::validator_for(&contract["outputSchema"])
+            .unwrap()
+            .validate(&first)
+            .unwrap();
         assert_eq!(
             first["source_sha256"],
             provenance::digest(b"original project layout")

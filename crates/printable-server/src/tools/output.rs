@@ -997,24 +997,32 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
             schema
         }
         "slice" | "slice_read" => {
+            // Each tool lists only the results its own actions return; the
+            // slice record comes from `prepare` and `cancel` as well as `status`.
             let mut generator = schemars::SchemaGenerator::default();
-            let comparison = generator.subschema_for::<crate::slicing::comparison::CompareResult>();
-            let paint = generator.subschema_for::<crate::slicing::paint::PaintInspection>();
             let substitutions = generator.subschema_for::<crate::slicing::SettingsSubstitutions>();
-            json!({"type":"object","anyOf":[
-                comparison,
-                paint,
-                source_layout(),
-                {"required":["kind","representation","source_sha256","image","image_sha256","metadata_path","camera","plates"],"properties":{"kind":{"const":"native_orca_layout"},"representation":{"const":"model_placement"},"source_sha256":{"type":"string"},"image":{"type":"object"},"image_sha256":{"type":"string"},"metadata_path":{"type":"string"},"camera":{"type":"object"},"plates":{"type":"array"},"provenance":schemars::schema_for!(crate::provenance::RecordRef)}},
-                {"required":["profile","settings","build_plates","total","next_offset"],"properties":{"profile":{"type":"string"},"settings":{"type":"array"},"build_plates":{"type":"array"},"total":{"type":"integer"}}},
-                {"required":["kind","source_sha256","image","metadata_path"],"properties":{"kind":{"const":"actual_toolpath"},"source_sha256":{"type":"string"},"image":{"type":"object"},"metadata_path":{"type":"string"},"provenance":schemars::schema_for!(crate::provenance::RecordRef)}},
-                {"required":["profiles","total","next_offset"],"properties":{"profiles":{"type":"array"},"total":{"type":"integer"}}},
-                {"required":["id","slice","status"],"properties":{"id":{"type":"string"},"slice":{"type":"object"},"status":{"enum":["running","completed","failed","cancelled","interrupted"]},"provenance":schemars::schema_for!(crate::provenance::RecordRef),
-                    "preflight":{"type":"object","description":"Collision findings and modeled coverage; completion does not imply clearance."},
-                    "source_layout":{"type":"object"},"final_layout":{"type":"object"},
-                    "settings_substitutions":substitutions,
-                    "finished_unix_ms":{"type":"integer","minimum":0},"summary":{"type":"object"}}}
-            ],"$defs":generator.take_definitions(true)})
+            let record = json!({"required":["id","slice","status"],"properties":{"id":{"type":"string"},"slice":{"type":"object"},"status":{"enum":["running","completed","failed","cancelled","interrupted"]},"provenance":schemars::schema_for!(crate::provenance::RecordRef),
+                "preflight":{"type":"object","description":"Collision findings and modeled coverage; completion does not imply clearance."},
+                "source_layout":{"type":"object"},"final_layout":{"type":"object"},
+                "settings_substitutions":substitutions,
+                "finished_unix_ms":{"type":"integer","minimum":0},"summary":{"type":"object"}}});
+            let variants = if name == "slice_read" {
+                json!([
+                    generator.subschema_for::<crate::slicing::paint::PaintInspection>(),
+                    {"required":["profile","settings","build_plates","total","next_offset"],"properties":{"profile":{"type":"string"},"settings":{"type":"array"},"build_plates":{"type":"array"},"total":{"type":"integer"}}},
+                    {"required":["profiles","total","next_offset"],"properties":{"profiles":{"type":"array"},"total":{"type":"integer"}}},
+                    record
+                ])
+            } else {
+                json!([
+                    generator.subschema_for::<crate::slicing::comparison::CompareResult>(),
+                    source_layout(),
+                    {"required":["kind","representation","source_sha256","image","image_sha256","metadata_path","camera","plates"],"properties":{"kind":{"const":"native_orca_layout"},"representation":{"const":"model_placement"},"source_sha256":{"type":"string"},"image":{"type":"object"},"image_sha256":{"type":"string"},"metadata_path":{"type":"string"},"camera":{"type":"object"},"plates":{"type":"array"},"provenance":schemars::schema_for!(crate::provenance::RecordRef)}},
+                    {"required":["kind","source_sha256","image","metadata_path"],"properties":{"kind":{"const":"actual_toolpath"},"source_sha256":{"type":"string"},"image":{"type":"object"},"metadata_path":{"type":"string"},"provenance":schemars::schema_for!(crate::provenance::RecordRef)}},
+                    record
+                ])
+            };
+            json!({"type":"object","anyOf":variants,"$defs":generator.take_definitions(true)})
         }
         "printer" | "print" => crate::printers::output_schema(name),
         "status" => object(
@@ -1052,14 +1060,15 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
             }),
             &["scene_state"],
         ),
-        "head" | "head_read" => json!({"type": "object", "anyOf": [
+        "head_read" => object(
+            json!({"models": {"type": "array"}, "skipped": {"type": "array"}}),
+            &["models", "skipped"],
+        ),
+        "head" => json!({"type": "object", "anyOf": [
             {"required": ["reconstruct", "print"], "properties": {
                 "reconstruct": {"type": "object", "required": ["variant", "identity", "expression", "pose", "displacement"]},
                 "print": {"type": "object", "required": ["artifact", "bust", "validation"]},
                 "blender": {"type": "object", "required": ["scene_state", "name", "head"]}
-            }},
-            {"required": ["models", "skipped"], "properties": {
-                "models": {"type": "array"}, "skipped": {"type": "array"}
             }},
             {"required": ["scene_state", "name", "head"], "properties": {
                 "scene_state": scene_state(), "name": {"type": "string"},
@@ -1163,18 +1172,29 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
             historical["required"] = json!(["build_directory", "report", "artifacts"]);
             historical["not"] =
                 json!({"anyOf":[{"required":["completion"]},{"required":["qualification"]}]});
-            let mut result = json!({"type":"object","anyOf":[completed, inspection, object(json!({
-                "build":object(json!({"project_id":{"type":"string"},"output_dir":{"type":"string"}}), &["project_id","output_dir"]),
-                "status":{"enum":["admitted","running","completed","failed","cancelled","interrupted"]},
-                "phase":{"enum":["input_snapshot","native_execution","terminal"]},
-                "cancel_requested":{"type":"boolean"},"progress":{"type":"null"},
-                "admitted_at_unix_ms":{"type":"integer"},"native_started_at_unix_ms":{"type":"integer"},"finished_at_unix_ms":{"type":"integer"},
-                "execution_timeout_seconds":{"type":"integer"},"error":{"type":"string"},"result":{"anyOf":[completed,historical,inspection]},
-                "native_stage":{"type":"string"},
-                "progress_error":object(json!({"code":{"type":"string"},"message":{"type":"string"}}), &["code","message"]),
-                "publication_errors":publication_errors(),
-                "available_artifacts":{"type":"array","items":object(json!({"artifact":artifact(),"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}), &["artifact","sha256"])}
-            }), &["build","status","phase"])]});
+            let job = object(
+                json!({
+                    "build":object(json!({"project_id":{"type":"string"},"output_dir":{"type":"string"}}), &["project_id","output_dir"]),
+                    "status":{"enum":["admitted","running","completed","failed","cancelled","interrupted"]},
+                    "phase":{"enum":["input_snapshot","native_execution","terminal"]},
+                    "cancel_requested":{"type":"boolean"},"progress":{"type":"null"},
+                    "admitted_at_unix_ms":{"type":"integer"},"native_started_at_unix_ms":{"type":"integer"},"finished_at_unix_ms":{"type":"integer"},
+                    "execution_timeout_seconds":{"type":"integer"},"error":{"type":"string"},"result":{"anyOf":[completed.clone(),historical,inspection.clone()]},
+                    "native_stage":{"type":"string"},
+                    "progress_error":object(json!({"code":{"type":"string"},"message":{"type":"string"}}), &["code","message"]),
+                    "publication_errors":publication_errors(),
+                    "available_artifacts":{"type":"array","items":object(json!({"artifact":artifact(),"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}), &["artifact","sha256"])}
+                }),
+                &["build", "status", "phase"],
+            );
+            // `status` only reports the build record; a build run in the
+            // foreground also returns its completed result directly.
+            let variants = if name == "cad_build_read" {
+                json!([job])
+            } else {
+                json!([completed, inspection, job])
+            };
+            let mut result = json!({"type":"object","anyOf":variants});
             if let Some(definitions) = definitions {
                 result["$defs"] = definitions;
             }
@@ -1235,19 +1255,62 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
                 ],
             )
         }
-        "job" | "job_read" => json!({"type": "object", "anyOf": [
-            object(json!({
-                "job_id": {"type": "string"},
-                "state": {"enum": ["queued", "running", "succeeded", "failed", "cancelled"]},
-                "progress": {"type": "object"},
-                "failure": {"anyOf": [{"type": "object"}, {"type": "null"}]},
-                "execution": {"type": "object"}, "spec": {"type": "object"},
-                "mechanical_analysis": {"anyOf": [{"type": "object"}, {"type": "null"}]}
-            }), &["job_id", "state"]),
-            object(json!({"jobs": {"type": "array"}, "next_offset": {
-                "anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]}
-            }), &["jobs", "next_offset"])
-        ]}),
+        "job" | "job_read" => {
+            // `submit` and `cancel` answer with the same record as `get`.
+            let record = object(
+                json!({
+                    "job_id": {"type": "string"},
+                    "state": {"enum": ["queued", "running", "succeeded", "failed", "cancelled"]},
+                    "progress": {"type": "object"},
+                    "failure": {"anyOf": [{"type": "object"}, {"type": "null"}]},
+                    "execution": {"type": "object"}, "spec": {"type": "object"},
+                    "mechanical_analysis": {"anyOf": [{"type": "object"}, {"type": "null"}]}
+                }),
+                &["job_id", "state"],
+            );
+            if name == "job" {
+                record
+            } else {
+                let next_offset =
+                    json!({"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]});
+                let count = json!({"type": "integer", "minimum": 0});
+                // `artifacts` pages through a job's completed frames.
+                let frames = object(
+                    json!({
+                        "job_id": {"type": "string"},
+                        "state": {"enum": ["queued", "running", "succeeded", "failed", "cancelled"]},
+                        "frames": {"type": "array", "items": object(json!({
+                            "sequence_index": {"type": "integer", "minimum": 1},
+                            "source_frame": {"type": "integer"},
+                            "path": {"type": "string"},
+                            "media_type": {"const": "image/png"}
+                        }), &["sequence_index", "source_frame", "path", "media_type"])},
+                        "requested_limit": {"type": "integer", "minimum": 1},
+                        "effective_limit": {"type": "integer", "minimum": 1},
+                        "returned": count, "available_frames": count, "total_frames": count,
+                        "next_offset": next_offset,
+                        "video": {"anyOf": [{"type": "object"}, {"type": "null"}]},
+                        "mechanical_analysis": {"anyOf": [{"type": "object"}, {"type": "null"}]}
+                    }),
+                    &[
+                        "job_id",
+                        "state",
+                        "frames",
+                        "requested_limit",
+                        "effective_limit",
+                        "returned",
+                        "next_offset",
+                        "available_frames",
+                        "total_frames",
+                    ],
+                );
+                json!({"type": "object", "anyOf": [
+                    record,
+                    object(json!({"jobs": {"type": "array"}, "next_offset": next_offset}), &["jobs", "next_offset"]),
+                    frames
+                ]})
+            }
+        }
         "catalog" => {
             let mut generator = schemars::SchemaGenerator::default();
             let search = generator.subschema_for::<crate::projects::catalog::SearchView>();
@@ -1324,7 +1387,7 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
             json!({"type": "object", "anyOf": variants,
                 "$defs": generator.take_definitions(true)})
         }
-        "photo" | "photo_read" => {
+        "photo" => {
             let [relief, waiting] = photo_relief();
             json!({"type": "object", "anyOf": [
                 object(
@@ -1375,30 +1438,77 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
                 relief,
                 waiting,
                 photo_lithophane(),
-                photo_comparison(),
-                object(json!({
-                    "jobs":{"type":"array","items":{"anyOf":[photo_job(),analysis_job()]}},
-                    "requested_limit":{"type":"integer","minimum":1},
-                    "returned":{"type":"integer","minimum":0},
-                    "next_offset":{"type":["integer","null"],"minimum":0}
-                }), &["jobs","requested_limit","returned","next_offset"])
+                photo_comparison()
             ]})
         }
-        "artifact" | "artifact_read" => json!({"type": "object", "anyOf": [
-            artifact(),
-            object(json!({"format_version":{"const":1},"logical_bytes":{"type":"integer"},"reserved_remaining_bytes":{"type":"integer"},"charged_bytes":{"type":"integer"},"complete":{"type":"boolean"},"by_project":{"type":"object"},"by_class":{"type":"object"},"accounting":{"type":"string"}}), &["format_version","logical_bytes","reserved_remaining_bytes","charged_bytes","complete","by_project","by_class","accounting"]),
-            object(json!({"cleanup":{"type":"array","items":object(json!({"id":{"type":"string"},"bytes":{"type":["integer","null"]},"state":{"enum":["protected","pending","deleted"]},"reason":{"type":"string"}}), &["id","bytes","state","reason"])},"retained_artifacts":{"type":"string"}}), &["cleanup","retained_artifacts"]),
-            object(json!({"state": {"enum": ["prepared", "receiving", "ready", "cancelling", "publishing", "unknown"]}}), &["state"]),
-            object(json!({"entries": {"type": "array", "items": artifact()}}), &["entries"]),
-            object(json!({"upload_id": {"type": "string"}}), &["upload_id"]),
-            object(json!({"bytes_written": {"type": "integer", "minimum": 0}}), &["bytes_written"]),
-            object(json!({"file": object(json!({
+        // `status` and `list` report retained jobs; the other results come
+        // only from the writing tool.
+        "photo_read" => json!({"type": "object", "anyOf": [
+            photo_job(),
+            analysis_job(),
+            object(json!({
+                "jobs":{"type":"array","items":{"anyOf":[photo_job(),analysis_job()]}},
+                "requested_limit":{"type":"integer","minimum":1},
+                "returned":{"type":"integer","minimum":0},
+                "next_offset":{"type":["integer","null"],"minimum":0}
+            }), &["jobs","requested_limit","returned","next_offset"])
+        ]}),
+        "artifact" | "artifact_read" => {
+            // Both tools return artifact metadata and the cleanup list: `stat`,
+            // `read` and `ingest` describe one artifact, and `cleanup_preview`
+            // reports the same list that `cleanup` acts on.
+            let cleanup = object(
+                json!({"cleanup":{"type":"array","items":object(json!({"id":{"type":"string"},"bytes":{"type":["integer","null"]},"state":{"enum":["protected","pending","deleted"]},"reason":{"type":"string"}}), &["id","bytes","state","reason"])},"retained_artifacts":{"type":"string"}}),
+                &["cleanup", "retained_artifacts"],
+            );
+            let variants = if name == "artifact_read" {
+                json!([
+                    artifact(),
+                    cleanup,
+                    object(
+                        json!({"format_version":{"const":1},"logical_bytes":{"type":"integer"},"reserved_remaining_bytes":{"type":"integer"},"charged_bytes":{"type":"integer"},"complete":{"type":"boolean"},"by_project":{"type":"object"},"by_class":{"type":"object"},"accounting":{"type":"string"}}),
+                        &[
+                            "format_version",
+                            "logical_bytes",
+                            "reserved_remaining_bytes",
+                            "charged_bytes",
+                            "complete",
+                            "by_project",
+                            "by_class",
+                            "accounting"
+                        ]
+                    ),
+                    object(
+                        json!({"state": {"enum": ["prepared", "receiving", "ready", "cancelling", "publishing", "unknown"]}}),
+                        &["state"]
+                    ),
+                    object(
+                        json!({"entries": {"type": "array", "items": artifact()}}),
+                        &["entries"]
+                    )
+                ])
+            } else {
+                json!([
+                    artifact(),
+                    cleanup,
+                    object(json!({"upload_id": {"type": "string"}}), &["upload_id"]),
+                    object(
+                        json!({"bytes_written": {"type": "integer", "minimum": 0}}),
+                        &["bytes_written"]
+                    ),
+                    object(
+                        json!({"file": object(json!({
                 "uri": {"type": "string"}, "name": {"type": "string"},
                 "mimeType": {"type": "string"}, "size": {"type": "integer", "minimum": 0},
                 "digest": object(json!({"algorithm": {"const": "sha-256"},
                     "value": {"type": "string", "pattern": "^[A-Za-z0-9_-]{43}$"}}), &["algorithm", "value"])
-            }), &["uri", "name", "mimeType", "size", "digest"])}), &["file"])
-        ]}),
+            }), &["uri", "name", "mimeType", "size", "digest"])}),
+                        &["file"]
+                    )
+                ])
+            };
+            json!({"type": "object", "anyOf": variants})
+        }
         _ => unreachable!("output schema requested for an unknown workflow"),
     };
     let mut value = if matches!(name, "printer" | "print") {
@@ -1455,5 +1565,561 @@ mod tests {
         assert!(validator.is_valid(&image));
         image["width"] = json!(0);
         assert!(!validator.is_valid(&image));
+    }
+
+    /// Each action of a tool with the result shapes it can return.
+    type Returns = Vec<(&'static str, Vec<String>)>;
+
+    /// Names a result shape by its type, or by the fields it requires.
+    fn shape(variant: &Value) -> String {
+        if let Some(reference) = variant["$ref"].as_str() {
+            return reference.rsplit('/').next().unwrap().to_owned();
+        }
+        let mut required: Vec<&str> = variant["required"]
+            .as_array()
+            .unwrap_or_else(|| panic!("result shape without required fields: {variant}"))
+            .iter()
+            .map(|field| field.as_str().unwrap())
+            .collect();
+        required.sort_unstable();
+        required.join(",")
+    }
+
+    fn fields(required: &[&str]) -> String {
+        shape(&json!({ "required": required }))
+    }
+
+    /// A validator for each success shape a tool's fallback output contract
+    /// lists, keyed by the shape's name, so a result can be checked against
+    /// the one shape it should match rather than the whole union.
+    fn shape_validators(tool: &str) -> Vec<(String, jsonschema::Validator)> {
+        let contract = Value::Object(schema(tool).as_ref().clone());
+        let success = &contract["anyOf"][0];
+        let variants = match success["anyOf"].as_array() {
+            Some(variants) => variants.clone(),
+            None => vec![success.clone()],
+        };
+        variants
+            .into_iter()
+            .map(|mut variant| {
+                if let Some(definitions) = contract.get("$defs") {
+                    variant["$defs"] = definitions.clone();
+                }
+                (
+                    shape(&variant),
+                    jsonschema::validator_for(&variant).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    /// The success shapes a tool's fallback output contract lists.
+    fn listed_shapes(tool: &str) -> Vec<String> {
+        let contract = Value::Object(schema(tool).as_ref().clone());
+        let success = &contract["anyOf"][0];
+        match success["anyOf"].as_array() {
+            Some(variants) => variants.iter().map(shape).collect(),
+            None => vec![shape(success)],
+        }
+    }
+
+    /// Every result a tool lists is one its own actions return, and every
+    /// action is accounted for, so a read-only tool and its writing twin do
+    /// not advertise each other's results.
+    #[test]
+    fn split_tools_list_only_results_their_own_actions_return() {
+        let job = fields(&["job_id", "state"]);
+        let artifact = shape(&artifact());
+        let cleanup = fields(&["cleanup", "retained_artifacts"]);
+        let slice_record = fields(&["id", "slice", "status"]);
+        let cad_job = fields(&["build", "phase", "status"]);
+        let cad_completed = fields(&[
+            "completion",
+            "qualification",
+            "build_directory",
+            "report",
+            "artifacts",
+        ]);
+        let cad_inspection = shape(&cad_inspection_completed().0);
+        let photo_job = shape(&photo_job());
+        let analysis_job = shape(&analysis_job());
+        let [relief, waiting] = photo_relief().map(|variant| shape(&variant));
+        let photo_object = fields(&[
+            "artifact",
+            "triangles",
+            "generated_triangles",
+            "size_mm",
+            "resolution",
+            "steps",
+            "tokens",
+            "seed",
+            "fov_degrees",
+            "fov_source",
+            "background",
+            "device",
+            "image_sha256",
+        ]);
+        let blender_head = fields(&["scene_state", "name", "head"]);
+        let expected: [(&str, Returns); 12] = [
+            (
+                "slice",
+                vec![
+                    ("prepare", vec![slice_record.clone()]),
+                    ("cancel", vec![slice_record.clone()]),
+                    (
+                        "review",
+                        vec![fields(&["kind", "source_sha256", "image", "metadata_path"])],
+                    ),
+                    (
+                        "capture",
+                        vec![fields(&[
+                            "kind",
+                            "representation",
+                            "source_sha256",
+                            "image",
+                            "image_sha256",
+                            "metadata_path",
+                            "camera",
+                            "plates",
+                        ])],
+                    ),
+                    ("inspect_layout", vec![shape(&source_layout())]),
+                    ("compare", vec!["CompareResult".to_owned()]),
+                ],
+            ),
+            (
+                "slice_read",
+                vec![
+                    (
+                        "profiles",
+                        vec![fields(&["profiles", "total", "next_offset"])],
+                    ),
+                    (
+                        "settings",
+                        vec![fields(&[
+                            "profile",
+                            "settings",
+                            "build_plates",
+                            "total",
+                            "next_offset",
+                        ])],
+                    ),
+                    ("status", vec![slice_record.clone()]),
+                    ("inspect_paint", vec!["PaintInspection".to_owned()]),
+                ],
+            ),
+            (
+                "cad_build",
+                vec![
+                    ("model", vec![cad_completed.clone(), cad_job.clone()]),
+                    ("import_step", vec![cad_completed, cad_job.clone()]),
+                    ("inspect", vec![cad_inspection.clone(), cad_job.clone()]),
+                    ("export", vec![cad_inspection, cad_job.clone()]),
+                    ("cancel", vec![cad_job.clone()]),
+                ],
+            ),
+            ("cad_build_read", vec![("status", vec![cad_job])]),
+            (
+                "job",
+                vec![("submit", vec![job.clone()]), ("cancel", vec![job.clone()])],
+            ),
+            (
+                "job_read",
+                vec![
+                    ("get", vec![job]),
+                    ("list", vec![fields(&["jobs", "next_offset"])]),
+                    (
+                        "artifacts",
+                        vec![fields(&[
+                            "job_id",
+                            "state",
+                            "frames",
+                            "requested_limit",
+                            "effective_limit",
+                            "returned",
+                            "next_offset",
+                            "available_frames",
+                            "total_frames",
+                        ])],
+                    ),
+                ],
+            ),
+            (
+                "head",
+                vec![
+                    ("create", vec![blender_head.clone()]),
+                    ("update", vec![blender_head]),
+                    (
+                        "prepare_print",
+                        vec![fields(&[
+                            "artifact",
+                            "units",
+                            "variant",
+                            "bust",
+                            "validation",
+                        ])],
+                    ),
+                    (
+                        "export",
+                        vec![fields(&[
+                            "artifact",
+                            "units",
+                            "variant",
+                            "vertices",
+                            "triangles",
+                            "texture_coordinates",
+                            "head",
+                        ])],
+                    ),
+                    (
+                        "reconstruct",
+                        vec![fields(&[
+                            "variant",
+                            "identity",
+                            "expression",
+                            "pose",
+                            "displacement",
+                        ])],
+                    ),
+                    ("photo_to_bust", vec![fields(&["reconstruct", "print"])]),
+                ],
+            ),
+            (
+                "head_read",
+                vec![("models", vec![fields(&["models", "skipped"])])],
+            ),
+            (
+                "photo",
+                vec![
+                    (
+                        "depth",
+                        vec![fields(&[
+                            "width",
+                            "height",
+                            "depth",
+                            "device",
+                            "image_sha256",
+                        ])],
+                    ),
+                    ("object", vec![photo_object, photo_job.clone()]),
+                    (
+                        "analyze",
+                        vec![shape(&photo_analysis()), analysis_job.clone()],
+                    ),
+                    ("relief", vec![relief, waiting]),
+                    ("lithophane", vec![shape(&photo_lithophane())]),
+                    ("compare", vec![shape(&photo_comparison())]),
+                    ("cancel", vec![photo_job.clone(), analysis_job.clone()]),
+                ],
+            ),
+            (
+                "photo_read",
+                vec![
+                    ("status", vec![photo_job, analysis_job]),
+                    (
+                        "list",
+                        vec![fields(&[
+                            "jobs",
+                            "requested_limit",
+                            "returned",
+                            "next_offset",
+                        ])],
+                    ),
+                ],
+            ),
+            (
+                "artifact",
+                vec![
+                    ("write", vec![artifact.clone()]),
+                    ("publish", vec![fields(&["file"])]),
+                    ("ingest", vec![artifact.clone()]),
+                    ("upload_begin", vec![fields(&["upload_id"])]),
+                    ("upload_chunk", vec![fields(&["bytes_written"])]),
+                    ("upload_commit", vec![artifact.clone()]),
+                    ("cleanup", vec![cleanup.clone()]),
+                ],
+            ),
+            (
+                "artifact_read",
+                vec![
+                    ("stat", vec![artifact.clone()]),
+                    ("list", vec![fields(&["entries"])]),
+                    ("read", vec![artifact]),
+                    ("transfer_status", vec![fields(&["state"])]),
+                    (
+                        "usage",
+                        vec![fields(&[
+                            "format_version",
+                            "logical_bytes",
+                            "reserved_remaining_bytes",
+                            "charged_bytes",
+                            "complete",
+                            "by_project",
+                            "by_class",
+                            "accounting",
+                        ])],
+                    ),
+                    ("cleanup_preview", vec![cleanup]),
+                ],
+            ),
+        ];
+        let every_tool = crate::tools::workflows::Availability {
+            head: true,
+            reconstruct: true,
+            depth: true,
+            object: true,
+            analyze: true,
+            photo_jobs: crate::recon::PhotoJobHistory::Retained,
+            library: true,
+        };
+        let index =
+            crate::resources::contracts::read(crate::resources::contracts::ROOT, every_tool)
+                .unwrap();
+        for (tool, actions) in &expected {
+            let offered: std::collections::BTreeSet<&str> = index["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["tool"] == *tool)
+                .unwrap_or_else(|| panic!("{tool} is not advertised"))["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|action| action.as_str().unwrap())
+                .collect();
+            let described: std::collections::BTreeSet<&str> =
+                actions.iter().map(|(action, _)| *action).collect();
+            assert_eq!(
+                described, offered,
+                "{tool}: actions without a stated result"
+            );
+            let returned: std::collections::BTreeSet<String> = actions
+                .iter()
+                .flat_map(|(_, shapes)| shapes.iter().cloned())
+                .collect();
+            let listed = listed_shapes(tool);
+            let unique: std::collections::BTreeSet<String> = listed.iter().cloned().collect();
+            assert_eq!(
+                unique.len(),
+                listed.len(),
+                "{tool}: two results share a shape"
+            );
+            assert_eq!(
+                unique, returned,
+                "{tool}: listed results differ from returned ones"
+            );
+        }
+
+        // A read-only tool rejects results only its writing twin returns,
+        // and the other way round. A foreground CAD build answers with its
+        // completed result directly; `cad_build_read` only reports the build
+        // record that encloses it.
+        let qualification = serde_json::to_value(crate::cad::qualification::assess(
+            &json!({}),
+            &crate::cad::qualification::Requirements::default(),
+        ))
+        .unwrap();
+        let completed_build = json!({"completion": "completed", "qualification": qualification,
+            "build_directory": "projects/p/build", "report": {}, "artifacts": []});
+        for (accepts, rejects, result) in [
+            ("cad_build", "cad_build_read", completed_build),
+            ("artifact", "artifact_read", json!({"upload_id": "u1"})),
+            ("artifact_read", "artifact", json!({"entries": []})),
+            ("job_read", "job", json!({"jobs": [], "next_offset": null})),
+            ("head_read", "head", json!({"models": [], "skipped": []})),
+            (
+                "slice_read",
+                "slice",
+                json!({"profiles": [], "total": 0, "next_offset": null}),
+            ),
+            (
+                "photo_read",
+                "photo",
+                json!({"jobs": [], "requested_limit": 1, "returned": 0, "next_offset": null}),
+            ),
+        ] {
+            let validator =
+                |tool: &str| jsonschema::validator_for(&Value::Object((*schema(tool)).clone()));
+            assert!(
+                validator(accepts).unwrap().is_valid(&result),
+                "{accepts}: {result}"
+            );
+            assert!(
+                !validator(rejects).unwrap().is_valid(&result),
+                "{rejects}: {result}"
+            );
+        }
+
+        // A result for each action whose shape is written out in this
+        // module matches the shape the table names for that action, not
+        // merely some shape in the union. Typed results (comparisons, paint,
+        // CAD inspection and qualification, head prints and reconstructions,
+        // photo analysis, reliefs, lithophanes and comparisons) are checked
+        // with real values in their own modules' tests.
+        let digest = "a".repeat(64);
+        let digest = digest.as_str();
+        let artifact = json!({"path": "parts/a.stl", "size_bytes": 3, "media_type": "model/stl"});
+        let slice_record = json!({"id": "s1", "slice": {"project_id": "p", "output_dir": "slice"}, "status": "running"});
+        let cad_job = json!({"build": {"project_id": "p", "output_dir": "build"}, "status": "running", "phase": "native_execution"});
+        let job = json!({"job_id": "j1", "state": "queued"});
+        let photo_job_record = json!({"job_id": "0".repeat(32), "state": "queued", "phase": "queued",
+            "model": "trellis2", "mesh_path": "objects/a.stl", "created_unix_ms": 1,
+            "updated_unix_ms": 1, "cancellation_requested": false, "cancellable": true,
+            "result": null, "failure": null});
+        let cleanup = json!({"cleanup": [{"id": "t1", "bytes": 3, "state": "pending", "reason": "scratch"}],
+            "retained_artifacts": "protected"});
+        let blender_head = json!({"scene_state": {"generation": "12345678-1234-4234-8234-123456789abc", "revision": 1},
+            "name": "Bust", "head": {"variant": "test", "units": "millimetres", "joints": {}}});
+        for (tool, action, result) in [
+            ("slice", "prepare", slice_record.clone()),
+            ("slice", "cancel", slice_record.clone()),
+            ("slice_read", "status", slice_record),
+            (
+                "slice",
+                "review",
+                json!({"kind": "actual_toolpath", "source_sha256": digest,
+                "image": {"path": "toolpath.png"}, "metadata_path": "toolpath.json"}),
+            ),
+            (
+                "slice",
+                "capture",
+                json!({"kind": "native_orca_layout", "representation": "model_placement",
+                "source_sha256": digest, "image": {}, "image_sha256": digest,
+                "metadata_path": "layout.json", "camera": {}, "plates": []}),
+            ),
+            (
+                "slice",
+                "inspect_layout",
+                json!({"source_sha256": digest, "state": "passed",
+                "instances": [], "instances_count": 0, "instances_truncated": false,
+                "findings": [], "findings_count": 0, "findings_truncated": false, "unresolved": [],
+                "report_artifact": artifact.clone(), "report_sha256": digest,
+                "generated_toolpath_clearance": "unmeasured"}),
+            ),
+            (
+                "slice_read",
+                "profiles",
+                json!({"profiles": [{"name": "0.20mm Standard", "resolvable": true}],
+                    "total": 1, "next_offset": null}),
+            ),
+            (
+                "slice_read",
+                "settings",
+                json!({"profile": "p", "settings": [{"key": "layer_height", "value": "0.2",
+                    "value_source": {"kind": "profile", "profile": "p", "inherited": false}}],
+                    "build_plates": [],
+                "total": 1, "next_offset": null}),
+            ),
+            ("cad_build", "cancel", cad_job.clone()),
+            ("cad_build_read", "status", cad_job),
+            ("job", "submit", job.clone()),
+            ("job", "cancel", job.clone()),
+            ("job_read", "get", job),
+            (
+                "job_read",
+                "list",
+                json!({"jobs": [{"job_id": "j1", "state": "running"}], "next_offset": null}),
+            ),
+            (
+                "job_read",
+                "artifacts",
+                json!({"job_id": "j1", "state": "succeeded",
+                "frames": [{"sequence_index": 1, "source_frame": 1, "path": "f.png", "media_type": "image/png"}],
+                "requested_limit": 10, "effective_limit": 10, "returned": 1, "next_offset": null,
+                "available_frames": 1, "total_frames": 1, "video": null, "mechanical_analysis": null}),
+            ),
+            ("head", "create", blender_head.clone()),
+            ("head", "update", blender_head),
+            (
+                "head",
+                "export",
+                json!({"artifact": artifact.clone(), "units": "millimetres", "variant": "test",
+                    "vertices": 4, "triangles": 4, "texture_coordinates": false, "head": {}}),
+            ),
+            ("head_read", "models", json!({"models": [], "skipped": []})),
+            (
+                "photo",
+                "depth",
+                json!({"width": 4, "height": 4, "device": "cuda", "image_sha256": digest,
+                "depth": {"artifact": artifact.clone(), "near": 0.1, "far": 1.0}}),
+            ),
+            (
+                "photo",
+                "object",
+                json!({"artifact": artifact.clone(), "triangles": 10, "generated_triangles": 12,
+                    "size_mm": [10.0, 10.0, 10.0], "resolution": 512,
+                    "steps": {"structure": 12, "shape": 12}, "tokens": {"structure": 1, "shape": 1},
+                    "seed": 1, "fov_degrees": 40.0, "fov_source": "assumed",
+                    "background": "removed", "device": "cuda", "image_sha256": digest}),
+            ),
+            ("photo", "object", photo_job_record.clone()),
+            ("photo", "cancel", photo_job_record.clone()),
+            ("photo_read", "status", photo_job_record),
+            (
+                "photo_read",
+                "list",
+                // A populated page of real jobs is checked in the photo job tests.
+                json!({"jobs": [], "requested_limit": 1, "returned": 0, "next_offset": null}),
+            ),
+            ("artifact", "write", artifact.clone()),
+            ("artifact", "ingest", artifact.clone()),
+            ("artifact", "upload_commit", artifact.clone()),
+            ("artifact", "upload_begin", json!({"upload_id": "u1"})),
+            ("artifact", "upload_chunk", json!({"bytes_written": 3})),
+            (
+                "artifact",
+                "publish",
+                json!({"file": {"uri": "mcp-file://printable/1", "name": "a.stl",
+                "mimeType": "model/stl", "size": 3,
+                "digest": {"algorithm": "sha-256", "value": "A".repeat(43)}}}),
+            ),
+            ("artifact", "cleanup", cleanup.clone()),
+            ("artifact_read", "cleanup_preview", cleanup),
+            ("artifact_read", "stat", artifact),
+            (
+                "artifact_read",
+                "read",
+                json!({"path": "parts/a.stl", "size_bytes": 3, "media_type": "model/stl",
+                    "data_base64": "YWJj"}),
+            ),
+            (
+                "artifact_read",
+                "list",
+                json!({"requested_limit": 10, "returned": 1, "entries": [
+                    {"path": "parts/a.stl", "size_bytes": 3, "media_type": "model/stl"}
+                ]}),
+            ),
+            (
+                "artifact_read",
+                "transfer_status",
+                json!({"state": "ready"}),
+            ),
+            (
+                "artifact_read",
+                "usage",
+                json!({"format_version": 1, "logical_bytes": 3,
+                "reserved_remaining_bytes": 0, "charged_bytes": 3, "complete": true,
+                "by_project": {}, "by_class": {}, "accounting": "logical"}),
+            ),
+        ] {
+            let declared = &expected
+                .iter()
+                .find(|(name, _)| *name == tool)
+                .unwrap()
+                .1
+                .iter()
+                .find(|(name, _)| *name == action)
+                .unwrap_or_else(|| panic!("{tool}.{action} is not in the table"))
+                .1;
+            let matched: Vec<String> = shape_validators(tool)
+                .into_iter()
+                .filter(|(_, validator)| validator.is_valid(&result))
+                .map(|(shape, _)| shape)
+                .collect();
+            assert!(
+                matched.iter().any(|shape| declared.contains(shape)),
+                "{tool}.{action}: {result} matches {matched:?}, not {declared:?}"
+            );
+        }
     }
 }

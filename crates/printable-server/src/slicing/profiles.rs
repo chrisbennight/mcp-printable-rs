@@ -691,6 +691,18 @@ mod tests {
                 assert_eq!(result["requested_limit"], limit.unwrap_or(25));
                 assert_eq!(result["returned"], returned);
                 assert_eq!(result["next_offset"], json!(next));
+                // Each page, with or without a cursor, matches its action's
+                // published contract.
+                let action = if settings { "settings" } else { "profiles" };
+                let contract = crate::resources::contracts::read(
+                    &format!("printable://contracts/slice_read/{action}"),
+                    crate::tools::workflows::Availability::default(),
+                )
+                .unwrap();
+                jsonschema::validator_for(&contract["outputSchema"])
+                    .unwrap()
+                    .validate(&result)
+                    .unwrap();
                 input["limit"] = json!(0);
                 assert!(!validator.is_valid(&input));
                 let invalid = if settings {

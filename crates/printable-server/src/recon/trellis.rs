@@ -414,9 +414,13 @@ print(json.dumps({'result':result}))
         request.simplify = Some(false);
         let worker = Arc::new(worker);
         let accepted = worker.submit_object(request).unwrap();
-        let schema = Value::Object(crate::tools::output::schema("photo").as_ref().clone());
-        let validator = jsonschema::validator_for(&schema).unwrap();
-        validator.validate(&accepted).unwrap();
+        let contract = |tool: &str| {
+            let schema = Value::Object(crate::tools::output::schema(tool).as_ref().clone());
+            jsonschema::validator_for(&schema).unwrap()
+        };
+        // Submission is a `photo` result; status is read through `photo_read`.
+        contract("photo").validate(&accepted).unwrap();
+        let validator = contract("photo_read");
         let id = accepted["job_id"].as_str().unwrap();
         let result = tokio::time::timeout(Duration::from_secs(10), async {
             loop {

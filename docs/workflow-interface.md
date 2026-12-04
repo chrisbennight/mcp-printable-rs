@@ -26,9 +26,12 @@ parameters directly: `status`, `blender_execute`, `compare_renders`,
 its action contract. The response identifies its output schema scope:
 `action` when the contract describes that action's results alone, which is
 the case for every `printer`, `print` and `catalog` action, CAD `inspect` and
-`export`, `project` `update`, `cover` and `reindex`, and `scene`
+`export`, `slice` `inspect_layout` and `compare`, `slice_read`
+`inspect_paint`, `project` `update`, `cover` and `reindex`, and `scene`
 `prepare_print`; `tool` when it
-describes every result the tool can return. Contract resources
+describes every result the tool's own actions can return. A read-only twin and
+its writing tool each list only their own results, so `artifact_read` does not
+describe upload receipts and `head` does not describe the model list. Contract resources
 for printer workflows also describe the rejected-call envelope, including typed
 filament deficits and validation fields. Rejections retain the MCP `isError`
 flag; other failures may use the general error envelope.

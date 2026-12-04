@@ -458,8 +458,10 @@ print(json.dumps({'result': {'manifest': {'width': 2, 'height': 2, 'settings': r
                   'mask': described('mask.png', 'png', 16, 1), 'confidence': described('confidence.png', 'png', 16, 1)}}}}))
 "#;
 
-    fn check_output(value: &Value) {
-        let schema = Value::Object(crate::tools::output::schema("photo").as_ref().clone());
+    /// Check a result against the contract of the tool that returns it:
+    /// `photo` for `analyze`, `photo_read` for job status.
+    fn check_output(tool: &str, value: &Value) {
+        let schema = Value::Object(crate::tools::output::schema(tool).as_ref().clone());
         let validator = jsonschema::validator_for(&schema).unwrap();
         if let Err(error) = validator.validate(value) {
             panic!("{error}: {value}");
@@ -513,7 +515,7 @@ print(json.dumps({'result': {'manifest': {'width': 2, 'height': 2, 'settings': r
                         detail: true,
                     })
                     .unwrap();
-                check_output(&state);
+                check_output("photo_read", &state);
                 if !matches!(state["state"].as_str(), Some("queued" | "running")) {
                     return state;
                 }
@@ -528,10 +530,19 @@ print(json.dumps({'result': {'manifest': {'width': 2, 'height': 2, 'settings': r
     async fn a_repeated_request_returns_the_cached_analysis_without_running_a_model() {
         let (root, worker) = fixture();
         let accepted = worker.submit_analysis(request("face.jpg")).unwrap();
-        check_output(&accepted);
+        check_output("photo", &accepted);
         assert_eq!(accepted["action"], "analyze");
         let done = finished(&worker, &accepted).await;
         assert_eq!(done["state"], "succeeded", "{done}");
+        // A job list holding an analysis job matches photo_read's contract.
+        let page = worker
+            .list_photo_jobs(crate::recon::PhotoJobListRequest {
+                offset: 0,
+                limit: 10,
+            })
+            .unwrap();
+        assert_eq!(page["jobs"][0]["action"], "analyze", "{page}");
+        check_output("photo_read", &page);
         let result = &done["result"];
         assert_eq!(result["cache"]["hit"], false);
         let key = result["cache"]["key"].as_str().unwrap();
@@ -557,7 +568,7 @@ print(json.dumps({'result': {'manifest': {'width': 2, 'height': 2, 'settings': r
         let config = worker.config.geometry.as_ref().unwrap();
         std::fs::write(&config.prepare_script, "import sys; sys.exit(3)").unwrap();
         let cached = worker.submit_analysis(request("face.jpg")).unwrap();
-        check_output(&cached);
+        check_output("photo", &cached);
         assert!(cached.get("job_id").is_none());
         assert_eq!(cached["cache"]["hit"], true);
         assert_eq!(cached["cache"]["key"], key);
