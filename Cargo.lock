@@ -2351,6 +2351,7 @@ dependencies = [
  "printable-geom",
  "printable-imaging",
  "printable-scad",
+ "printable-server",
  "printable-workspace",
  "quick-xml",
  "reqwest",

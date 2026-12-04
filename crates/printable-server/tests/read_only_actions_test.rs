@@ -3,7 +3,7 @@
 //! that already holds projects, collections and files.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -14,14 +14,238 @@ use printable_server::{config::Settings, mcp::PrintableServer};
 use printable_workspace::Workspace;
 use rmcp::model::CallToolRequestParams;
 use serde_json::{Value, json};
+use wiremock::{
+    Mock, MockServer, Request, ResponseTemplate,
+    matchers::{body_partial_json, method, path},
+};
 
-fn server(root: &Path) -> PrintableServer {
-    let settings = Settings::from_lookup(|name| match name {
+/// Local fakes for every backend a read-only tool can reach. Each records
+/// every request it receives, including ones no route answers.
+struct Backends {
+    printer: MockServer,
+    photo: MockServer,
+    slicer: MockServer,
+    cad: MockServer,
+    sites: MockServer,
+    _flame: tempfile::TempDir,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Backend {
+    Printer,
+    Photo,
+    Slicer,
+    Cad,
+    Sites,
+}
+
+impl Backends {
+    async fn start() -> Self {
+        let printer = MockServer::start().await;
+        for (route, body) in [
+            (
+                "/api/v1/printers/",
+                json!([{"id": 1, "name": "Workshop", "model": "P1S", "is_active": true}]),
+            ),
+            ("/api/v1/printers/1/status", printer_status()),
+            (
+                "/api/v1/cloud/builtin-filaments",
+                json!([{"filament_id": "GFA00", "name": "Bambu PLA Basic"}]),
+            ),
+            ("/api/v1/inventory/spools", json!([])),
+            ("/api/v1/inventory/usage", json!([])),
+            ("/api/v1/inventory/assignments", json!([])),
+            ("/api/v1/queue/", json!([])),
+            ("/api/v1/archives/", json!([])),
+            (
+                "/api/v1/slicer/printer-models",
+                json!({"Bambu Lab P1S": "P1S"}),
+            ),
+            (
+                "/api/v1/library/files/9",
+                json!({"id": 9, "filename": "bracket.gcode.3mf", "file_type": "gcode.3mf",
+                       "metadata": {"sliced_for_model": "Bambu Lab P1S", "nozzle_diameter": 0.4}}),
+            ),
+            (
+                "/api/v1/library/files/9/filament-requirements",
+                json!({"plate_id": 1, "filaments": [
+                    {"slot_id": 1, "type": "PLA", "color": "FFFFFFFF", "used_grams": 10}
+                ]}),
+            ),
+            (
+                "/api/v1/library/files/9/plates",
+                json!({"plates": [{"index": 1, "bed_type": "textured_plate"}]}),
+            ),
+            (
+                "/api/v1/printers/1/inventory-remain",
+                json!({"inventory_remain_g": {}}),
+            ),
+            ("/api/v1/printers/1/slot-presets", json!({})),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(route))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&printer)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path("/api/v1/printers/1/refresh-status"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"status": "refresh_requested"})),
+            )
+            .mount(&printer)
+            .await;
+
+        let photo = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/readyz"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "ready": true,
+                "capabilities": {"reconstruct": false, "depth": false, "photo_jobs": "retained"}
+            })))
+            .mount(&photo)
+            .await;
+        for (route, body) in [
+            (
+                "/photo/jobs/status",
+                json!({"job_id": "job-1", "state": "succeeded"}),
+            ),
+            ("/photo/jobs/list", json!({"jobs": [], "total": 0})),
+        ] {
+            Mock::given(method("POST"))
+                .and(path(route))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&photo)
+                .await;
+        }
+
+        // Both workers answer every action through one route; the server
+        // passes the answer on unchanged.
+        let slicer = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/slice"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "completed"})))
+            .mount(&slicer)
+            .await;
+        let cad = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/build"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "completed"})))
+            .mount(&cad)
+            .await;
+
+        let sites = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/printables/graphql/"))
+            .and(body_partial_json(json!({"operationName": "SearchModels"})))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"data": {"result": {
+                    "totalCount": 1,
+                    "items": [{"id": "553277", "name": "Bracket", "slug": "bracket",
+                               "user": {"handle": "maker", "publicUsername": "Maker"},
+                               "image": null, "license": {"name": "CC BY"}}]
+                }}})),
+            )
+            .mount(&sites)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/printables/graphql/"))
+            .and(body_partial_json(json!({"operationName": "ModelFiles"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {"print": {
+                "id": "553277", "name": "Bracket", "slug": "bracket",
+                "user": {"publicUsername": "Maker"},
+                "license": {"name": "Creative Commons — Attribution", "disallowRemixing": false},
+                "stls": [{"id": "1", "name": "Bracket.stl", "fileSize": 11}],
+                "otherFiles": []
+            }}})))
+            .mount(&sites)
+            .await;
+
+        // The synthetic FLAME fixture stands in for licensed model files,
+        // which are never committed.
+        let flame = tempfile::tempdir().unwrap();
+        let mut model = printable_flame::fixture::Fixture::default();
+        model.metadata.insert("variant".into(), "test".into());
+        std::fs::write(flame.path().join("test.safetensors"), model.bytes()).unwrap();
+
+        Self {
+            printer,
+            photo,
+            slicer,
+            cad,
+            sites,
+            _flame: flame,
+        }
+    }
+
+    fn all(&self) -> [(Backend, &MockServer); 5] {
+        [
+            (Backend::Printer, &self.printer),
+            (Backend::Photo, &self.photo),
+            (Backend::Slicer, &self.slicer),
+            (Backend::Cad, &self.cad),
+            (Backend::Sites, &self.sites),
+        ]
+    }
+
+    /// How many requests each fake has received so far.
+    async fn counts(&self) -> Vec<usize> {
+        let mut counts = Vec::new();
+        for (_, server) in self.all() {
+            counts.push(server.received_requests().await.unwrap().len());
+        }
+        counts
+    }
+
+    /// The requests each fake has received since `counts` were taken.
+    async fn since(&self, counts: &[usize]) -> Vec<(Backend, Request)> {
+        let mut received = Vec::new();
+        for ((backend, server), count) in self.all().into_iter().zip(counts) {
+            for request in server.received_requests().await.unwrap().split_off(*count) {
+                received.push((backend, request));
+            }
+        }
+        received
+    }
+}
+
+/// The printer status the printer fake reports.
+fn printer_status() -> Value {
+    json!({"id": 1, "name": "Workshop", "connected": true, "state": "IDLE", "tray_now": 0,
+        "ams": [{"id": 0, "humidity": 3, "temp": 29.1, "tray": [
+            {"id": 0, "tray_type": "PLA", "tray_sub_brands": "PLA Basic", "tray_info_idx": "GFA00",
+             "tray_color": "FFFFFFFF", "remain": 50, "state": 11}
+        ]}],
+        "vt_tray": [], "hms_errors": [],
+        "nozzles": [{"nozzle_diameter": "0.4", "nozzle_type": "hardened_steel"}],
+        "firmware_version": "fixture-1"})
+}
+
+async fn server(root: &Path, backends: &Backends) -> PrintableServer {
+    let mut settings = Settings::from_lookup(|name| match name {
         "PRINTABLE_MCP_BEARER" => Some("0".repeat(64)),
         "PRINTABLE_WORKSPACE_ROOT" => Some(root.to_str().unwrap().to_owned()),
+        "PRINTABLE_BAMBUDDY_URL" => Some(backends.printer.uri()),
+        "PRINTABLE_BAMBUDDY_READ_KEY" | "PRINTABLE_BAMBUDDY_CONTROL_KEY" => {
+            Some("fixture".to_owned())
+        }
+        "PRINTABLE_RECON_ENDPOINT" => Some(backends.photo.uri()),
+        "PRINTABLE_SLICER_ENDPOINT" => Some(backends.slicer.uri()),
+        "PRINTABLE_CAD_ENDPOINT" => Some(backends.cad.uri()),
         _ => None,
     })
     .unwrap();
+    settings.library = printable_server::library::configure_loopback(
+        &|name| (name == "PRINTABLE_LIBRARY_SITES").then(|| "printables".to_owned()),
+        &url::Url::parse(&format!("{}/", backends.sites.uri())).unwrap(),
+    )
+    .unwrap();
+    settings.flame = Some(Arc::new(printable_server::flame::FlameLibrary::load(
+        backends._flame.path(),
+    )));
+    // The running server keeps photograph worker readiness current in the
+    // background; here it is read once, before any tool runs.
+    settings.recon.as_ref().unwrap().refresh().await;
     let workspace = Arc::new(Workspace::open(Some(root), None).unwrap());
     // Server startup records the storage budget, which also creates the
     // storage controller lock, before any tool runs.
@@ -91,9 +315,7 @@ endfacet
 endsolid t
 ";
 
-/// Parameters that reach each workspace-backed handler. Other actions get
-/// none, which their backends or validation refuse; a refusal must not
-/// write either.
+/// Parameters that reach each handler. Actions not listed take none.
 fn params(tool: &str, action: &str) -> Value {
     match (tool, action) {
         ("catalog", "get" | "card" | "families") => json!({"project_id": "parts"}),
@@ -105,12 +327,143 @@ fn params(tool: &str, action: &str) -> Value {
         ("skill", "get") => json!({"name": "prepare-fdm-print"}),
         // Taking the temporary snapshot is what could leave a trace.
         ("validate_mesh", "") => json!({"path": "projects/parts/bracket.stl"}),
+        ("printer", "status" | "refresh_status") => json!({"printer_id": 1}),
+        ("printer", "materials") => json!({"scope": "inventory"}),
+        ("printer", "history") => json!({"target": {"subject": "material_usage"}}),
+        ("printer", "file_review") => {
+            json!({"source": {"kind": "library", "id": 9}, "printer_id": 1, "plate": 1})
+        }
+        ("photo_read", "status") => json!({"job_id": "job-1"}),
+        ("slice_read", "profiles") => json!({"category": "printer"}),
+        ("slice_read", "settings") => {
+            json!({"category": "process", "profile": {"name": "0.20mm Standard"}})
+        }
+        ("slice_read" | "cad_build_read", "status") => {
+            json!({"project_id": "parts", "output_dir": "build"})
+        }
+        ("slice_read", "inspect_paint") => json!({"project_id": "parts", "source": "bracket.3mf"}),
+        ("library_read", "search") => json!({"site": "printables", "query": "bracket"}),
+        ("library_read", "get") => json!({"site": "printables", "model": "553277"}),
         _ => json!({}),
     }
 }
 
-async fn call_every_read_action(server: &PrintableServer, root: &Path) -> usize {
-    let mut calls = 0;
+/// Every read-only tool and action. A read-only action that is hidden,
+/// skipped or newly added fails the test until this list matches.
+const READ_ACTIONS: &[(&str, &str)] = &[
+    ("analyze_assembly", ""),
+    ("artifact_read", "cleanup_preview"),
+    ("artifact_read", "list"),
+    ("artifact_read", "read"),
+    ("artifact_read", "stat"),
+    ("artifact_read", "transfer_status"),
+    ("artifact_read", "usage"),
+    ("cad_build_read", "status"),
+    ("catalog", "card"),
+    ("catalog", "collection_get"),
+    ("catalog", "collection_list"),
+    ("catalog", "families"),
+    ("catalog", "family"),
+    ("catalog", "family_select"),
+    ("catalog", "files"),
+    ("catalog", "get"),
+    ("catalog", "list"),
+    ("catalog", "resolve"),
+    ("catalog", "revision"),
+    ("catalog", "search"),
+    ("catalog", "status"),
+    ("head_read", "models"),
+    ("inspect", "dependencies"),
+    ("inspect", "editing_state"),
+    ("inspect", "node_tree"),
+    ("inspect", "object"),
+    ("inspect", "scene"),
+    ("job_read", "artifacts"),
+    ("job_read", "get"),
+    ("job_read", "list"),
+    ("library_read", "get"),
+    ("library_read", "search"),
+    ("photo_read", "list"),
+    ("photo_read", "status"),
+    ("printer", "archive_list"),
+    ("printer", "file_review"),
+    ("printer", "history"),
+    ("printer", "list"),
+    ("printer", "materials"),
+    ("printer", "record_list"),
+    ("printer", "refresh_status"),
+    ("printer", "status"),
+    ("skill", "get"),
+    ("skill", "list"),
+    ("slice_read", "inspect_paint"),
+    ("slice_read", "profiles"),
+    ("slice_read", "settings"),
+    ("slice_read", "status"),
+    ("status", ""),
+    ("validate_mesh", ""),
+];
+
+/// The backend every action of a read-only tool must reach. The actions of
+/// other tools send nothing to any backend.
+fn backend(tool: &str) -> Option<Backend> {
+    match tool {
+        "printer" => Some(Backend::Printer),
+        "photo_read" => Some(Backend::Photo),
+        "slice_read" => Some(Backend::Slicer),
+        "cad_build_read" => Some(Backend::Cad),
+        "library_read" => Some(Backend::Sites),
+        _ => None,
+    }
+}
+
+/// Whether a read may send `request`. The HTTP method alone cannot tell:
+/// the workers take every action as a POST that names it in the body, and
+/// photograph job and Printables queries are POSTs that only read.
+fn allowed(tool: &str, action: &str, to: Backend, request: &Request) -> bool {
+    let route = (request.method.as_str(), request.url.path());
+    // Any read may ask a worker whether it is ready.
+    if route == ("GET", "/readyz") && matches!(to, Backend::Photo | Backend::Slicer | Backend::Cad)
+    {
+        return true;
+    }
+    if backend(tool) != Some(to) {
+        return false;
+    }
+    let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+    match tool {
+        "printer" => {
+            (route.0 == "GET" && route.1.starts_with("/api/v1/"))
+                // Asks the printer to send its full status again (an MQTT
+                // pushall); nothing on the printer or in Bambuddy changes.
+                || (action == "refresh_status"
+                    && route == ("POST", "/api/v1/printers/1/refresh-status"))
+        }
+        "photo_read" => route == ("POST", format!("/photo/jobs/{action}").as_str()),
+        "slice_read" => route == ("POST", "/slice") && body["action"] == action,
+        "cad_build_read" => route == ("POST", "/build") && body["action"] == action,
+        "library_read" => {
+            route == ("POST", "/printables/graphql/")
+                && body["operationName"]
+                    == match action {
+                        "search" => "SearchModels",
+                        _ => "ModelFiles",
+                    }
+        }
+        _ => false,
+    }
+}
+
+/// Call every action of every read-only tool. Each call must leave the
+/// workspace unchanged and send only the requests its action allows; each
+/// action with a backend must reach it once its input refers to something
+/// that exists. Returns the actions called.
+async fn call_every_read_action(
+    server: &PrintableServer,
+    root: &Path,
+    backends: &Backends,
+    used: bool,
+) -> Vec<(String, String)> {
+    let mut called = Vec::new();
     for tool in server.list_tools_payload().tools {
         let read_only = tool
             .annotations
@@ -135,18 +488,16 @@ async fn call_every_read_action(server: &PrintableServer, root: &Path) -> usize 
                     })
                     .collect()
             })
-            .unwrap_or_default();
-        let calls_for_tool: Vec<Value> = if actions.is_empty() {
-            vec![params(&tool.name, "")]
-        } else {
-            actions
-                .iter()
-                .map(|action| json!({"action": action, "params": params(&tool.name, action)}))
-                .collect()
-        };
-        for arguments in calls_for_tool {
+            .unwrap_or_else(|| vec![String::new()]);
+        for action in actions {
+            let arguments = if action.is_empty() {
+                params(&tool.name, "")
+            } else {
+                json!({"action": action, "params": params(&tool.name, &action)})
+            };
+            let counts = backends.counts().await;
             let before = snapshot(root);
-            let _ = server
+            let result = server
                 .invoke_tool(request(&tool.name, arguments.clone()))
                 .await
                 .unwrap();
@@ -161,19 +512,82 @@ async fn call_every_read_action(server: &PrintableServer, root: &Path) -> usize 
                 "{} {arguments} changed the workspace: {changed:?}",
                 tool.name
             );
-            calls += 1;
+
+            let sent = backends.since(&counts).await;
+            let expected = backend(&tool.name);
+            for (to, request) in &sent {
+                assert!(
+                    allowed(&tool.name, &action, *to, request),
+                    "{} {arguments} sent a request it may not send to {to:?}: {} {} {}",
+                    tool.name,
+                    request.method,
+                    request.url,
+                    String::from_utf8_lossy(&request.body)
+                );
+            }
+            // A build handle names a project directory, which a fresh
+            // workspace does not have, so the request is refused before it
+            // reaches the worker.
+            let needs_project = tool.name == "cad_build_read";
+            if let Some(expected) = expected
+                && (used || !needs_project)
+            {
+                assert!(
+                    sent.iter()
+                        .any(|(to, request)| *to == expected && request.url.path() != "/readyz"),
+                    "{} {arguments} never reached {expected:?}: {result:?}",
+                    tool.name
+                );
+                assert_ne!(
+                    result.is_error,
+                    Some(true),
+                    "{} {arguments}: {result:?}",
+                    tool.name
+                );
+            }
+            // Head models are read from the mounted FLAME fixture, not a
+            // backend, so the answer itself shows the handler ran.
+            if tool.name == "head_read" {
+                assert_ne!(
+                    result.is_error,
+                    Some(true),
+                    "head_read {arguments}: {result:?}"
+                );
+                assert!(
+                    result
+                        .structured_content
+                        .as_ref()
+                        .is_some_and(|content| content.to_string().contains("\"test\"")),
+                    "head_read {arguments} did not list the fixture model: {result:?}"
+                );
+            }
+            called.push((tool.name.to_string(), action));
         }
     }
-    calls
+    called
 }
 
 #[tokio::test]
 async fn read_only_tools_change_nothing_in_fresh_or_used_workspaces() {
     let root = tempfile::tempdir().unwrap();
-    let server = server(root.path());
+    let backends = Backends::start().await;
+    let server = server(root.path(), &backends).await;
 
-    let fresh = call_every_read_action(&server, root.path()).await;
-    assert!(fresh > 20, "only {fresh} read calls were made");
+    let fresh = call_every_read_action(&server, root.path(), &backends, false).await;
+    let called: BTreeSet<(&str, &str)> = fresh
+        .iter()
+        .map(|(tool, action)| (tool.as_str(), action.as_str()))
+        .collect();
+    let listed: BTreeSet<(&str, &str)> = READ_ACTIONS.iter().copied().collect();
+    assert_eq!(
+        called, listed,
+        "the read-only actions differ from READ_ACTIONS"
+    );
+    assert_eq!(
+        fresh.len(),
+        READ_ACTIONS.len(),
+        "an action was called twice"
+    );
 
     for (tool, arguments) in [
         (
@@ -205,7 +619,7 @@ async fn read_only_tools_change_nothing_in_fresh_or_used_workspaces() {
         );
     }
 
-    let used = call_every_read_action(&server, root.path()).await;
+    let used = call_every_read_action(&server, root.path(), &backends, true).await;
     assert_eq!(used, fresh);
     // With a mesh present, validation runs to completion, so the check above
     // covered its temporary snapshot rather than an early refusal.

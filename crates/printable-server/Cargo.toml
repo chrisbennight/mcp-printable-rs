@@ -14,6 +14,11 @@ path = "src/main.rs"
 name = "printable-geometry-worker"
 path = "src/bin/printable-geometry-worker.rs"
 
+[features]
+# Lets integration tests send model-site requests to a local fake site. The
+# self dev-dependency below enables it for this crate's own tests.
+loopback-library = []
+
 [dependencies]
 bambuddy-api = { path = "../bambuddy-api" }
 model-library = { path = "../model-library" }
@@ -85,5 +90,6 @@ crc32fast = "=1.5.0"
 # The in-process fake addon backs the printable_status tests without a real
 # Blender, mirroring printable-blender's own self dev-dependency.
 printable-blender = { path = "../printable-blender", features = ["fake-addon"] }
+printable-server = { path = ".", features = ["loopback-library"] }
 # A small serialized FLAME model for head tool tests.
 printable-flame = { path = "../printable-flame", features = ["fixture"] }
