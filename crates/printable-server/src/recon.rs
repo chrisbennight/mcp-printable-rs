@@ -1579,7 +1579,9 @@ pub fn worker_message(error: &ToolError) -> String {
 
 /// The code of a photograph worker refusal, kept as the worker gave it when
 /// it is one the worker reports, including the geometry worker's codes from
-/// a solid rebuild, as a retained job's failure keeps it.
+/// a solid rebuild, as a retained job's failure keeps it. Every code this
+/// module names must be on the list; a test reads the module's source to
+/// hold that rule. Anything else becomes `failed`.
 fn foreground_code(code: Option<&str>) -> &'static str {
     match code {
         Some("no_face") => "no_face",
@@ -1592,6 +1594,11 @@ fn foreground_code(code: Option<&str>) -> &'static str {
         Some("already_exists") => "already_exists",
         Some("unavailable") => "unavailable",
         Some("jobs_unavailable") => "jobs_unavailable",
+        Some("job_not_found") => "job_not_found",
+        Some("outcome_unknown") => "outcome_unknown",
+        Some("input_changed") => "input_changed",
+        Some("scratch_cleanup_pending") => "scratch_cleanup_pending",
+        Some("protocol") => "protocol",
         Some("cancelled") => "cancelled",
         Some("print_check_failed") => "print_check_failed",
         Some("geometry") => "geometry",
@@ -2293,6 +2300,92 @@ print(json.dumps({"result": result}))
         }
         assert_eq!(foreground_code(Some("something else")), "failed");
         assert_eq!(foreground_code(None), "failed");
+    }
+
+    /// The worker runs this module, so any code it names here can come back
+    /// to the server as a refusal. Reading the source keeps the list in
+    /// `foreground_code` from falling behind when a new code is added.
+    #[test]
+    fn every_code_this_module_names_is_kept() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![src.join("recon.rs")];
+        for entry in std::fs::read_dir(src.join("recon")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|extension| extension == "rs") {
+                files.push(path);
+            }
+        }
+        // Built in two parts so this test's own text does not match.
+        let call = concat!("reconstruction_error", "(");
+        let mut codes = std::collections::BTreeSet::new();
+        for file in &files {
+            let text = std::fs::read_to_string(file).unwrap();
+            for (start, _) in text.match_indices(call) {
+                let Some(literal) = text[start + call.len()..].trim_start().strip_prefix('"')
+                else {
+                    continue;
+                };
+                let code = &literal[..literal.find('"').unwrap()];
+                assert!(
+                    !code.is_empty()
+                        && code
+                            .chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+                    "unexpected code {code:?} in {}",
+                    file.display()
+                );
+                codes.insert(code.to_owned());
+            }
+        }
+        // A scan that stopped finding calls would otherwise pass.
+        for known in [
+            "job_not_found",
+            "outcome_unknown",
+            "jobs_unavailable",
+            "busy",
+        ] {
+            assert!(codes.contains(known), "the scan missed {known}: {codes:?}");
+        }
+        for code in &codes {
+            assert_eq!(foreground_code(Some(code)), code, "{code} becomes failed");
+        }
+    }
+
+    /// A stand-in worker that refuses every request with `code`, as the
+    /// photograph worker does.
+    async fn refusing_endpoint(code: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().fallback(move || async move {
+            (
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                json!({"code": code, "message": format!("refused with {code}")}).to_string(),
+            )
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        endpoint
+    }
+
+    #[tokio::test]
+    async fn photograph_job_refusals_keep_the_workers_code() {
+        let request = PhotoJobRequest {
+            job_id: "0123456789abcdef".into(),
+            detail: false,
+        };
+        let not_found = client(&refusing_endpoint("job_not_found").await);
+        let error = not_found.photo_job_status(&request).await.unwrap_err();
+        assert_eq!(error.code(), "job_not_found");
+        assert_eq!(worker_message(&error), "refused with job_not_found");
+        let error = not_found.cancel_photo_job(&request).await.unwrap_err();
+        assert_eq!(error.code(), "job_not_found");
+
+        let unknown = client(&refusing_endpoint("outcome_unknown").await);
+        let error = unknown.cancel_photo_job(&request).await.unwrap_err();
+        assert_eq!(error.code(), "outcome_unknown");
+        // The worker's own message, not the server's lost-connection advice.
+        assert_eq!(worker_message(&error), "refused with outcome_unknown");
     }
 
     #[tokio::test]
