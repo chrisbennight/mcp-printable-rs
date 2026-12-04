@@ -5955,6 +5955,15 @@ mod tests {
             .expect("job artifacts");
         assert_eq!(artifacts["frames"][0]["sequence_index"], json!(1));
         assert_eq!(artifacts["frames"][0]["media_type"], json!("image/png"));
+        let contract = crate::resources::contracts::read(
+            "printable://contracts/job_read/artifacts",
+            crate::tools::workflows::Availability::default(),
+        )
+        .unwrap();
+        jsonschema::validator_for(&contract["outputSchema"])
+            .unwrap()
+            .validate(&artifacts)
+            .unwrap();
         assert!(
             temp.path().join(frame_path(&job_id, 0)).is_file(),
             "frame is durable in the workspace"

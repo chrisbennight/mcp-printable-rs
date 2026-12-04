@@ -1271,9 +1271,44 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
             if name == "job" {
                 record
             } else {
-                json!({"type": "object", "anyOf": [record, object(json!({"jobs": {"type": "array"}, "next_offset": {
-                    "anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]}
-                }), &["jobs", "next_offset"])]})
+                let next_offset =
+                    json!({"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]});
+                let count = json!({"type": "integer", "minimum": 0});
+                // `artifacts` pages through a job's completed frames.
+                let frames = object(
+                    json!({
+                        "job_id": {"type": "string"},
+                        "state": {"enum": ["queued", "running", "succeeded", "failed", "cancelled"]},
+                        "frames": {"type": "array", "items": object(json!({
+                            "sequence_index": {"type": "integer", "minimum": 1},
+                            "source_frame": {"type": "integer"},
+                            "path": {"type": "string"},
+                            "media_type": {"const": "image/png"}
+                        }), &["sequence_index", "source_frame", "path", "media_type"])},
+                        "requested_limit": {"type": "integer", "minimum": 1},
+                        "effective_limit": {"type": "integer", "minimum": 1},
+                        "returned": count, "available_frames": count, "total_frames": count,
+                        "next_offset": next_offset,
+                        "video": {"anyOf": [{"type": "object"}, {"type": "null"}]},
+                        "mechanical_analysis": {"anyOf": [{"type": "object"}, {"type": "null"}]}
+                    }),
+                    &[
+                        "job_id",
+                        "state",
+                        "frames",
+                        "requested_limit",
+                        "effective_limit",
+                        "returned",
+                        "next_offset",
+                        "available_frames",
+                        "total_frames",
+                    ],
+                );
+                json!({"type": "object", "anyOf": [
+                    record,
+                    object(json!({"jobs": {"type": "array"}, "next_offset": next_offset}), &["jobs", "next_offset"]),
+                    frames
+                ]})
             }
         }
         "catalog" => {
@@ -1667,9 +1702,22 @@ mod tests {
             (
                 "job_read",
                 vec![
-                    ("get", vec![job.clone()]),
+                    ("get", vec![job]),
                     ("list", vec![fields(&["jobs", "next_offset"])]),
-                    ("artifacts", vec![job]),
+                    (
+                        "artifacts",
+                        vec![fields(&[
+                            "job_id",
+                            "state",
+                            "frames",
+                            "requested_limit",
+                            "effective_limit",
+                            "returned",
+                            "next_offset",
+                            "available_frames",
+                            "total_frames",
+                        ])],
+                    ),
                 ],
             ),
             (
