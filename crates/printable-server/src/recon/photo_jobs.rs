@@ -362,7 +362,7 @@ impl PhotoJobs {
             .records
             .get(&request.job_id)
             .map(|record| record.response(request.detail))
-            .ok_or_else(|| reconstruction_error("job_not_found", "photograph job was not found"))
+            .ok_or_else(job_not_found)
     }
 
     fn list(&self, request: PhotoJobListRequest) -> Result<Value, ToolError> {
@@ -389,10 +389,11 @@ impl PhotoJobs {
         identifier(&request.job_id)?;
         self.open()?;
         let mut store = self.lock()?;
-        let mut record =
-            store.records.get(&request.job_id).cloned().ok_or_else(|| {
-                reconstruction_error("job_not_found", "photograph job was not found")
-            })?;
+        let mut record = store
+            .records
+            .get(&request.job_id)
+            .cloned()
+            .ok_or_else(job_not_found)?;
         if !record.state.terminal() && record.phase != Phase::Publishing {
             record.cancellation_requested = true;
             record.updated_unix_ms = now();
@@ -408,10 +409,7 @@ impl PhotoJobs {
 
     fn finish(&self, id: &str, outcome: Result<Value, ToolError>) -> Result<(), ToolError> {
         let mut store = self.lock()?;
-        let mut record =
-            store.records.get(id).cloned().ok_or_else(|| {
-                reconstruction_error("job_not_found", "photograph job was not found")
-            })?;
+        let mut record = store.records.get(id).cloned().ok_or_else(job_not_found)?;
         match outcome {
             Ok(value) => {
                 record.state = JobState::Succeeded;
@@ -483,10 +481,11 @@ impl JobControl {
 
     fn enter_recording(&self, phase: Phase, recovery: Option<&str>) -> Result<(), ToolError> {
         let mut store = self.jobs.lock()?;
-        let mut record =
-            store.records.get(&self.id).cloned().ok_or_else(|| {
-                reconstruction_error("job_not_found", "photograph job was not found")
-            })?;
+        let mut record = store
+            .records
+            .get(&self.id)
+            .cloned()
+            .ok_or_else(job_not_found)?;
         if record.cancellation_requested || self.cancel.is_cancelled() {
             return Err(reconstruction_error(
                 "cancelled",
@@ -503,6 +502,18 @@ impl JobControl {
         store.records.insert(self.id.clone(), record);
         Ok(())
     }
+}
+
+/// A refusal for a job ID the history does not hold. The job may have
+/// existed and been removed since, so the message points to where the
+/// retained jobs can be checked instead of saying the ID was never used.
+fn job_not_found() -> ToolError {
+    reconstruction_error(
+        "job_not_found",
+        "no retained photograph job has this ID; `photo_read` `list` shows the jobs that are \
+         still kept, and the `status` tool's `photo_jobs` section shows whether the job \
+         history is available",
+    )
 }
 
 fn history_unreadable(cause: &str) -> ToolError {

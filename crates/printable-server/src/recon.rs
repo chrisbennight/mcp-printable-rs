@@ -1491,15 +1491,11 @@ impl ReconWorker {
             }
         })?;
         if let Some(error) = envelope.get("error") {
-            let code = match error.get("code").and_then(Value::as_str) {
-                Some("no_face") => "no_face",
-                Some("no_shape") => "no_shape",
-                Some("checkpoints") => "checkpoints",
-                Some("validation") => "validation",
-                Some("unavailable") => "unavailable",
-                Some("resource_limit") => "resource_limit",
-                _ => "failed",
-            };
+            let reported = error.get("code").and_then(Value::as_str);
+            let code = RUNTIME_CODES
+                .into_iter()
+                .find(|known| reported == Some(*known))
+                .unwrap_or("failed");
             let message = error
                 .get("message")
                 .and_then(Value::as_str)
@@ -1577,9 +1573,22 @@ pub fn worker_message(error: &ToolError) -> String {
     }
 }
 
+/// The codes a reconstruction runtime may report for its own failure. Any
+/// other code it reports becomes `failed`.
+const RUNTIME_CODES: [&str; 6] = [
+    "no_face",
+    "no_shape",
+    "checkpoints",
+    "validation",
+    "unavailable",
+    "resource_limit",
+];
+
 /// The code of a photograph worker refusal, kept as the worker gave it when
 /// it is one the worker reports, including the geometry worker's codes from
-/// a solid rebuild, as a retained job's failure keeps it.
+/// a solid rebuild, as a retained job's failure keeps it. Every code this
+/// module names must be on the list; a test reads the module's source to
+/// hold that rule. Anything else becomes `failed`.
 fn foreground_code(code: Option<&str>) -> &'static str {
     match code {
         Some("no_face") => "no_face",
@@ -1592,6 +1601,11 @@ fn foreground_code(code: Option<&str>) -> &'static str {
         Some("already_exists") => "already_exists",
         Some("unavailable") => "unavailable",
         Some("jobs_unavailable") => "jobs_unavailable",
+        Some("job_not_found") => "job_not_found",
+        Some("outcome_unknown") => "outcome_unknown",
+        Some("input_changed") => "input_changed",
+        Some("scratch_cleanup_pending") => "scratch_cleanup_pending",
+        Some("protocol") => "protocol",
         Some("cancelled") => "cancelled",
         Some("print_check_failed") => "print_check_failed",
         Some("geometry") => "geometry",
@@ -2293,6 +2307,150 @@ print(json.dumps({"result": result}))
         }
         assert_eq!(foreground_code(Some("something else")), "failed");
         assert_eq!(foreground_code(None), "failed");
+    }
+
+    /// The worker runs this module, so any code it names here can come back
+    /// to the server as a refusal. Reading the source, together with the
+    /// runtime's code table, keeps the list in `foreground_code` from falling
+    /// behind when a new code is added. The scan reads codes written as the
+    /// first argument of a call; a code chosen in some other way belongs in
+    /// a table like `RUNTIME_CODES` so this test can see it.
+    #[test]
+    fn every_code_this_module_names_is_kept() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![src.join("recon.rs")];
+        for entry in std::fs::read_dir(src.join("recon")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|extension| extension == "rs") {
+                files.push(path);
+            }
+        }
+        // Built in two parts so this test's own text does not match.
+        let call = concat!("reconstruction_error", "(");
+        // A first argument that is not a literal must be one of these forms,
+        // listed with the codes it can choose. Any other form, including a
+        // literal after a comment, fails the test, so the scan never skips a
+        // code without saying so.
+        let other_forms: [(&str, &[&str]); 5] = [
+            // The function's own definition.
+            ("code: &'static str", &[]),
+            // A code from `RUNTIME_CODES`, or one that has already been
+            // through `foreground_code`.
+            ("code", &[]),
+            ("if killed || memory_error {", &["resource_limit", "failed"]),
+            ("if outcome.is_none() {", &["cancelled", "timeout"]),
+            // A failed rebuild's own code, passed on unchanged. Those codes
+            // come from other crates and are not checked here.
+            ("error.code()", &[]),
+        ];
+        let mut codes = std::collections::BTreeSet::new();
+        for file in &files {
+            let text = std::fs::read_to_string(file).unwrap();
+            for (start, _) in text.match_indices(call) {
+                // Accept raw string literals too, such as r"code" or r#"code"#.
+                let argument = text[start + call.len()..].trim_start();
+                let (literal, hashes) = match argument.strip_prefix('r') {
+                    Some(raw) => {
+                        let hashes = raw.len() - raw.trim_start_matches('#').len();
+                        (raw[hashes..].strip_prefix('"'), hashes)
+                    }
+                    None => (argument.strip_prefix('"'), 0),
+                };
+                let Some(literal) = literal else {
+                    let form = argument.lines().next().unwrap_or_default();
+                    let form = form.split(',').next().unwrap_or_default().trim();
+                    let (_, chosen) = other_forms
+                        .iter()
+                        .find(|(known, _)| *known == form)
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "unrecognised first argument {form:?} in {}; list the codes it can choose in this test",
+                                file.display()
+                            )
+                        });
+                    codes.extend(chosen.iter().map(|code| (*code).to_owned()));
+                    continue;
+                };
+                let end = format!("\"{}", "#".repeat(hashes));
+                let code = &literal[..literal.find(&end).unwrap()];
+                assert!(
+                    !code.is_empty()
+                        && code
+                            .chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+                    "unexpected code {code:?} in {}",
+                    file.display()
+                );
+                codes.insert(code.to_owned());
+            }
+        }
+        codes.extend(RUNTIME_CODES.map(str::to_owned));
+        // A scan that stopped finding calls would otherwise pass.
+        for known in [
+            "job_not_found",
+            "outcome_unknown",
+            "jobs_unavailable",
+            "busy",
+        ] {
+            assert!(codes.contains(known), "the scan missed {known}: {codes:?}");
+        }
+        for code in &codes {
+            assert_eq!(foreground_code(Some(code)), code, "{code} becomes failed");
+        }
+    }
+
+    /// A well-formed photograph job identifier.
+    const JOB_ID: &str = "0123456789abcdef0123456789abcdef";
+
+    /// A stand-in worker that refuses photograph job status requests with
+    /// `status` and cancel requests with `cancel`, as the photograph worker
+    /// does. Like the worker, it refuses any other job ID with `validation`,
+    /// and it serves no other route.
+    async fn refusing_endpoint(status: &'static str, cancel: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let refuse = |code: &'static str| {
+            move |axum::Json(request): axum::Json<Value>| async move {
+                let code = if request["job_id"] == JOB_ID {
+                    code
+                } else {
+                    "validation"
+                };
+                (
+                    axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                    json!({"code": code, "message": format!("refused with {code}")}).to_string(),
+                )
+            }
+        };
+        let app = axum::Router::new()
+            .route("/photo/jobs/status", axum::routing::post(refuse(status)))
+            .route("/photo/jobs/cancel", axum::routing::post(refuse(cancel)));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        endpoint
+    }
+
+    #[tokio::test]
+    async fn photograph_job_refusals_keep_the_workers_code() {
+        let request = PhotoJobRequest {
+            job_id: JOB_ID.into(),
+            detail: false,
+        };
+        // Each route refuses with its own code, so a request sent to the
+        // wrong route fails the test.
+        let worker = client(&refusing_endpoint("job_not_found", "outcome_unknown").await);
+        let error = worker.photo_job_status(&request).await.unwrap_err();
+        assert_eq!(error.code(), "job_not_found");
+        assert_eq!(worker_message(&error), "refused with job_not_found");
+        let error = worker.cancel_photo_job(&request).await.unwrap_err();
+        assert_eq!(error.code(), "outcome_unknown");
+        // The worker's own message, not the server's lost-connection advice.
+        assert_eq!(worker_message(&error), "refused with outcome_unknown");
+
+        let worker = client(&refusing_endpoint("busy", "job_not_found").await);
+        let error = worker.cancel_photo_job(&request).await.unwrap_err();
+        assert_eq!(error.code(), "job_not_found");
     }
 
     #[tokio::test]

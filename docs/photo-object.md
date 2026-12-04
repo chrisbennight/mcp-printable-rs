@@ -126,6 +126,8 @@ section. When a model is ready, these actions go to the worker. The worker
 opens its job history when it starts, during each readiness check, and before
 a submit or cancel. `photo_read` `status` and `list` do not open the history
 themselves: until it is open they return `jobs_unavailable` with the cause.
+A job ID the history does not hold returns `job_not_found`; the job may
+have been removed, so check `photo_read` `list` for the jobs still kept.
 
 The worker runs one GPU operation at a time. Model downloads happen before
 acquiring that GPU slot. `PRINTABLE_RECON_PHOTO_QUEUE_DEPTH` (default 8) bounds
