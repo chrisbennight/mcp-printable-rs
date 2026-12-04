@@ -109,7 +109,7 @@ impl Backends {
         for (route, body) in [
             (
                 "/photo/jobs/status",
-                json!({"job_id": "job-1", "state": "succeeded"}),
+                json!({"job_id": "0123456789abcdef0123456789abcdef", "state": "succeeded"}),
             ),
             ("/photo/jobs/list", json!({"jobs": [], "total": 0})),
         ] {
@@ -351,7 +351,7 @@ fn params(tool: &str, action: &str) -> Value {
         ("printer", "file_review") => {
             json!({"source": {"kind": "library", "id": 9}, "printer_id": 1, "plate": 1})
         }
-        ("photo_read", "status") => json!({"job_id": "job-1"}),
+        ("photo_read", "status") => json!({"job_id": "0123456789abcdef0123456789abcdef"}),
         ("slice_read", "profiles") => json!({"category": "printer"}),
         ("slice_read", "settings") => {
             json!({"category": "process", "profile": {"name": "0.20mm Standard"}})
