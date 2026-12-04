@@ -514,6 +514,15 @@ async fn completion_retains_source_and_rejects_duplicate_or_changed_review() {
     };
     let reviewed = worker.review(request()).await.unwrap();
     assert!(reviewed["segments"].as_u64().unwrap() > 0);
+    let contract = crate::resources::contracts::read(
+        "printable://contracts/slice/review",
+        crate::tools::workflows::Availability::default(),
+    )
+    .unwrap();
+    jsonschema::validator_for(&contract["outputSchema"])
+        .unwrap()
+        .validate(&reviewed)
+        .unwrap();
     let slice_ref = serde_json::from_value(completed["provenance"].clone()).unwrap();
     let review_ref = serde_json::from_value(reviewed["provenance"].clone()).unwrap();
     let manifest = provenance::read(

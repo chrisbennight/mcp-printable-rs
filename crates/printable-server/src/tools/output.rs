@@ -1962,6 +1962,10 @@ mod tests {
         let slice_record = json!({"id": "s1", "slice": {"project_id": "p", "output_dir": "slice"}, "status": "running"});
         let cad_job = json!({"build": {"project_id": "p", "output_dir": "build"}, "status": "running", "phase": "native_execution"});
         let job = json!({"job_id": "j1", "state": "queued"});
+        let photo_job_record = json!({"job_id": "0".repeat(32), "state": "queued", "phase": "queued",
+            "model": "trellis2", "mesh_path": "objects/a.stl", "created_unix_ms": 1,
+            "updated_unix_ms": 1, "cancellation_requested": false, "cancellable": true,
+            "result": null, "failure": null});
         let cleanup = json!({"cleanup": [{"id": "t1", "bytes": 3, "state": "pending", "reason": "scratch"}],
             "retained_artifacts": "protected"});
         let blender_head = json!({"scene_state": {"generation": "12345678-1234-4234-8234-123456789abc", "revision": 1},
@@ -2039,6 +2043,18 @@ mod tests {
                 json!({"width": 4, "height": 4, "device": "cuda", "image_sha256": digest,
                 "depth": {"artifact": artifact.clone(), "near": 0.1, "far": 1.0}}),
             ),
+            (
+                "photo",
+                "object",
+                json!({"artifact": artifact.clone(), "triangles": 10, "generated_triangles": 12,
+                    "size_mm": [10.0, 10.0, 10.0], "resolution": 512,
+                    "steps": {"structure": 12, "shape": 12}, "tokens": {"structure": 1, "shape": 1},
+                    "seed": 1, "fov_degrees": 40.0, "fov_source": "assumed",
+                    "background": "removed", "device": "cuda", "image_sha256": digest}),
+            ),
+            ("photo", "object", photo_job_record.clone()),
+            ("photo", "cancel", photo_job_record.clone()),
+            ("photo_read", "status", photo_job_record),
             (
                 "photo_read",
                 "list",
