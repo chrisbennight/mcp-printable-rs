@@ -700,11 +700,17 @@ async fn call_every_read_action(
                     Some(true),
                     "head_read {arguments}: {result:?}"
                 );
-                assert!(
-                    result
-                        .structured_content
-                        .as_ref()
-                        .is_some_and(|content| content.to_string().contains("\"test\"")),
+                let variants: Vec<&str> = result
+                    .structured_content
+                    .as_ref()
+                    .and_then(|content| content["models"].as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|model| model["variant"].as_str())
+                    .collect();
+                assert_eq!(
+                    variants,
+                    ["test"],
                     "head_read {arguments} did not list the fixture model: {result:?}"
                 );
             }
