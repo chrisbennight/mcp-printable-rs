@@ -1911,8 +1911,18 @@ mod tests {
         }
 
         // A read-only tool rejects results only its writing twin returns,
-        // and the other way round.
+        // and the other way round. A foreground CAD build answers with its
+        // completed result directly; `cad_build_read` only reports the build
+        // record that encloses it.
+        let qualification = serde_json::to_value(crate::cad::qualification::assess(
+            &json!({}),
+            &crate::cad::qualification::Requirements::default(),
+        ))
+        .unwrap();
+        let completed_build = json!({"completion": "completed", "qualification": qualification,
+            "build_directory": "projects/p/build", "report": {}, "artifacts": []});
         for (accepts, rejects, result) in [
+            ("cad_build", "cad_build_read", completed_build),
             ("artifact", "artifact_read", json!({"upload_id": "u1"})),
             ("artifact_read", "artifact", json!({"entries": []})),
             ("job_read", "job", json!({"jobs": [], "next_offset": null})),

@@ -6429,6 +6429,19 @@ async fn head_models_reports_mounted_variants_without_blender() {
         .collect();
     assert_eq!(variants, ["alpha", "beta"]);
     assert_eq!(value["models"][0]["identity_components"], 2);
+    // The populated list matches the read-only tool's published contract.
+    let contract = printable_server::resources::contracts::read(
+        "printable://contracts/head_read/models",
+        printable_server::tools::workflows::Availability {
+            head: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    jsonschema::validator_for(&contract["outputSchema"])
+        .unwrap()
+        .validate(&value)
+        .unwrap();
 }
 
 fn head_print_server(
