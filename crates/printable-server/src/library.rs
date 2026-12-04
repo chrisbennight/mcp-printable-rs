@@ -159,6 +159,25 @@ impl std::fmt::Debug for LibraryService {
 pub fn configure(
     get: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<Arc<LibraryService>>, SettingsError> {
+    configure_with(get, Client::new)
+}
+
+/// Read the library settings like [`configure`], but send every site request
+/// to one plain-HTTP loopback origin, such as a fake site in a test. A base
+/// that is not a plain-HTTP loopback origin is refused, and downloads may
+/// only come from plain-HTTP loopback addresses.
+#[cfg(feature = "loopback-library")]
+pub fn configure_loopback(
+    get: &impl Fn(&str) -> Option<String>,
+    base: &url::Url,
+) -> Result<Option<Arc<LibraryService>>, SettingsError> {
+    configure_with(get, |credentials| Client::loopback(base, credentials))
+}
+
+fn configure_with(
+    get: &impl Fn(&str) -> Option<String>,
+    client: impl FnOnce(Credentials) -> Result<Client, LibraryError>,
+) -> Result<Option<Arc<LibraryService>>, SettingsError> {
     let Some(list) = get(SITES_SETTING).filter(|value| !value.trim().is_empty()) else {
         return Ok(None);
     };
@@ -185,7 +204,7 @@ pub fn configure(
         return Err(SettingsError::Library(THINGIVERSE_TOKEN_SETTING));
     }
     let makerworld = account::MakerWorldAccount::configure(get)?;
-    let client = Client::new(credentials).map_err(|_| SettingsError::Library(SITES_SETTING))?;
+    let client = client(credentials).map_err(|_| SettingsError::Library(SITES_SETTING))?;
     Ok(Some(Arc::new(LibraryService::new(
         client, sites, makerworld,
     ))))
