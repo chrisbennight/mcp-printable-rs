@@ -421,6 +421,70 @@ const READ_ACTIONS: &[(&str, &str)] = &[
     ("validate_mesh", ""),
 ];
 
+/// Reads that cannot succeed even in the used workspace, with the refusal
+/// each gives: the error code and the start of its message. The test runs
+/// no Blender, no render jobs, no uploads and no geometry worker, and the
+/// project has no part family or design revision.
+const EXPECTED_REFUSALS: &[(&str, &str, &str, &str)] = &[
+    ("inspect", "scene", "connect", "Cannot connect to Blender"),
+    (
+        "inspect",
+        "dependencies",
+        "connect",
+        "Cannot connect to Blender",
+    ),
+    ("inspect", "object", "connect", "Cannot connect to Blender"),
+    (
+        "inspect",
+        "node_tree",
+        "connect",
+        "Cannot connect to Blender",
+    ),
+    (
+        "inspect",
+        "editing_state",
+        "connect",
+        "Cannot connect to Blender",
+    ),
+    (
+        "analyze_assembly",
+        "",
+        "geometry_worker_unavailable",
+        "geometry worker failed",
+    ),
+    ("job_read", "get", "job_not_found", "render job not found"),
+    (
+        "job_read",
+        "artifacts",
+        "job_not_found",
+        "render job not found",
+    ),
+    (
+        "artifact_read",
+        "transfer_status",
+        "upload_not_found",
+        "no such upload",
+    ),
+    (
+        "catalog",
+        "family",
+        "validation",
+        "invalid arguments: part family does not exist",
+    ),
+    (
+        "catalog",
+        "family_select",
+        "validation",
+        "invalid arguments: part family does not exist",
+    ),
+    (
+        "catalog",
+        "revision",
+        "validation",
+        "invalid arguments: project has no design revision",
+    ),
+];
+
 /// The backend every action of a read-only tool must reach. The actions of
 /// other tools send nothing to any backend.
 fn backend(tool: &str) -> Option<Backend> {
@@ -573,28 +637,28 @@ async fn call_every_read_action(
                 tool.name
             );
 
-            // Input that fails to decode is refused before any handler
-            // runs, which would leave the handler unchecked.
-            let refusal = result
-                .structured_content
-                .as_ref()
-                .and_then(|content| content["error"]["message"].as_str())
-                .unwrap_or_default();
-            let undecoded = refusal.starts_with("invalid arguments")
-                && [
-                    "missing field",
-                    "unknown field",
-                    "invalid type",
-                    "invalid value",
-                    "unknown variant",
-                ]
-                .iter()
-                .any(|reason| refusal.contains(reason));
-            assert!(
-                !undecoded,
-                "{} {arguments} never reached its handler: {refusal}",
-                tool.name
-            );
+            // In the used workspace every read's input refers to something
+            // that exists, so a read either succeeds or gives its one listed
+            // refusal. Input that fails to decode is refused before any
+            // handler runs, with a message no listed refusal has.
+            if used && result.is_error == Some(true) {
+                let error = result
+                    .structured_content
+                    .as_ref()
+                    .map(|content| content["error"].clone())
+                    .unwrap_or_default();
+                let (code, message) = (
+                    error["code"].as_str().unwrap_or_default(),
+                    error["message"].as_str().unwrap_or_default(),
+                );
+                assert!(
+                    EXPECTED_REFUSALS.iter().any(|(t, a, c, m)| {
+                        *t == tool.name && *a == action && *c == code && message.starts_with(m)
+                    }),
+                    "{} {arguments} was refused unexpectedly: {code}: {message}",
+                    tool.name
+                );
+            }
 
             let sent = backends.since(&counts).await;
             let expected = backend(&tool.name);
