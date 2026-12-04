@@ -1491,15 +1491,11 @@ impl ReconWorker {
             }
         })?;
         if let Some(error) = envelope.get("error") {
-            let code = match error.get("code").and_then(Value::as_str) {
-                Some("no_face") => "no_face",
-                Some("no_shape") => "no_shape",
-                Some("checkpoints") => "checkpoints",
-                Some("validation") => "validation",
-                Some("unavailable") => "unavailable",
-                Some("resource_limit") => "resource_limit",
-                _ => "failed",
-            };
+            let reported = error.get("code").and_then(Value::as_str);
+            let code = RUNTIME_CODES
+                .into_iter()
+                .find(|known| reported == Some(*known))
+                .unwrap_or("failed");
             let message = error
                 .get("message")
                 .and_then(Value::as_str)
@@ -1576,6 +1572,17 @@ pub fn worker_message(error: &ToolError) -> String {
         other => other.to_string(),
     }
 }
+
+/// The codes a reconstruction runtime may report for its own failure. Any
+/// other code it reports becomes `failed`.
+const RUNTIME_CODES: [&str; 6] = [
+    "no_face",
+    "no_shape",
+    "checkpoints",
+    "validation",
+    "unavailable",
+    "resource_limit",
+];
 
 /// The code of a photograph worker refusal, kept as the worker gave it when
 /// it is one the worker reports, including the geometry worker's codes from
@@ -2303,8 +2310,11 @@ print(json.dumps({"result": result}))
     }
 
     /// The worker runs this module, so any code it names here can come back
-    /// to the server as a refusal. Reading the source keeps the list in
-    /// `foreground_code` from falling behind when a new code is added.
+    /// to the server as a refusal. Reading the source, together with the
+    /// runtime's code table, keeps the list in `foreground_code` from falling
+    /// behind when a new code is added. The scan reads codes written as the
+    /// first argument of a call; a code chosen in some other way belongs in
+    /// a table like `RUNTIME_CODES` so this test can see it.
     #[test]
     fn every_code_this_module_names_is_kept() {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -2346,6 +2356,7 @@ print(json.dumps({"result": result}))
                 codes.insert(code.to_owned());
             }
         }
+        codes.extend(RUNTIME_CODES.map(str::to_owned));
         // A scan that stopped finding calls would otherwise pass.
         for known in [
             "job_not_found",
@@ -2360,19 +2371,32 @@ print(json.dumps({"result": result}))
         }
     }
 
-    /// A stand-in worker that refuses every request with `code`, as the
-    /// photograph worker does.
+    /// A well-formed photograph job identifier.
+    const JOB_ID: &str = "0123456789abcdef0123456789abcdef";
+
+    /// A stand-in worker that refuses photograph job status and cancel
+    /// requests with `code`, as the photograph worker does. Like the worker,
+    /// it refuses any other job ID with `validation`, and it serves no other
+    /// route.
     async fn refusing_endpoint(code: &'static str) -> String {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let app = axum::Router::new().fallback(move || async move {
+        let refuse = move |axum::Json(request): axum::Json<Value>| async move {
+            let code = if request["job_id"] == JOB_ID {
+                code
+            } else {
+                "validation"
+            };
             (
                 axum::http::StatusCode::UNPROCESSABLE_ENTITY,
                 json!({"code": code, "message": format!("refused with {code}")}).to_string(),
             )
-        });
+        };
+        let app = axum::Router::new()
+            .route("/photo/jobs/status", axum::routing::post(refuse))
+            .route("/photo/jobs/cancel", axum::routing::post(refuse));
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         endpoint
     }
@@ -2380,7 +2404,7 @@ print(json.dumps({"result": result}))
     #[tokio::test]
     async fn photograph_job_refusals_keep_the_workers_code() {
         let request = PhotoJobRequest {
-            job_id: "0123456789abcdef".into(),
+            job_id: JOB_ID.into(),
             detail: false,
         };
         let not_found = client(&refusing_endpoint("job_not_found").await);
