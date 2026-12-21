@@ -133,7 +133,7 @@ class DownloadTests(unittest.TestCase):
                 "digest": {"algorithm": "sha-256", "value": expected or digest}}
         instance.call = lambda *args: {"file": file}
         instance.rpc = lambda *args: {"file": file, "download": {
-            "transport": "http", "method": "GET", "url": "https://example.test/files/a",
+            "transport": "https", "method": "GET", "url": "https://example.test/files/a",
             "headers": {"Authorization": "Bearer test-grant"}}}
         class Transport:
             def open(self, request, timeout):
@@ -156,6 +156,24 @@ class DownloadTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 instance.download("part.stl", output)
             self.assertEqual(list(Path(directory).iterdir()), [output])
+
+    def test_download_supports_loopback_http_and_rejects_remote_http(self):
+        instance = self.make_client(b"artifact bytes")
+        descriptor = instance.rpc()
+        descriptor["download"].update(transport="http", url="http://localhost/file")
+        def authorize(method, params):
+            meta = params["_meta"]["io.modelcontextprotocol/clientCapabilities"]
+            self.assertCountEqual(meta["files"]["transports"], ["https", "http"])
+            return descriptor
+        instance.rpc = authorize
+        with tempfile.TemporaryDirectory() as directory:
+            instance.download("part.stl", Path(directory) / "part.stl")
+            descriptor["download"]["url"] = "http://example.test/file"
+            with self.assertRaisesRegex(ValueError, "loopback HTTP"):
+                instance.download("part.stl", Path(directory) / "remote.stl")
+            descriptor["download"]["url"] = "https://example.test/file"
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                instance.download("part.stl", Path(directory) / "mismatch.stl")
 
     def test_large_declared_download_reaches_transport_and_preserves_its_failure(self):
         instance = self.make_client(b"small fixture")

@@ -285,7 +285,7 @@ impl IncomingFiles {
         Ok(serde_json::json!({
             "file": file,
             "upload": {
-                "transport": "http", "method": "PUT",
+                "transport": base_url.scheme(), "method": "PUT",
                 "url": upload_url.as_str(),
                 "headers": BTreeMap::from([("Authorization", format!("Bearer {token}"))])
             },
