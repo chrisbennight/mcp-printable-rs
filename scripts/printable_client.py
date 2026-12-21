@@ -216,7 +216,7 @@ class Client:
         if not destination.parent.is_dir():
             raise FileNotFoundError("Download destination directory does not exist")
         published = self.call("artifact", {"action": "publish", "params": {"path": path}})["file"]
-        transports = ["https"] if urlsplit(self.url).scheme == "https" else ["https", "http"]
+        transports = ["https", "http"]
         descriptor = self.rpc("files/authorizeDownload", {
             "uri": published["uri"], "_meta": {
                 "io.modelcontextprotocol/clientCapabilities": {
