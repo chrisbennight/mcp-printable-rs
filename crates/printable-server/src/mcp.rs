@@ -32,7 +32,7 @@ use crate::{
     },
     file_transfer::{
         AuthorizeDownloadParams, PUBLISH_TOOL, PublishParams, PublishedFiles,
-        client_supports_http_download,
+        client_supports_http_transfer,
     },
     health::{ReadinessChecks, ReadinessResponse, ReadinessWork, SERVER_NAME},
     jobs::JobRegistry,
@@ -628,17 +628,12 @@ impl ServerHandler for PrintableServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CustomResult, McpError> {
         if request.method == "files/authorizeUpload" {
-            if !crate::file_transfer::client_supports_http_transfer(&context.meta, "upload") {
-                return Err(McpError::invalid_params(
-                    "file authorization requires declared HTTP upload support",
-                    None,
-                ));
-            }
             let params = request
                 .params_as::<AuthorizeUploadParams>()
                 .map_err(|e| McpError::invalid_params(e.to_string(), None))?
                 .ok_or_else(|| McpError::invalid_params("missing upload parameters", None))?;
-            let base_url = transfer_base_url(&context, self.settings.download_base_url.as_ref())?;
+            let base_url =
+                transfer_base_url(&context, self.settings.download_base_url.as_ref(), "upload")?;
             return self
                 .incoming_files
                 .authorize(params, &base_url)
@@ -674,13 +669,11 @@ impl ServerHandler for PrintableServer {
             .ok_or_else(|| {
                 McpError::invalid_params("missing file authorization parameters", None)
             })?;
-        if !client_supports_http_download(&context.meta) {
-            return Err(McpError::invalid_params(
-                "file authorization requires declared HTTP download support",
-                None,
-            ));
-        }
-        let base_url = transfer_base_url(&context, self.settings.download_base_url.as_ref())?;
+        let base_url = transfer_base_url(
+            &context,
+            self.settings.download_base_url.as_ref(),
+            "download",
+        )?;
         let result = self
             .published_files
             .authorize_download(params, &base_url)
@@ -733,6 +726,7 @@ impl ServerHandler for PrintableServer {
 fn transfer_base_url(
     context: &RequestContext<RoleServer>,
     configured: Option<&reqwest::Url>,
+    direction: &str,
 ) -> Result<reqwest::Url, McpError> {
     let authority = context
         .extensions
@@ -741,11 +735,21 @@ fn transfer_base_url(
         .and_then(|host| host.to_str().ok())
         .filter(|host| !host.contains('@'))
         .ok_or_else(|| McpError::invalid_params("missing HTTP host authority", None))?;
-    match configured {
-        Some(base) => Ok(base.clone()),
+    let base = match configured {
+        Some(base) => base.clone(),
         None => reqwest::Url::parse(&format!("http://{authority}/"))
-            .map_err(|_| McpError::invalid_params("invalid HTTP host authority", None)),
+            .map_err(|_| McpError::invalid_params("invalid HTTP host authority", None))?,
+    };
+    if !client_supports_http_transfer(&context.meta, direction, base.scheme()) {
+        return Err(McpError::invalid_params(
+            format!(
+                "file authorization requires declared {} {direction} support",
+                base.scheme().to_ascii_uppercase()
+            ),
+            None,
+        ));
     }
+    Ok(base)
 }
 
 /// Render a [`ToolError`] into the MCP error envelope: a successful result

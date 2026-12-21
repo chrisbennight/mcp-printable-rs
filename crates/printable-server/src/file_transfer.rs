@@ -59,11 +59,11 @@ pub struct AuthorizeDownloadParams {
     uri: String,
 }
 
-pub fn client_supports_http_download(meta: &RequestMetaObject) -> bool {
-    client_supports_http_transfer(meta, "download")
-}
-
-pub fn client_supports_http_transfer(meta: &RequestMetaObject, direction: &str) -> bool {
+pub fn client_supports_http_transfer(
+    meta: &RequestMetaObject,
+    direction: &str,
+    scheme: &str,
+) -> bool {
     let Some(files) = meta
         .get(CLIENT_CAPABILITIES_META_KEY)
         .and_then(|capabilities| capabilities.get("files"))
@@ -74,7 +74,7 @@ pub fn client_supports_http_transfer(meta: &RequestMetaObject, direction: &str) 
         && files
             .get("transports")
             .and_then(serde_json::Value::as_array)
-            .is_some_and(|transports| transports.iter().any(|transport| transport == "http"))
+            .is_some_and(|transports| transports.iter().any(|transport| transport == scheme))
 }
 
 #[derive(Serialize)]
@@ -87,7 +87,7 @@ struct AuthorizeDownloadResult {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct FileTransferDescriptor {
-    transport: &'static str,
+    transport: String,
     method: &'static str,
     url: String,
     headers: BTreeMap<String, String>,
@@ -215,7 +215,7 @@ impl PublishedFiles {
         let result = AuthorizeDownloadResult {
             file,
             download: FileTransferDescriptor {
-                transport: "http",
+                transport: url.scheme().to_owned(),
                 method: "GET",
                 url: url.to_string(),
                 headers: BTreeMap::from([("Authorization".to_string(), format!("Bearer {token}"))]),

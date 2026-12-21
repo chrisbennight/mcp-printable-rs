@@ -128,12 +128,13 @@ class DownloadTests(unittest.TestCase):
 
     def make_client(self, body, expected=None):
         instance = object.__new__(client.Client)
+        instance.url = "https://example.test/mcp"
         digest = base64.urlsafe_b64encode(hashlib.sha256(body).digest()).decode().rstrip("=")
         file = {"uri": "mcp-file://printable/test", "size": len(body),
                 "digest": {"algorithm": "sha-256", "value": expected or digest}}
         instance.call = lambda *args: {"file": file}
         instance.rpc = lambda *args: {"file": file, "download": {
-            "transport": "http", "method": "GET", "url": "https://example.test/files/a",
+            "transport": "https", "method": "GET", "url": "https://example.test/files/a",
             "headers": {"Authorization": "Bearer test-grant"}}}
         class Transport:
             def open(self, request, timeout):
@@ -156,6 +157,20 @@ class DownloadTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 instance.download("part.stl", output)
             self.assertEqual(list(Path(directory).iterdir()), [output])
+
+    def test_https_download_rejects_an_http_grant_before_fetching(self):
+        instance = self.make_client(b"artifact bytes")
+        descriptor = instance.rpc()
+        descriptor["download"].update(transport="http", url="http://localhost/file")
+        def authorize(method, params):
+            meta = params["_meta"]["io.modelcontextprotocol/clientCapabilities"]
+            self.assertEqual(meta["files"]["transports"], ["https"])
+            return descriptor
+        instance.rpc = authorize
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "Unexpected download descriptor"):
+                instance.download("part.stl", Path(directory) / "part.stl")
+        self.assertFalse(hasattr(instance.http, "request"))
 
     def test_large_declared_download_reaches_transport_and_preserves_its_failure(self):
         instance = self.make_client(b"small fixture")

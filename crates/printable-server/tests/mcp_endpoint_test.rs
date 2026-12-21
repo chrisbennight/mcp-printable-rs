@@ -427,7 +427,12 @@ async fn exercise_incoming_files(transfer_base: Option<&str>) {
     .await;
     let bytes = vec![b'X'; 26 * 1024 * 1024];
     let digest = URL_SAFE_NO_PAD.encode(Sha256::digest(&bytes));
-    let capabilities = json!({"io.modelcontextprotocol/clientCapabilities":{"files":{"upload":true,"transports":["http"]}}});
+    let transport = if transfer_base.is_some() {
+        "https"
+    } else {
+        "http"
+    };
+    let capabilities = json!({"io.modelcontextprotocol/clientCapabilities":{"files":{"upload":true,"transports":[transport]}}});
     let authorization = rpc_result(
         post(
             &http,
@@ -452,6 +457,7 @@ async fn exercise_incoming_files(transfer_base: Option<&str>) {
         authorization["lifecycle"]["cancelMethod"],
         "files/cancelUpload"
     );
+    assert_eq!(authorization["upload"]["transport"], transport);
     let local_url = upstream_url(authorization["upload"]["url"].as_str().unwrap());
     let url = local_url.as_str();
     let token = authorization["upload"]["headers"]["Authorization"]
@@ -1303,6 +1309,15 @@ async fn exercise_file_handoff(download_base: Option<&str>) {
     let workspace = tempfile::tempdir().expect("workspace tempdir");
     let mut settings = test_settings(closed_blender_port().await);
     settings.workspace_root = Some(workspace.path().to_path_buf());
+    let (transport, other) = if download_base.is_some() {
+        ("https", "http")
+    } else {
+        ("http", "https")
+    };
+    let required = format!(
+        "declared {} download support",
+        transport.to_ascii_uppercase()
+    );
     settings.download_base_url = download_base.map(|base| reqwest::Url::parse(base).unwrap());
     let server = start_with_settings(settings).await;
     let http = reqwest::Client::new();
@@ -1405,7 +1420,7 @@ async fn exercise_file_handoff(download_base: Option<&str>) {
             assert!(
                 refusal["error"]["message"]
                     .as_str()
-                    .is_some_and(|message| message.contains("declared HTTP download support")),
+                    .is_some_and(|message| message.contains(&required)),
                 "authorization without the file capability must fail: {refusal}"
             );
 
@@ -1416,7 +1431,7 @@ async fn exercise_file_handoff(download_base: Option<&str>) {
                 "params": {
                     "_meta": {
                         "io.modelcontextprotocol/clientCapabilities": {
-                            "files": {"download": true, "transports": ["https"]}
+                            "files": {"download": true, "transports": [other]}
                         }
                     },
                     "uri": uri,
@@ -1427,8 +1442,8 @@ async fn exercise_file_handoff(download_base: Option<&str>) {
             assert!(
                 refusal["error"]["message"]
                     .as_str()
-                    .is_some_and(|message| message.contains("declared HTTP download support")),
-                "authorization without HTTP transport support must fail: {refusal}"
+                    .is_some_and(|message| message.contains(&required)),
+                "authorization without the matching transport must fail: {refusal}"
             );
         }
 
@@ -1439,7 +1454,7 @@ async fn exercise_file_handoff(download_base: Option<&str>) {
             "params": {
                 "_meta": {
                     "io.modelcontextprotocol/clientCapabilities": {
-                        "files": {"download": true, "transports": ["https", "http"]}
+                        "files": {"download": true, "transports": [transport]}
                     }
                 },
                 "uri": uri,
@@ -1447,7 +1462,7 @@ async fn exercise_file_handoff(download_base: Option<&str>) {
         });
         let authorization = rpc_result(post(&http, &mcp, Some(&session), &authorize).await).await;
         assert_eq!(authorization["file"], *file);
-        assert_eq!(authorization["download"]["transport"], json!("http"));
+        assert_eq!(authorization["download"]["transport"], transport);
         assert_eq!(authorization["download"]["method"], json!("GET"));
         let download_url = authorization["download"]["url"]
             .as_str()

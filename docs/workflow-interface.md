@@ -346,7 +346,9 @@ with `ingest` for a local file already uploaded through the gateway.
 
 Upload and download authorization share `PRINTABLE_DOWNLOAD_BASE_URL`, including
 its HTTPS scheme and reverse-proxy path prefix. The existing setting name is
-retained. Without a configured base, both use the request's allowed HTTP Host;
+retained. Declare the matching transport (`https` or `http`) in the client file
+capabilities for each direction. The grant uses the same scheme as its URL.
+Without a configured base, both use the request's allowed HTTP Host, and
 forwarded headers do not choose the transfer destination.
 
 Printable checks the declared size and SHA-256 digest before atomic workspace

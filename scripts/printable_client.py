@@ -216,12 +216,13 @@ class Client:
         if not destination.parent.is_dir():
             raise FileNotFoundError("Download destination directory does not exist")
         published = self.call("artifact", {"action": "publish", "params": {"path": path}})["file"]
+        transports = ["https"] if urlsplit(self.url).scheme == "https" else ["https", "http"]
         descriptor = self.rpc("files/authorizeDownload", {
             "uri": published["uri"], "_meta": {
                 "io.modelcontextprotocol/clientCapabilities": {
-                    "files": {"download": True, "transports": ["http"]}}}})
+                    "files": {"download": True, "transports": transports}}}})
         download = descriptor["download"]
-        if descriptor["file"] != published or download["method"] != "GET" or download["transport"] != "http":
+        if descriptor["file"] != published or download["method"] != "GET" or download["transport"] not in transports:
             raise ValueError("Unexpected download descriptor")
         if published["digest"]["algorithm"] != "sha-256":
             raise ValueError("Unsupported artifact digest")
@@ -229,6 +230,8 @@ class Client:
         if type(size) is not int or size < 0:
             raise ValueError("Artifact size must be a nonnegative integer")
         url = validate_url(download["url"])
+        if urlsplit(url).scheme != download["transport"]:
+            raise ValueError("Download URL does not match the declared transport")
         authority = download["headers"]["Authorization"]
         digest = hashlib.sha256()
         received = 0
