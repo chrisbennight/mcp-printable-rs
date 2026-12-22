@@ -398,7 +398,10 @@ material. Hollowing is for resin printers.
 
 The default triangle limit is about the most the geometry worker can prepare
 within its default 1 GiB memory limit. A hollow bust keeps a quarter of the
-limit for its cavity. Raise
+limit for its cavity. Where that is too few for a thin wall, such as 1 mm on a
+bust of 200 mm or more, the cavity would break through it and the request is
+refused. Use a thicker wall, or a higher limit, which on a large bust can need
+more than that memory. Raise
 `PRINTABLE_GEOMETRY_WORKER_MEMORY_MIB` with a higher limit; a request that
 exceeds the worker's memory fails with `geometry_resource_limit` and writes
 nothing.
