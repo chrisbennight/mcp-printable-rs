@@ -173,6 +173,9 @@ def hole_depth_smoke():
         assert len(holes[0]["sections"]) == len(sections), holes
         for actual, expected in zip(holes[0]["sections"], sections):
             close([*actual["z_mm"], actual["open_radius_mm"]], expected)
+    centre_line = cq.Edge.makeLine(cq.Vector(0, 0, -5), cq.Vector(0, 0, 15))
+    drawn = cq.Compound.makeCompound([drill(-1, 11).val(), centre_line])
+    close([vertical_holes(drawn)["holes"][0]["through_radius_mm"]], [2])
     # A loose peg whose sloped end rises into the bore, though the slope
     # crosses the hole's axis below it.
     peg = cq.Workplane("XZ").polyline([(-3, -5), (3, -5), (3, 1.4), (-3, -1.6)]).close().extrude(3, both=True).intersect(

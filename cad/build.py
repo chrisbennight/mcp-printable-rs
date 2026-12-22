@@ -159,7 +159,8 @@ def vertical_holes(shape):
                 break
         else:
             holes.append((center, radius, [ends]))
-    path = PinPath(shape) if holes else None
+    # Only surfaces block a pin: a centre line drawn along a hole does not.
+    path = PinPath(cq.Compound.makeCompound(faces)) if holes else None
     return {"status": "measured", "holes": [{
         "center_mm": list(center), "radius_mm": radius, **path.measure(center, radius, sections),
     } for center, radius, sections in holes]}
