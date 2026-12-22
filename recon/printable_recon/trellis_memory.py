@@ -6,12 +6,43 @@ copy of its weights. File-cache eviction applies only to its checkpoint.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import types
 
 import torch
 from safetensors import safe_open
+from torch.nn.modules.module import register_module_parameter_registration_hook
+from torch.overrides import TorchFunctionMode
+
+
+class _FactoriesOnCpu(TorchFunctionMode):
+    """Constructors ask for new tensors on their parameters' device; give them real ones."""
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        kwargs = dict(kwargs or {})
+        if kwargs.get("device") == torch.device("meta"):
+            kwargs["device"] = "cpu"
+        return func(*args, **kwargs)
+
+
+@contextmanager
+def parameters_without_storage():
+    """Construct networks whose parameters have a shape and precision but no storage.
+
+    Initialising such a parameter does nothing, so no random weights are made
+    for a checkpoint to replace. Buffers are computed on the CPU as usual.
+    """
+    def without_storage(module, name, parameter):
+        return torch.nn.Parameter(parameter.detach().to("meta"), requires_grad=parameter.requires_grad)
+
+    handle = register_module_parameter_registration_hook(without_storage)
+    try:
+        with _FactoriesOnCpu():
+            yield
+    finally:
+        handle.remove()
 
 
 def _evict(path: Path) -> None:
@@ -98,7 +129,10 @@ def stream_parameters(model: torch.nn.Module, path: Path, *, blocks: bool, evict
         active_device = device
         return self
 
-    release(model)
+    for parameter in parameters.values():
+        # Assigning .data cannot move a parameter that has no storage to the CPU.
+        empty = torch.empty(0, dtype=parameter.dtype)
+        torch.utils.swap_tensors(parameter, torch.nn.Parameter(empty, requires_grad=parameter.requires_grad))
     model.to = types.MethodType(move, model)
     model.cpu = types.MethodType(lambda self: self.to("cpu"), model)
     model.cuda = types.MethodType(
