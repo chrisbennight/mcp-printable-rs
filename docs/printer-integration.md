@@ -63,12 +63,21 @@ rest of `.printable`.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `PRINTABLE_PRINT_FOLLOW_INTERVAL_SECONDS` | 60 | Seconds between passes, up to 3600; `0` turns following off |
-| `PRINTABLE_PRINT_FOLLOW_MAX_HOURS` | 168 | Hours after submission, 1 to 8760, after which an unfinished print is recorded as `unknown` |
+| `PRINTABLE_PRINT_FOLLOW_MAX_HOURS` | 168 | Hours after a print was last sent or started, 1 to 8760, after which an unfinished print is recorded as `unknown` |
 
-A print the backend no longer has, or one that is still unfinished after the
-follow time, is recorded with outcome `unknown` and a reason; Printable never
-guesses success or failure. A failed backend read is retried on the next pass
-until the follow time ends; after that the print is recorded as `unknown`.
+A print the backend no longer has, or one that started but is still unfinished
+after the follow time, is recorded with outcome `unknown` and a reason;
+Printable never guesses success or failure. The follow time runs from the
+latest of staging, starting through `print.start`, and the start time Bambuddy
+reports. A failed backend read is retried on the next pass until the follow
+time ends; after that a started print is recorded as `unknown`.
+
+A print still waiting to be started when its follow time ends gets no record,
+because it has no outcome yet. Printable then reads it only once per follow
+time and when the server starts. Starting it through Printable resumes normal
+following at once; a start made in Bambuddy is noticed at the next such read.
+Cancel or delete an abandoned print in Bambuddy to end the reads.
+
 Only prints staged through Printable from a file that Printable uploaded with
 `print import` are followed. Prints started from other software, prints staged
 from a print archive or from a library file Printable did not upload, a staging
