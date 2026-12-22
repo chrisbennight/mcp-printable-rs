@@ -29,12 +29,12 @@ futures-util = { version = "0.3", default-features = false }
 axum = "0.8"
 tower = { version = "0.5", features = ["limit", "util"] }
 tower-http = { version = "0.7", features = ["trace", "limit"] }
-rmcp = { version = "3.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
+rmcp = { version = "3.13", default-features = false, features = ["server", "transport-streamable-http-server"] }
 # HTTP self-probe and validated HTTP URL parsing.
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 # Reads Retry-After dates from embedding and re-ranking services.
 httpdate = "1"
-# Reads the print start times Bambuddy reports. rmcp already locks it.
+# Reads the print start times Bambuddy reports.
 chrono = { version = "0.4.45", default-features = false }
 serde = { version = "1", features = ["derive"] }
 # preserve_order keeps response object keys in declared/insertion order for
