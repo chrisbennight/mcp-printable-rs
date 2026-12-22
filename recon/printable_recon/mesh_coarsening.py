@@ -1,4 +1,4 @@
-"""Coarsen a preparation copy with bounded sorted runs on disk."""
+"""Coarsen a preparation copy in memory, or with bounded sorted runs on disk."""
 
 import heapq
 import mmap
@@ -76,7 +76,8 @@ def _sort(source: Path, dtype, order, directory: Path, chunk: int, fan_in: int =
     return runs[0]
 
 
-def cluster(vertices, faces, cell, output, chunk=100_000):
+def _key_grid(vertices, faces, cell, chunk):
+    """Check the surface and return the origin and side counts of its clustering grid."""
     if not np.isfinite(cell) or cell <= 0 or chunk < 1:
         raise ValueError("Clustering needs a positive cell size and chunk size")
     if vertices.ndim != 2 or vertices.shape[1] != 3 or faces.ndim != 2 or faces.shape[1] != 3:
@@ -85,7 +86,6 @@ def cluster(vertices, faces, cell, output, chunk=100_000):
         raise ValueError("Expected floating-point coordinates and integer indices")
     if not len(vertices) or not len(faces):
         raise ValueError("Empty generated surface")
-    output.mkdir(exist_ok=False)
     minimum, maximum = np.full(3, np.inf), np.full(3, -np.inf)
     for start in range(0, len(vertices), chunk):
         values = vertices[start:start + chunk]
@@ -98,15 +98,88 @@ def cluster(vertices, faces, cell, output, chunk=100_000):
     sides = np.ceil((maximum - origin) / cell).astype(np.int64) + 2
     if int(sides[0]) * int(sides[1]) * int(sides[2]) >= np.iinfo(np.int64).max:
         raise ValueError("Clustering grid exceeds the integer key range")
+    return origin, sides
+
+
+def _keys(values, cell, origin, sides):
+    grid = np.floor((values - origin) / cell).astype(np.int64)
+    if np.any(grid < 0) or np.any(grid >= sides):
+        raise ValueError("Vertex lies outside the clustering key grid")
+    return (grid[:, 0] * sides[1] + grid[:, 1]) * sides[2] + grid[:, 2]
+
+
+def _clustered_corners(faces, owners):
+    """The cluster of each corner, and which faces still have three different ones."""
+    if faces.size and (faces.min() < 0 or faces.max() >= len(owners)):
+        raise ValueError("Face index outside the vertex array")
+    corners = owners[faces]
+    return corners, (corners[:, 0] != corners[:, 1]) & (corners[:, 1] != corners[:, 2]) & (corners[:, 0] != corners[:, 2])
+
+
+def available_memory() -> int:
+    """Bytes this process can allocate within the host's and container's limits; 0 when they cannot be read.
+
+    File cache counts as available because the kernel reclaims it, except for
+    files on tmpfs, which exist only in memory.
+    """
+    try:
+        host = dict(line.split(":") for line in Path("/proc/meminfo").read_text().splitlines())
+        available = int(host["MemAvailable"].split()[0]) * 1024
+        group = Path("/sys/fs/cgroup")
+        limit = (group / "memory.max").read_text().strip()
+        if limit != "max":
+            used = dict(line.split() for line in (group / "memory.stat").read_text().splitlines())
+            held = int((group / "memory.current").read_text()) - int(used["file"]) + int(used["shmem"])
+            available = min(available, int(limit) - held)
+        return available
+    except (OSError, ValueError, KeyError):
+        return 0
+
+
+def in_memory_bytes(vertices: int, faces: int) -> int:
+    """An upper bound on what cluster_in_memory allocates, including the arrays it returns."""
+    return 64 * vertices + 128 * faces + 256 * 1024**2
+
+
+def cluster_in_memory(vertices, faces, cell, chunk=100_000):
+    """The same points and faces as cluster(), from whole-array sorts."""
+    origin, sides = _key_grid(vertices, faces, cell, chunk)
+    keys = np.concatenate([_keys(vertices[start:start + chunk], cell, origin, sides)
+                           for start in range(0, len(vertices), chunk)])
+    owners = np.unique(keys, return_inverse=True)[1]
+    del keys
+    counts = np.bincount(owners)
+    points = np.empty((len(counts), 3), dtype=vertices.dtype)
+    for axis in range(3):
+        # bincount adds in vertex order at double precision, exactly as the disk route does.
+        points[:, axis] = np.bincount(owners, weights=vertices[:, axis]) / counts
+    corners, count = np.empty((len(faces), 3), dtype=np.int64), 0
+    for start in range(0, len(faces), chunk):
+        kept, keep = _clustered_corners(faces[start:start + chunk], owners)
+        kept = kept[keep]
+        corners[count:count + len(kept)] = kept
+        count += len(kept)
+    if not count:
+        raise ValueError("Clustering removed every face")
+    corners = corners[:count]
+    canonical = np.sort(corners, axis=1)
+    order = np.lexsort(canonical.T[::-1])
+    canonical = canonical[order]
+    first = np.ones(count, dtype=bool)
+    first[1:] = np.any(canonical[1:] != canonical[:-1], axis=1)
+    return points, corners[np.sort(order[first])]
+
+
+def cluster(vertices, faces, cell, output, chunk=100_000):
+    origin, sides = _key_grid(vertices, faces, cell, chunk)
+    output.mkdir(exist_ok=False)
     source = output / "vertex-records.bin"
     with source.open("xb") as stream:
         for start in range(0, len(vertices), chunk):
-            grid = np.floor((vertices[start:start + chunk] - origin) / cell).astype(np.int64)
-            if np.any(grid < 0) or np.any(grid >= sides):
-                raise ValueError("Vertex lies outside the clustering key grid")
-            rows = np.empty(len(grid), dtype=VERTEX)
-            rows["key"] = (grid[:, 0] * sides[1] + grid[:, 1]) * sides[2] + grid[:, 2]
-            rows["ordinal"] = np.arange(start, start + len(grid))
+            keys = _keys(vertices[start:start + chunk], cell, origin, sides)
+            rows = np.empty(len(keys), dtype=VERTEX)
+            rows["key"] = keys
+            rows["ordinal"] = np.arange(start, start + len(keys))
             rows.tofile(stream)
             release_pages(vertices)
     ordered = _sort(source, VERTEX, ["key", "ordinal"], output / "vertex-sort", chunk)
@@ -152,10 +225,7 @@ def cluster(vertices, faces, cell, output, chunk=100_000):
     with records_path.open("xb") as stream:
         for start in range(0, len(faces), chunk):
             source_faces = faces[start:start + chunk]
-            if source_faces.size and (source_faces.min() < 0 or source_faces.max() >= len(vertices)):
-                raise ValueError("Face index outside the vertex array")
-            corners = owners[source_faces]
-            keep = (corners[:, 0] != corners[:, 1]) & (corners[:, 1] != corners[:, 2]) & (corners[:, 0] != corners[:, 2])
+            corners, keep = _clustered_corners(source_faces, owners)
             corners = corners[keep]
             canonical = np.sort(corners, axis=1)
             rows = np.empty(len(corners), dtype=FACE)

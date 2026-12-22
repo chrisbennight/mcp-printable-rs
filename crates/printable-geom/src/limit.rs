@@ -64,6 +64,22 @@ thread_local! {
     static ACTIVE: RefCell<Option<WorkLimit>> = const { RefCell::new(None) };
 }
 
+/// Run optional `work` with half the time left to the limit applied to this
+/// thread, so that work after it still has time. Without a limit it runs
+/// freely.
+pub fn apply_half<T>(work: impl FnOnce() -> T) -> T {
+    let active = ACTIVE.with(|active| active.borrow().clone());
+    let Some(mut limit) = active else {
+        return work();
+    };
+    if let Some(deadline) = limit.deadline {
+        let left = deadline.saturating_duration_since(Instant::now()) / 2;
+        limit.time_limit = left;
+        limit.deadline = Some(Instant::now() + left);
+    }
+    limit.apply(work)
+}
+
 /// An error once the limit applied to this thread has passed or its work
 /// was cancelled. Work with no limit applied always continues.
 pub fn check() -> Result<(), GeometryError> {
@@ -98,6 +114,19 @@ mod tests {
             cancelled.store(true, Ordering::Relaxed);
             assert!(matches!(check(), Err(GeometryError::Cancelled)));
         });
+    }
+
+    #[test]
+    fn optional_work_gets_half_of_the_time_left() {
+        assert!(apply_half(check).is_ok());
+        let outer = WorkLimit::new(Duration::from_secs(3600), || false);
+        outer.apply(|| {
+            let left = apply_half(|| ACTIVE.with(|active| active.borrow().clone().unwrap()));
+            assert!(left.time_limit <= Duration::from_secs(1800));
+            assert!(left.time_limit > Duration::from_secs(1700));
+        });
+        let cancelled = WorkLimit::new(Duration::MAX, || true);
+        assert!(cancelled.apply(|| apply_half(check)).is_err());
     }
 
     #[test]
