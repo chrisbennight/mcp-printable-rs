@@ -31,19 +31,22 @@ pub fn compile_args(
 /// server rather than interpolated from an untrusted string.
 ///
 /// OpenSCAD refuses module and function declarations inside a projection, so a
-/// source that declares any goes in a module first, unless its braces would
-/// close that module early and hide a syntax error.
+/// source that declares any goes in a module first. It does not when its braces
+/// would close that module early and hide a syntax error, or when it reads
+/// `$parent_modules`, which would count the extra module and change the model.
 pub fn cross_section_source(source: &str, z_mm: f64) -> String {
     let tokens = tokenize(source).unwrap_or_default();
+    // `function (x) ...` is an expression, which OpenSCAD accepts anywhere.
     let declares = tokens.windows(2).any(|pair| {
-        matches!([&pair[0].0, &pair[1].0], [Token::Ident(kind), Token::Ident(_)] if kind == "module" || kind == "function")
+        matches!(&pair[0].0, Token::Ident(kind) if kind == "module" || kind == "function")
+            && pair[1].0 != Token::Sym('(')
     });
     let mut depth = 0;
-    let closes_early = tokens.iter().any(|(token, _)| {
+    let unsuitable = tokens.iter().any(|(token, _)| {
         depth += i32::from(*token == Token::Sym('{')) - i32::from(*token == Token::Sym('}'));
-        depth < 0
+        depth < 0 || matches!(token, Token::Ident(name) if name == "parent_modules")
     });
-    if declares && !closes_early {
+    if declares && !unsuitable {
         return format!("module pbl_section_source() {{\n{source}\n}}\n")
             + &cross_section_source("pbl_section_source();", z_mm);
     }
@@ -119,6 +122,7 @@ mod tests {
         for source in [
             "module p() { cube(1); }\np(); // }",
             "function f(x) = x; cube(f(1));",
+            "module 3d() { cube(1); } 3d();",
         ] {
             assert_eq!(
                 cross_section_source(source, 1.0),
@@ -126,11 +130,12 @@ mod tests {
                     + &cross_section_source("pbl_section_source();", 1.0)
             );
         }
-        // Splitting the wrapper would turn an invalid source into a valid one.
-        assert!(
-            cross_section_source("cube(1); } module p() { cube(2);", 1.0)
-                .starts_with("projection(cut = true)")
-        );
+        for source in [
+            "cube(1); } module p() { cube(2);",
+            "module p() { cube($parent_modules); } p();",
+        ] {
+            assert!(cross_section_source(source, 1.0).starts_with("projection(cut = true)"));
+        }
     }
 
     #[test]
