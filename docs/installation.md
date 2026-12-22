@@ -54,7 +54,9 @@ python3 scripts/printable_client.py status
 `git fetch`, then repeat the commands from `record=` onwards, except
 `create-local-secret`. Writing the file again removes every line you added, so
 add them back before `docker compose up`: the GPU line below, and settings such
-as `COMPOSE_PROFILES` or `PRINTABLE_WORKSPACE_BUDGET_MIB`. See
+as `COMPOSE_PROFILES` or `PRINTABLE_WORKSPACE_BUDGET_MIB`. For the photograph
+worker, run its command below again instead of copying the old image line. Save
+the live scene with a checkpoint first, because updating restarts Blender. See
 [releases](releases.md) to verify a set before running it.
 
 ## Use an NVIDIA GPU
