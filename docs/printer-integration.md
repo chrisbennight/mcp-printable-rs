@@ -69,8 +69,8 @@ A print the backend no longer has, or one that started but is still unfinished
 after the follow time, is recorded with outcome `unknown` and a reason;
 Printable never guesses success or failure. The follow time runs from the
 latest of staging, starting through `print.start`, and the start time Bambuddy
-reports. A failed backend read is retried on the next pass until the follow
-time ends; after that a started print is recorded as `unknown`.
+reports. A failed backend read is retried on the next pass and never settles a
+print, even after its follow time.
 
 A print still waiting to be started when its follow time ends gets no record,
 because it has no outcome yet. Printable then reads it only once per follow
