@@ -98,9 +98,7 @@ hole. A counterbore does not go through; the bore below it does. In the
 measurement, `through_radius_mm` is the largest pin that passes, up to the
 hole's radius.
 
-How deep a hole is cannot be checked yet. `depth_mm` records the intended depth;
-a hole pattern that fits otherwise is then `unmeasured`, never `passed`, so the
-assessment stays `incomplete`.
+How deep a hole is cannot be checked.
 
 In a CAD build, a bore whose wall was drilled in several pieces and also has an
 opening in its side is sometimes not recognised. The requirement then fails.

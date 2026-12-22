@@ -43,9 +43,6 @@ pub enum Requirement {
         /// Require a straight pin of this radius to pass through the whole part.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         through: bool,
-        /// Recorded but not checked: a hole that otherwise fits is `unmeasured`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        depth_mm: Option<f64>,
     },
     BuildEnvelope {
         size_mm: [f64; 3],
@@ -183,13 +180,11 @@ impl Manifest {
                             centers_mm,
                             radius_mm,
                             tolerance_mm,
-                            depth_mm,
                             through: _,
                         } => {
                             !centers_mm.is_empty()
                                 && positive(*radius_mm)
                                 && tolerance(*tolerance_mm)
-                                && depth_mm.is_none_or(positive)
                                 && centers_mm.iter().flatten().all(|n| n.is_finite())
                                 && centers_mm
                                     .iter()
@@ -289,7 +284,6 @@ impl Manifest {
                         radius_mm,
                         tolerance_mm,
                         through,
-                        depth_mm,
                     } => holes
                         .as_ref()
                         .map(|holes| {
@@ -301,9 +295,6 @@ impl Manifest {
                                 .copied()
                                 .collect();
                             let fits = match_holes(centers_mm, *radius_mm, *tolerance_mm, &holes);
-                            if fits && depth_mm.is_some() {
-                                return unmeasured();
-                            }
                             let mut result = checked(fits, "/vertical_holes");
                             if !through {
                                 result["depth"] = json!("not_checked");
@@ -366,7 +357,6 @@ mod tests {
                 radius_mm: 2.,
                 tolerance_mm: 20.,
                 through: false,
-                depth_mm: None,
             },
         );
         pattern.validate().unwrap();
@@ -428,11 +418,6 @@ mod tests {
             (json!({"through":true}), 2., "passed"),
             (json!({"through":true}), 1., "failed"),
             (json!({"through":true,"tolerance_mm":2}), 0., "failed"),
-            // A depth is never passed, since it is not measured.
-            (json!({"depth_mm":6}), 0., "unmeasured"),
-            (json!({"depth_mm":6,"radius_mm":3}), 0., "failed"),
-            (json!({"through":true,"depth_mm":6}), 2., "unmeasured"),
-            (json!({"through":true,"depth_mm":6}), 0., "failed"),
         ] {
             assert_eq!(assess(extra.clone(), through)["status"], status, "{extra}");
         }
