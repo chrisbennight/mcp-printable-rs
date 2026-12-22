@@ -62,8 +62,8 @@ class ModelCacheTests(unittest.TestCase):
         self.assertEqual(preparation_status(self.root, self.manifest)["state"], "failed")
 
     def test_transport_failure_is_safe_and_records_failed_preparation(self):
-        import httpx
-        with patch("huggingface_hub.hf_hub_download", side_effect=httpx.ConnectError("private endpoint")):
+        import httpx2
+        with patch("huggingface_hub.hf_hub_download", side_effect=httpx2.ConnectError("private endpoint")):
             with self.assertRaises(PreparationError) as raised:
                 prepare(self.root, self.manifest, download=_download)
         self.assertNotIn("private endpoint", str(raised.exception))
