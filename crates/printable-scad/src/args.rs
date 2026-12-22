@@ -33,7 +33,9 @@ pub fn compile_args(
 /// OpenSCAD refuses module and function declarations inside a projection, so a
 /// source that declares any goes in a module first. It does not when its braces
 /// would close that module early and hide a syntax error, or when it reads
-/// `$parent_modules`, which would count the extra module and change the model.
+/// `$parent_modules` or `parent_module()`, which would see the extra module and
+/// change the model. `$children` is reset because it is undefined outside a
+/// module; an expression avoids OpenSCAD's warning about literals.
 pub fn cross_section_source(source: &str, z_mm: f64) -> String {
     let tokens = tokenize(source).unwrap_or_default();
     // `function (x) ...` is an expression, which OpenSCAD accepts anywhere.
@@ -44,10 +46,10 @@ pub fn cross_section_source(source: &str, z_mm: f64) -> String {
     let mut depth = 0;
     let unsuitable = tokens.iter().any(|(token, _)| {
         depth += i32::from(*token == Token::Sym('{')) - i32::from(*token == Token::Sym('}'));
-        depth < 0 || matches!(token, Token::Ident(name) if name == "parent_modules")
+        depth < 0 || matches!(token, Token::Ident(name) if name.starts_with("parent_module"))
     });
     if declares && !unsuitable {
-        return format!("module pbl_section_source() {{\n{source}\n}}\n")
+        return format!("module pbl_section_source() {{ $children = [][0];\n{source}\n}}\n")
             + &cross_section_source("pbl_section_source();", z_mm);
     }
     let translation = if z_mm == 0.0 { 0.0 } else { -z_mm };
@@ -126,13 +128,14 @@ mod tests {
         ] {
             assert_eq!(
                 cross_section_source(source, 1.0),
-                format!("module pbl_section_source() {{\n{source}\n}}\n")
+                format!("module pbl_section_source() {{ $children = [][0];\n{source}\n}}\n")
                     + &cross_section_source("pbl_section_source();", 1.0)
             );
         }
         for source in [
             "cube(1); } module p() { cube(2);",
             "module p() { cube($parent_modules); } p();",
+            "module p() { echo(parent_module(1)); } p();",
         ] {
             assert!(cross_section_source(source, 1.0).starts_with("projection(cut = true)"));
         }
