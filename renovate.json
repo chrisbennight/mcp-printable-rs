@@ -19,6 +19,10 @@
         "minor",
         "patch"
       ],
+      "matchPackageNames": [
+        "!python",
+        "!nvidia/cuda"
+      ],
       "automerge": true
     }
   ],
