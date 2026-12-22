@@ -268,7 +268,7 @@ def _download(item: ModelFile, directory: Path, hub_endpoint: str) -> Path:
         return _download_url(item, directory)
     from huggingface_hub import hf_hub_download
     from huggingface_hub.errors import HfHubHTTPError, LocalEntryNotFoundError
-    import httpx
+    import httpx2
 
     try:
         return Path(hf_hub_download(
@@ -284,7 +284,7 @@ def _download(item: ModelFile, directory: Path, hub_endpoint: str) -> Path:
         raise PreparationError(
             f"model download failed for {item.relative_path} (HTTP {status}); check access and endpoint settings"
         ) from None
-    except (httpx.TransportError, LocalEntryNotFoundError):
+    except (httpx2.TransportError, LocalEntryNotFoundError):
         raise PreparationError(
             f"model download failed for {item.relative_path}; check endpoint reachability and download timeouts"
         ) from None
