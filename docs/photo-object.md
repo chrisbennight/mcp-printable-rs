@@ -193,9 +193,11 @@ into GPU memory and released after execution, without retaining a CPU weight
 copy. Tiled decoding and chunked mesh extraction bound temporary tensors.
 Background removal, generation and mesh delivery run in separate processes so
 each releases its memory before the next begins. Simplified delivery coarsens
-a preparation copy using disk-based sorting and bounded buffers before the
-bounded final simplifier; full-detail
-delivery streams every original triangle without coarsening. Neither path
+a preparation copy in memory when the host and container limits leave enough
+room (about 4.4 GB for 25 million triangles), otherwise with slower disk-based
+sorting and bounded buffers; both give the same result. The bounded final
+simplifier follows. Full-detail delivery streams every original triangle
+without coarsening. Neither path
 repairs the generated surface or proves it is printable.
 Tiled decoding can produce small numerical and topology differences from
 untiled upstream inference. Inspect fine features before printing.
