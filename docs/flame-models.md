@@ -710,9 +710,9 @@ height above it and limited to 30 degrees from vertical. It leans less when
 the full lean would leave a solid bust that falls over when tilted by less
 than 10 degrees, and a head whose weight lies too far in front of its neck
 may still need a plinth to stand. The shoulders are
-centred under the neck's base: a block whose top slopes from inside the neck
-out to an elliptical shoulder line, 60% of the block's height above its
-base, and whose sides fall straight to the base. Shoulders too small to
+centred under the neck's base. From the neck's own outline and slope they
+curve out to an ellipse of the stated width and depth, 40% of their height
+above their base, and fall straight from there. Shoulders too small to
 hold the neck's section are refused. A plinth goes under the body.
 
 The `bust` report adds `body` with the kind, its height, the shoulders' width
