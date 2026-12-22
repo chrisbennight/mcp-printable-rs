@@ -549,14 +549,18 @@ pub fn vertical_holes(
     };
     for hole in &mut found {
         crate::limit::check()?;
-        measure_path(&surface, &extents, hole);
+        measure_path(&surface, &extents, hole)?;
     }
     Ok(found)
 }
 
 /// Measure how far a vertical pin can go through a hole, joining sections
 /// of its wall that have a clear path between them.
-fn measure_path(surface: &Surface, extents: &[[[f64; 2]; 2]], hole: &mut VerticalHole) {
+fn measure_path(
+    surface: &Surface,
+    extents: &[[[f64; 2]; 2]],
+    hole: &mut VerticalHole,
+) -> Result<(), GeometryError> {
     let [x, y] = hole.center_mm;
     let near: Vec<[V3; 3]> = extents
         .iter()
@@ -582,6 +586,7 @@ fn measure_path(surface: &Surface, extents: &[[[f64; 2]; 2]], hole: &mut Vertica
     walls.sort_by(|a, b| a.z_mm[0].total_cmp(&b.z_mm[0]));
     let mut sections: Vec<HoleSection> = Vec::new();
     for wall in walls {
+        crate::limit::check()?;
         match sections.last_mut() {
             Some(last)
                 if clear(last.z_mm[0], wall.z_mm[1])
@@ -593,11 +598,13 @@ fn measure_path(surface: &Surface, extents: &[[[f64; 2]; 2]], hole: &mut Vertica
         }
     }
     for section in &mut sections {
+        crate::limit::check()?;
         let [low, high] = section.z_mm;
         section.open_radius_mm = clear(bottom, high).max(clear(low, top));
     }
     hole.through_radius_mm = clear(bottom, top);
     hole.sections = sections;
+    Ok(())
 }
 
 /// The distance from the Z axis to the part of a triangle between two

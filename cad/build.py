@@ -74,7 +74,8 @@ class PinPath:
         for index, item in enumerate(self.items):
             if item.ShapeType() == "Face" and item.geomType() == "PLANE":
                 plane = BRepAdaptor_Surface(item.wrapped).Plane()
-                self.planes[index] = plane, BRepTopAdaptor_FClass2d(item.wrapped, 1e-7)
+                if abs(abs(plane.Axis().Direction().Z()) - 1) < 1e-9:
+                    self.planes[index] = plane, BRepTopAdaptor_FClass2d(item.wrapped, 1e-7)
             box = Bnd_Box()
             BRepBndLib.Add_s(item.wrapped, box)
             boxes.append(box.Get())
@@ -92,12 +93,9 @@ class PinPath:
         return self.exact[index]
 
     def crossing(self, index, x, y):
-        """The height at which a vertical line passes through a flat face, or none."""
+        """The height at which a vertical line passes through a level face, or none."""
         plane, inside = self.planes[index]
-        normal, origin = plane.Axis().Direction(), plane.Location()
-        if abs(normal.Z()) < 1e-9:
-            return None
-        z = origin.Z() - (normal.X() * (x - origin.X()) + normal.Y() * (y - origin.Y())) / normal.Z()
+        z = plane.Location().Z()
         u, v = ElSLib.Parameters_s(plane, gp_Pnt(x, y, z))
         return z if inside.Perform(gp_Pnt2d(u, v)) != TopAbs_OUT else None
 
@@ -109,8 +107,8 @@ class PinPath:
         """
         reach = np.array(center)
         near = np.flatnonzero(np.all((self.low[:, :2] <= reach + radius) & (self.high[:, :2] >= reach - radius), axis=1))
-        # A flat face comes nearest a line where the line crosses it or on its
-        # edges, so only edges and curved faces need a distance. This keeps a
+        # A level face comes nearest a vertical line where the line crosses it
+        # or on its edges, so it needs no distance of its own. This keeps a
         # plate with many holes from being measured against all of them.
         crossings = [z for index in near if index in self.planes
                      if (z := self.crossing(index, *center)) is not None]
