@@ -529,8 +529,7 @@ therefore rebuilds it before writing it, with the same preparation as the
   photograph a small subject gets fewer facets for its size: in the chess
   photograph measured in the [rebuild evidence](../evidence/photo-object-rebuild.md),
   the kept piece ended with facets 1.2 mm long after rescaling. Crop the
-  photograph to the subject, or set a smaller `edge_length_mm` with
-  `raw_surface: true` and `scene` `prepare_print`, for more detail.
+  photograph to the subject for more detail.
   The result is then scaled again so that its longest side is
   `size_mm`, centred on the origin and standing on Z = 0, since the generator
   sized the surface with the removed pieces included. `solid_rebuild.size_mm`
