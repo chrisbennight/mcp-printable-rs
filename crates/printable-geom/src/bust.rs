@@ -13,6 +13,7 @@
 use std::collections::{HashMap, HashSet};
 
 use manifold_csg::{Manifold, MeshGL64, MeshGL64Options};
+use parry3d_f64::mass_properties::details::trimesh_signed_volume_and_center_of_mass;
 use parry3d_f64::math::Vector;
 use parry3d_f64::query::{Ray, RayCast};
 use parry3d_f64::shape::TriMesh;
@@ -80,6 +81,12 @@ const SHOULDER_NECK_SHARE: f64 = 1.3;
 /// head's height above it, and a body leans at most this far from vertical.
 const NECK_DIRECTION_SHARE: f64 = 0.08;
 const MAX_LEAN_DEGREES: f64 = 30.0;
+/// An extended neck leans less than its neck does when that lets the bust be
+/// tilted this far before it falls over, choosing among this many steps.
+const MIN_TIP_DEGREES: f64 = 10.0;
+const LEAN_STEPS: u32 = 20;
+/// Directions in which a bust's balance is checked.
+const TIP_DIRECTIONS: u32 = 360;
 /// A part beside the head, such as an eyeball, is joined to it by a hidden
 /// stem this share of its radius thick, reaching this share of its radius
 /// from its centre toward the head's, but no further than the head's centre.
@@ -192,7 +199,8 @@ pub struct BodyReport {
     pub width_mm: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth_mm: Option<f64>,
-    /// How far the neck leans from vertical, which an extended neck follows.
+    /// How far the body leans from vertical, or for shoulders, which stand
+    /// upright, how far the neck above them does.
     pub lean_degrees: f64,
 }
 
@@ -713,8 +721,8 @@ fn prepare_at(request: &BustRequest, minimum_edge: f64) -> Result<Prepared, Geom
         .filter(|piece| piece.volume() > FRAGMENT_VOLUME_FRACTION * total)
         .collect();
     if kept.len() != 1 {
-        return Err(GeometryError::Kernel(format!(
-            "the bust is {} separate solids rather than one",
+        return Err(GeometryError::InvalidOptions(format!(
+            "at an edge length of {edge:.2} mm the bust is {} separate pieces, because parts thinner than that, such as the joint of an ear, are lost; ask for a shorter edge_length_mm, with a higher max_triangles if it needs one",
             kept.len()
         )));
     }
@@ -764,7 +772,13 @@ fn prepare_at(request: &BustRequest, minimum_edge: f64) -> Result<Prepared, Geom
             ));
         }
         Some(body) => {
-            let (solid, report) = add_body(solid, body, (body_height, bust_height), edge)?;
+            let (solid, report) = add_body(
+                solid,
+                body,
+                (body_height, bust_height),
+                edge,
+                request.plinth.as_ref(),
+            )?;
             (solid, Some(report))
         }
         None => (solid, None),
@@ -957,16 +971,19 @@ fn join_parts(
 /// Raise the head, whose base rests on z = 0, by `height` and add a body
 /// below it. The neck is continued by stretching its lowest band, two edges
 /// tall, down to the build plate, so the body begins with the neck's own
-/// surface and no join. An extended neck follows the neck's lean; shoulders
-/// are centred under the neck's base, with the neck inside them straight.
+/// surface and no join. An extended neck follows the neck's lean as far as
+/// the bust still stands on its foot, or on the plinth that will be added;
+/// shoulders are centred under the neck's base, with the neck inside them
+/// straight.
 fn add_body(
     head: Manifold,
     body: Body,
     (height, head_height): (f64, f64),
     edge: f64,
+    plinth: Option<&Plinth>,
 ) -> Result<(Manifold, BodyReport), GeometryError> {
     let section = head.slice_at_z(SECTION_OFFSET_MM);
-    let (base, _) = section_centre(&section)
+    let (base, reach) = section_centre(&section)
         .ok_or_else(|| GeometryError::Kernel("the bust has no flat base for a body".into()))?;
     let rise = NECK_DIRECTION_SHARE * head_height;
     let upper = section_centre(&head.slice_at_z(rise)).map_or(base, |(centre, _)| centre);
@@ -977,17 +994,13 @@ fn add_body(
     if slope > steepest {
         neck_lean = neck_lean.map(|value| value * steepest / slope);
     }
-    let lean = match body.kind {
-        BodyKind::ExtendedNeck => neck_lean,
-        BodyKind::Shoulders => [0.0; 2],
-    };
     let size = head
         .bounding_box()
         .map(|bounds| bounds.dimensions())
         .ok_or_else(|| GeometryError::Kernel("the bust has no extent".into()))?;
     let band = (2.0 * edge).min(0.5 * rise);
-    // How far the stretched neck lies back along the lean at a height.
-    let back = move |z: f64| {
+    // How far the stretched neck lies back along a lean at a height.
+    let back = move |lean: [f64; 2], z: f64| {
         let share = 1.0 - (z / (band + height)).clamp(0.0, 1.0);
         [-lean[0] * height * share, -lean[1] * height * share]
     };
@@ -995,18 +1008,46 @@ fn add_body(
     // triangle lies wholly on one side, then raise what is above and stretch
     // the band: each side's map is affine and the two meet at the band's top,
     // so the surface stays closed and never crosses itself.
-    let mut mesh = split_at_height(&mesh_from(&head), band);
+    let split = split_at_height(&mesh_from(&head), band);
     drop(head);
-    for vertex in &mut mesh.vertices {
-        let [x, y, z] = *vertex;
-        *vertex = if z >= band {
-            [x, y, z + height]
-        } else {
-            let raised = z.max(0.0) / band * (band + height);
-            let [dx, dy] = back(raised);
-            [x + dx, y + dy, raised]
-        };
-    }
+    let stretched = |lean: [f64; 2]| {
+        let mut mesh = split.clone();
+        for vertex in &mut mesh.vertices {
+            let [x, y, z] = *vertex;
+            *vertex = if z >= band {
+                [x, y, z + height]
+            } else {
+                let raised = z.max(0.0) / band * (band + height);
+                let [dx, dy] = back(lean, raised);
+                [x + dx, y + dy, raised]
+            };
+        }
+        mesh
+    };
+    let mesh = match body.kind {
+        BodyKind::Shoulders => stretched([0.0; 2]),
+        // The lean moves the foot back while the head's weight stays where it
+        // is, so the neck takes the most lean that leaves the bust standing
+        // firmly, or the steadiest if none does.
+        BodyKind::ExtendedNeck => {
+            let mut best = (f64::NEG_INFINITY, neck_lean, None);
+            for step in (0..=LEAN_STEPS).rev() {
+                let lean = neck_lean.map(|value| value * f64::from(step) / f64::from(LEAN_STEPS));
+                let mesh = stretched(lean);
+                let [dx, dy] = back(lean, 0.0);
+                let steady = steadiness(&mesh, [base[0] + dx, base[1] + dy], reach, plinth);
+                if steady > best.0 {
+                    best = (steady, lean, Some(mesh));
+                }
+                if steady >= MIN_TIP_DEGREES.to_radians().tan() {
+                    break;
+                }
+            }
+            neck_lean = best.1;
+            best.2.unwrap_or_else(|| stretched(neck_lean))
+        }
+    };
+    drop(split);
     let flat: Vec<f64> = mesh.vertices.iter().flatten().copied().collect();
     let indices: Vec<u64> = mesh
         .triangles
@@ -1032,8 +1073,7 @@ fn add_body(
             let depth = body
                 .depth_mm
                 .unwrap_or((SHOULDER_DEPTH_SHARE * size[1]).max(SHOULDER_NECK_SHARE * span(1)));
-            let foot = back(0.0);
-            let centre = [base[0] + foot[0], base[1] + foot[1]];
+            let centre = base;
             let segments = circle_segments(width.max(depth) / 2.0);
             let ring = |z: f64| {
                 (0..segments).map(move |index| {
@@ -1050,14 +1090,13 @@ fn add_body(
             // height, so that it lies inside the stretched neck, above the
             // plate, and its sides cross the neck's rather than meeting them.
             let top = height - band.min(0.25 * height);
-            let [dx, dy] = back(top);
             let crown: Vec<[f64; 3]> = section
                 .iter()
                 .flatten()
                 .map(|point| {
                     [
-                        base[0] + dx + SHOULDER_TOP_SHARE * (point[0] - base[0]),
-                        base[1] + dy + SHOULDER_TOP_SHARE * (point[1] - base[1]),
+                        base[0] + SHOULDER_TOP_SHARE * (point[0] - base[0]),
+                        base[1] + SHOULDER_TOP_SHARE * (point[1] - base[1]),
                         top,
                     ]
                 })
@@ -1098,6 +1137,50 @@ fn add_body(
             lean_degrees: neck_lean[0].hypot(neck_lean[1]).atan().to_degrees(),
         },
     ))
+}
+
+/// The tangent of the angle by which a bust standing on z = 0 can be tilted
+/// before it falls over, negative when it falls over by itself. It stands on
+/// its own base, or on a plinth to be added below it, centred at `foot` under
+/// a base reaching `reach` from there.
+fn steadiness(bust: &TriangleMesh, foot: [f64; 2], reach: f64, plinth: Option<&Plinth>) -> f64 {
+    let points: Vec<Vector> = bust.vertices.iter().map(|&point| point.into()).collect();
+    let (volume, centre) = trimesh_signed_volume_and_center_of_mass(&points, &bust.triangles);
+    let (mut x, mut y, mut z) = (centre.x, centre.y, centre.z);
+    let mut disc = None;
+    if let Some(plinth) = plinth {
+        let extent = |axis: usize| {
+            let values = bust.vertices.iter().map(|vertex| vertex[axis]);
+            values.clone().fold(f64::NEG_INFINITY, f64::max) - values.fold(f64::INFINITY, f64::min)
+        };
+        let radius = plinth_diameter(plinth, extent(0).max(extent(1)), reach) / 2.0;
+        let below = std::f64::consts::PI * radius * radius * plinth.height_mm;
+        let share = below / (below + volume);
+        x += share * (foot[0] - x);
+        y += share * (foot[1] - y);
+        z = (1.0 - share) * (z + plinth.height_mm) + share * plinth.height_mm / 2.0;
+        disc = Some(radius - plinth.chamfer_mm);
+    }
+    let outline: Vec<[f64; 2]> = match disc {
+        Some(_) => vec![foot],
+        None => bust
+            .vertices
+            .iter()
+            .filter(|vertex| vertex[2] <= SECTION_OFFSET_MM)
+            .map(|vertex| [vertex[0], vertex[1]])
+            .collect(),
+    };
+    let nearest = (0..TIP_DIRECTIONS)
+        .map(|step| {
+            let angle = std::f64::consts::TAU * f64::from(step) / f64::from(TIP_DIRECTIONS);
+            let (sin, cos) = angle.sin_cos();
+            outline
+                .iter()
+                .map(|point| (point[0] - x) * cos + (point[1] - y) * sin)
+                .fold(f64::NEG_INFINITY, f64::max)
+        })
+        .fold(f64::INFINITY, f64::min);
+    (nearest + disc.unwrap_or(0.0)) / z
 }
 
 /// Split each triangle that crosses the plane z = `height` along it, sharing
@@ -1662,9 +1745,7 @@ pub(crate) fn add_plinth(
         .bounding_box()
         .map(|bounds| bounds.dimensions())
         .ok_or_else(|| GeometryError::Kernel("the solid has no extent".into()))?;
-    let diameter = plinth.diameter_mm.unwrap_or_else(|| {
-        (PLINTH_WIDTH_FRACTION * size[0].max(size[1])).max(2.0 * (reach + PLINTH_MARGIN_MM))
-    });
+    let diameter = plinth_diameter(&plinth, size[0].max(size[1]), reach);
     if diameter < 2.0 * reach {
         return Err(GeometryError::InvalidOptions(format!(
             "a plinth {diameter} mm across does not cover the {:.1} mm base section",
@@ -1702,6 +1783,14 @@ pub(crate) fn add_plinth(
             chamfer_mm: chamfer,
         },
     ))
+}
+
+/// The stated diameter, or one that suits a bust `widest` across on a base
+/// reaching `reach` from its centre.
+fn plinth_diameter(plinth: &Plinth, widest: f64, reach: f64) -> f64 {
+    plinth
+        .diameter_mm
+        .unwrap_or_else(|| (PLINTH_WIDTH_FRACTION * widest).max(2.0 * (reach + PLINTH_MARGIN_MM)))
 }
 
 /// Remove the region deeper than the wall, with drain holes from the base
@@ -3881,6 +3970,65 @@ mod tests {
             "{} {}",
             foot_x(&mesh),
             foot_x(&head)
+        );
+    }
+
+    /// How far a bust standing on the build plate can be tilted before it
+    /// falls over, in degrees; negative when it falls over by itself.
+    fn tip_degrees(mesh: &TriangleMesh) -> f64 {
+        let solid = validated(mesh).solid_properties.expect("solid properties");
+        let foot: Vec<[f64; 2]> = mesh
+            .vertices
+            .iter()
+            .filter(|vertex| vertex[2] < 1e-6)
+            .map(|vertex| [vertex[0], vertex[1]])
+            .collect();
+        let [x, y, z] = solid.center_of_mass_mm;
+        let reach = (0..360)
+            .map(|step| {
+                let (sin, cos) = f64::from(step).to_radians().sin_cos();
+                foot.iter()
+                    .map(|point| (point[0] - x) * cos + (point[1] - y) * sin)
+                    .fold(f64::NEG_INFINITY, f64::max)
+            })
+            .fold(f64::INFINITY, f64::min);
+        reach.atan2(z).to_degrees()
+    }
+
+    #[test]
+    fn an_extended_neck_does_not_make_a_leaning_bust_fall_over() {
+        let mut leaning = request(2.0, 1_000_000);
+        for vertex in &mut leaning.vertices {
+            vertex[0] += 1.5 * vertex[1];
+        }
+        leaning.body = body(BodyKind::ExtendedNeck, Some(23.0));
+        let plinth = Plinth {
+            height_mm: 3.0,
+            diameter_mm: Some(38.0),
+            chamfer_mm: 0.0,
+        };
+        for plinth in [None, Some(plinth)] {
+            leaning.plinth = plinth;
+            let (mesh, report) = prepare_bust(&leaning).unwrap();
+            assert!(validated(&mesh).solid_geometry);
+            // It still leans, only less than the neck does.
+            assert!(report.body.unwrap().lean_degrees > 5.0, "{report:?}");
+            let tip = tip_degrees(&mesh);
+            assert!(tip > 9.9, "{plinth:?}: {tip}");
+        }
+    }
+
+    #[test]
+    fn a_bust_in_pieces_asks_for_a_shorter_edge() {
+        let mut apart = request(2.0, 1_000_000);
+        for vertex in &mut apart.vertices[8..] {
+            vertex[2] += 100.0;
+        }
+        let refused = prepare_bust(&apart).unwrap_err();
+        assert!(
+            matches!(&refused, GeometryError::InvalidOptions(text)
+                if text.contains("2 separate pieces") && text.contains("edge_length_mm")),
+            "{refused}"
         );
     }
 

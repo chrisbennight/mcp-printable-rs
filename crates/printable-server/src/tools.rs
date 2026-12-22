@@ -5086,9 +5086,17 @@ fn validate_complete_png_container(bytes: &[u8]) -> Result<(), ToolError> {
     ))
 }
 
-/// Deserialize a tool's arguments into its typed parameters.
+/// Deserialize a tool's arguments into its typed parameters. An error starts
+/// with the path the parser had reached, such as `params.views[1]`.
 fn de<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, ToolError> {
-    serde_json::from_value(v).map_err(|e| ToolError::Validation(e.to_string()))
+    serde_path_to_error::deserialize(v).map_err(|e| {
+        let path = e.path().to_string();
+        let message = e.into_inner().to_string();
+        ToolError::Validation(match path.as_str() {
+            "." => message,
+            _ => format!("{path}: {message}"),
+        })
+    })
 }
 
 /// Run a blocking workspace operation on Tokio's blocking pool, flattening the

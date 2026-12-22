@@ -180,6 +180,7 @@ impl PrinterService {
                     source.meta().size_bytes,
                     &params.evidence,
                 )?;
+                let slice_check = checked["slice_check"].clone();
                 let import_id = crate::upload::random_hex_id()?;
                 let retain_workspace = std::sync::Arc::clone(workspace);
                 let (sha256, attempt) = (source_sha256.clone(), import_id.clone());
@@ -209,11 +210,12 @@ impl PrinterService {
                     .map_err(|_| invalid(&format!("library file {} was uploaded but its receipt could not be saved; inspect the retained import intent before retrying", file.id)))?;
                 workspace.write_reserved_artifact(
                     &format!(".printable/bambuddy-library/{}.json", file.id),
-                    &serde_json::to_vec(&json!({"project_id":params.project_id,"source":path,"delivery":receipt}))?, false,
+                    &serde_json::to_vec(&json!({"project_id":params.project_id,"source":path,"delivery":receipt,"slice_check":slice_check}))?, false,
                 ).map_err(|_| invalid(&format!("library file {} was uploaded but its project association could not be saved; inspect before retrying", file.id)))?;
                 Ok(
                     json!({"library_file":file,"project_id":params.project_id,"source":path,"starts_printing":false,
-                        "provenance":receipt,"local_sha256":source_sha256,"backend_digest_verification":"unverified"}),
+                        "provenance":receipt,"local_sha256":source_sha256,"backend_digest_verification":"unverified",
+                        "slice_check":slice_check}),
                 )
             }
             PrintRequest::Stage(mut params) => {
