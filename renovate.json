@@ -7,6 +7,7 @@
     "cargo",
     "dockerfile",
     "github-actions",
+    "pip_requirements",
     "custom.regex"
   ],
   "labels": [
