@@ -1199,7 +1199,6 @@ impl ReconWorker {
         }
         let worker = self.config.geometry_worker.clone();
         let memory = self.config.geometry_worker_memory_bytes;
-        let workspace = self.workspace.clone();
         let source = mesh.to_path_buf();
         let cancel = control.map(|control| control.cancel.clone());
         // A request that goes away stops the rebuild and its worker.
@@ -1230,7 +1229,6 @@ impl ReconWorker {
                     longest_side_mm: Some(size_mm),
                 };
                 let prepared = crate::tools::print_prep::run_worker(
-                    &workspace,
                     &worker,
                     memory,
                     &source,

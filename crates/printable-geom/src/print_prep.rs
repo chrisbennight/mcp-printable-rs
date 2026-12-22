@@ -336,7 +336,7 @@ pub fn prepare_print(
         Manifold::batch_difference(&[vec![solid], removed].concat())
     };
     // Compared before rescaling, which would hide what is missing.
-    let lost = source_surface.lost_from(&solid, edge);
+    let lost = source_surface.lost_from(&solid);
     drop(source_surface);
     let bounds = solid
         .bounding_box()
@@ -889,7 +889,6 @@ mod tests {
         // The remaining block fills the requested size, but is not the whole.
         assert!((report.size_mm[0] - 75.0).abs() < 0.1, "{report:?}");
         let lost = report.lost.unwrap();
-        assert!(lost.finer_may_help);
         assert!(lost.largest_region_mm > 45.0, "{lost:?}");
         assert!(lost.message.starts_with("This solid is incomplete"));
         let (_, report) = prepare(blocks(3.0), &options(1.0)).unwrap();
@@ -898,22 +897,20 @@ mod tests {
 
     #[test]
     fn separate_pieces_are_lost_when_large_and_debris_when_small() {
-        let beside = |size: f64| {
-            joined(&[
-                cuboid([0.0; 3], [40.0; 3]),
-                cuboid([50.0, 0.0, 0.0], [size; 3]),
-            ])
-        };
+        let beside =
+            |size: [f64; 3]| joined(&[cuboid([0.0; 3], [40.0; 3]), cuboid([50.0, 0.0, 0.0], size)]);
         let options = PrintPrepOptions {
             parts: KeptParts::Largest,
             ..request(1.0)
         };
-        let (_, report) = prepare(beside(20.0), &options).unwrap();
-        // Finer facets cannot join what the source does not.
-        assert!(!report.lost.unwrap().finer_may_help);
-        let (_, report) = prepare(beside(2.0), &options).unwrap();
-        assert_eq!(report.smaller_parts.unwrap().count, 1);
-        assert_eq!(report.lost, None);
+        let (_, report) = prepare(beside([20.0; 3]), &options).unwrap();
+        assert!(report.lost.is_some());
+        // The second is a fifth of the whole's length but a thin sliver.
+        for debris in [[2.0; 3], [12.0, 1.5, 1.5]] {
+            let (_, report) = prepare(beside(debris), &options).unwrap();
+            assert_eq!(report.smaller_parts.unwrap().count, 1);
+            assert_eq!(report.lost, None);
+        }
     }
 
     #[test]
