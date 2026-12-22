@@ -7,11 +7,20 @@ import runpy
 import sys
 
 import cadquery as cq
+import numpy as np
 from cadquery.occ_impl.assembly import toCAF
 from OCP.Message import Message_ProgressRange
+from OCP.Bnd import Bnd_Box
 from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepBndLib import BRepBndLib
+from OCP.BRepTopAdaptor import BRepTopAdaptor_FClass2d
+from OCP.ElSLib import ElSLib
+from OCP.gp import gp_Pnt, gp_Pnt2d
+from OCP.TopAbs import TopAbs_OUT
 from OCP.RWGltf import RWGltf_CafWriter
 from OCP.RWMesh import RWMesh_CoordinateSystem_Zup
+from OCP.Standard import Standard_Failure
+from OCP.StdFail import StdFail_NotDone
 from OCP.TCollection import TCollection_AsciiString
 from OCP.TColStd import TColStd_IndexedDataMapOfStringString
 
@@ -30,39 +39,132 @@ def bounds(shape):
     }
 
 
-def vertical_holes(shape):
-    """Measure complete vertical cylindrical inner walls, not fastener fit."""
-    faces = shape.Faces()
-    if not shape.isValid() or not shape.Solids():
-        return {"status": "unmeasured", "holes": []}
-    holes = []
+def inner_walls(faces):
+    """Complete vertical cylindrical inner walls among faces, as centre, radius and Z range."""
+    walls, partial = [], []
     for face in faces:
         if face.geomType() != "CYLINDER":
             continue
-        surface = BRepAdaptor_Surface(face.wrapped)
-        cylinder = surface.Cylinder()
+        cylinder = BRepAdaptor_Surface(face.wrapped).Cylinder()
         axis = cylinder.Axis()
         direction = axis.Direction()
         if abs(abs(direction.Z()) - 1.0) > 1e-7:
             continue
         u0, u1, v0, v1 = face.uvBounds()
-        if abs((u1 - u0) - 2 * math.pi) > 1e-6:
-            continue
         normal, point = face.normalAt((u0 + u1) / 2, (v0 + v1) / 2)
         center = axis.Location()
         radial_dot = normal.x * (point.x - center.X()) + normal.y * (point.y - center.Y())
         if radial_dot >= 0:
             continue
-        hole = {"center_mm": [center.X(), center.Y()], "radius_mm": cylinder.Radius()}
-        if not all(math.isfinite(n) for n in [*hole["center_mm"], hole["radius_mm"]]):
+        if abs((u1 - u0) - 2 * math.pi) > 1e-6:
+            partial.append(face)
+            continue
+        ends = sorted(center.Z() + v * direction.Z() for v in (v0, v1))
+        walls.append(((center.X(), center.Y()), cylinder.Radius(), ends))
+    return walls, partial
+
+
+class PinPath:
+    """How wide a straight vertical pin the part leaves room for."""
+
+    def __init__(self, shape):
+        self.items = shape.Edges() + shape.Faces()
+        self.planes = {}
+        boxes = []
+        for index, item in enumerate(self.items):
+            if item.ShapeType() == "Face" and item.geomType() == "PLANE":
+                plane = BRepAdaptor_Surface(item.wrapped).Plane()
+                self.planes[index] = plane, BRepTopAdaptor_FClass2d(item.wrapped, 1e-7)
+            box = Bnd_Box()
+            BRepBndLib.Add_s(item.wrapped, box)
+            boxes.append(box.Get())
+        self.low, self.high = np.split(np.array(boxes), 2, axis=1)
+        self.exact = {}
+        self.bottom, self.top = self.low[:, 2].min() - 1, self.high[:, 2].max() + 1
+
+    def heights(self, index):
+        """The exact Z range of an edge or face, which is slow to find on a curved one."""
+        if index not in self.exact:
+            box = Bnd_Box()
+            BRepBndLib.AddOptimal_s(self.items[index].wrapped, box, False, False)
+            _, _, low, _, _, high = box.Get()
+            self.exact[index] = low, high
+        return self.exact[index]
+
+    def crossing(self, index, x, y):
+        """The height at which a vertical line passes through a flat face, or none."""
+        plane, inside = self.planes[index]
+        normal, origin = plane.Axis().Direction(), plane.Location()
+        if abs(normal.Z()) < 1e-9:
+            return None
+        z = origin.Z() - (normal.X() * (x - origin.X()) + normal.Y() * (y - origin.Y())) / normal.Z()
+        u, v = ElSLib.Parameters_s(plane, gp_Pnt(x, y, z))
+        return z if inside.Perform(gp_Pnt2d(u, v)) != TopAbs_OUT else None
+
+    def measure(self, center, radius, walls):
+        """The radius that passes right through, and the wall's sections.
+
+        Walls with a clear path between them are one section. Each section
+        gives the largest pin that fills its whole length from outside.
+        """
+        reach = np.array(center)
+        near = np.flatnonzero(np.all((self.low[:, :2] <= reach + radius) & (self.high[:, :2] >= reach - radius), axis=1))
+        # A flat face comes nearest a line where the line crosses it or on its
+        # edges, so only edges and curved faces need a distance. This keeps a
+        # plate with many holes from being measured against all of them.
+        crossings = [z for index in near if index in self.planes
+                     if (z := self.crossing(index, *center)) is not None]
+        near = [(self.items[index], *self.heights(index)) for index in near if index not in self.planes]
+
+        def clear(low, high):
+            # What only touches an end, such as a blind hole's floor, is not in the way.
+            if any(low + 1e-5 < z < high - 1e-5 for z in crossings):
+                return 0.0
+            between = [item for item, start, end in near if end > low + 1e-5 and start < high - 1e-5]
+            line = cq.Edge.makeLine(cq.Vector(*center, low), cq.Vector(*center, high))
+            return min(radius, line.distance(cq.Compound.makeCompound(between)))
+
+        through = clear(self.bottom, self.top)
+        if through >= radius - 1e-6:
+            z_mm = [min(low for low, _ in walls), max(high for _, high in walls)]
+            return {"through_radius_mm": through, "sections": [{"z_mm": z_mm, "open_radius_mm": through}]}
+        sections = []
+        for low, high in sorted(walls):
+            if sections and clear(sections[-1][0], high) >= radius - 1e-6:
+                sections[-1][1] = max(sections[-1][1], high)
+            else:
+                sections.append([low, high])
+        return {"through_radius_mm": through, "sections": [
+            {"z_mm": [low, high], "open_radius_mm": max(clear(self.bottom, high), clear(low, self.top))}
+            for low, high in sections
+        ]}
+
+
+def vertical_holes(shape):
+    """Measure complete vertical cylindrical inner walls, not fastener fit."""
+    faces = shape.Faces()
+    if not shape.isValid() or not shape.Solids():
+        return {"status": "unmeasured", "holes": []}
+    walls, partial = inner_walls(faces)
+    if partial:
+        # A bore's wall can be split into several faces. Joining those that
+        # share an edge and a cylinder leaves real partial arcs partial.
+        walls += inner_walls(cq.Compound.makeCompound(partial).clean().Faces())[0]
+    holes = []
+    for center, radius, ends in walls:
+        if not all(math.isfinite(n) for n in [*center, radius, *ends]):
             return {"status": "unmeasured", "holes": []}
-        if not any(
-            max(abs(a - b) for a, b in zip(hole["center_mm"], previous["center_mm"])) < 1e-7
-            and abs(hole["radius_mm"] - previous["radius_mm"]) < 1e-7
-            for previous in holes
-        ):
-            holes.append(hole)
-    return {"status": "measured", "holes": holes}
+        for known_center, known_radius, sections in holes:
+            if (max(abs(a - b) for a, b in zip(center, known_center)) < 1e-7
+                    and abs(radius - known_radius) < 1e-7):
+                sections.append(ends)
+                break
+        else:
+            holes.append((center, radius, [ends]))
+    path = PinPath(shape) if holes else None
+    return {"status": "measured", "holes": [{
+        "center_mm": list(center), "radius_mm": radius, **path.measure(center, radius, sections),
+    } for center, radius, sections in holes]}
 
 
 def assembly_result(result):
@@ -200,6 +302,12 @@ def build(request, directory):
         raise ValueError("GLB export failed")
     progress.advance("geometry_checks", "model.glb")
     volumes = [solid.Volume() if solid.isValid() else None for solid in shape.Solids()]
+    try:
+        holes = vertical_holes(shape)
+    except (Standard_Failure, StdFail_NotDone) as error:
+        # The exports are complete, so a kernel failure leaves the holes unmeasured.
+        print(f"vertical holes were not measured: {error}", file=sys.stderr)
+        holes = {"status": "unmeasured", "holes": []}
     report = {
         "cadquery_version": cq.__version__,
         "source": source_metadata,
@@ -209,7 +317,7 @@ def build(request, directory):
         "solid_volumes_mm3": [value if value is not None and math.isfinite(value) else None for value in volumes],
         "component_count": len(components),
         "valid": shape.isValid(),
-        "vertical_holes": vertical_holes(shape),
+        "vertical_holes": holes,
         "meshing": {
             "linear_tolerance_mm": request["linear_tolerance_mm"],
             "angular_tolerance_rad": request["angular_tolerance_rad"],

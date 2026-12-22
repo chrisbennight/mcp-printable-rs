@@ -34,12 +34,19 @@ pub enum Requirement {
     },
     /// Vertical cylindrical inner walls at these XY positions, in model coordinates.
     /// A mesh hole matches only when its radius over the whole wall lies within
-    /// the tolerance. This measurement does not establish thread, through-hole,
-    /// or fastener fit.
+    /// the tolerance. Without `through` or `depth_mm`, a blind or blocked hole
+    /// also passes. This does not establish thread or fastener fit.
     HolePattern {
         centers_mm: Vec<[f64; 2]>,
         radius_mm: f64,
         tolerance_mm: f64,
+        /// Require a straight pin of this radius to pass through the whole part.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        through: bool,
+        /// Require this wall length along Z at this radius, open from a side.
+        /// A counterbore is not counted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth_mm: Option<f64>,
     },
     BuildEnvelope {
         size_mm: [f64; 3],
@@ -85,7 +92,7 @@ fn description(v: &str) -> bool {
     !v.trim().is_empty()
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 struct Hole {
     center_mm: [f64; 2],
     radius_mm: f64,
@@ -93,6 +100,33 @@ struct Hole {
     /// mesh rather than an exact cylinder.
     #[serde(default)]
     radius_range_mm: Option<[f64; 2]>,
+    /// The largest pin on the hole's axis that passes through the whole part.
+    #[serde(default)]
+    through_radius_mm: f64,
+    #[serde(default)]
+    sections: Vec<Section>,
+}
+
+/// A stretch of the hole's wall with a clear path along it.
+#[derive(Clone, Deserialize)]
+struct Section {
+    z_mm: [f64; 2],
+    /// The largest pin that fills the section from outside the part.
+    open_radius_mm: f64,
+}
+
+impl Hole {
+    fn extends(&self, radius: f64, tolerance: f64, through: bool, depth: Option<f64>) -> bool {
+        // However loose the tolerance, a hole blocked on its axis is not open.
+        let pin = (radius - tolerance).max(1e-6);
+        (!through || self.through_radius_mm >= pin)
+            && depth.is_none_or(|depth| {
+                self.sections.iter().any(|section| {
+                    let [low, high] = section.z_mm;
+                    (high - low - depth).abs() <= tolerance && section.open_radius_mm >= pin
+                })
+            })
+    }
 }
 
 fn match_holes(expected: &[[f64; 2]], radius: f64, tolerance: f64, measured: &[Hole]) -> bool {
@@ -174,10 +208,13 @@ impl Manifest {
                             centers_mm,
                             radius_mm,
                             tolerance_mm,
+                            depth_mm,
+                            through: _,
                         } => {
                             !centers_mm.is_empty()
                                 && positive(*radius_mm)
                                 && tolerance(*tolerance_mm)
+                                && depth_mm.is_none_or(positive)
                                 && centers_mm.iter().flatten().all(|n| n.is_finite())
                                 && centers_mm
                                     .iter()
@@ -276,11 +313,24 @@ impl Manifest {
                         centers_mm,
                         radius_mm,
                         tolerance_mm,
+                        through,
+                        depth_mm,
                     } => holes
                         .as_ref()
                         .map(|holes| {
-                            let fits = match_holes(centers_mm, *radius_mm, *tolerance_mm, holes);
-                            checked(fits, "/vertical_holes")
+                            let holes: Vec<_> = holes
+                                .iter()
+                                .filter(|hole| {
+                                    hole.extends(*radius_mm, *tolerance_mm, *through, *depth_mm)
+                                })
+                                .cloned()
+                                .collect();
+                            let fits = match_holes(centers_mm, *radius_mm, *tolerance_mm, &holes);
+                            let mut result = checked(fits, "/vertical_holes");
+                            if !through && depth_mm.is_none() {
+                                result["depth"] = json!("not_checked");
+                            }
+                            result
                         })
                         .unwrap_or_else(unmeasured),
                     Requirement::Clearance { .. } => unmeasured(),
@@ -337,6 +387,8 @@ mod tests {
                 centers_mm: (0..65).map(|index| [index as f64, 0.]).collect(),
                 radius_mm: 2.,
                 tolerance_mm: 20.,
+                through: false,
+                depth_mm: None,
             },
         );
         pattern.validate().unwrap();
@@ -348,12 +400,12 @@ mod tests {
             Hole {
                 center_mm: [0.0, 0.0],
                 radius_mm: 1.0,
-                radius_range_mm: None,
+                ..Hole::default()
             },
             Hole {
                 center_mm: [0.1, 0.0],
                 radius_mm: 1.0,
-                radius_range_mm: None,
+                ..Hole::default()
             },
         ];
         assert!(match_holes(&[[0.05, 0.0], [-0.05, 0.0]], 1.0, 0.06, &holes));
@@ -366,11 +418,76 @@ mod tests {
     }
 
     #[test]
+    fn a_hole_states_whether_it_goes_through_or_how_deep_it_is() {
+        // A bore through 10 mm, a 6 mm blind hole, one blocked by a web, a
+        // 3 mm counterbore above a 2 mm bore, and a hole that never opens.
+        let report = |through: f64, sections: &[[f64; 3]]| {
+            let sections: Vec<_> = sections
+                .iter()
+                .map(|[low, high, open]| json!({"z_mm":[low, high],"open_radius_mm":open}))
+                .collect();
+            json!({"units":"mm","valid":true,"vertical_holes":{"status":"measured","holes":[
+                {"center_mm":[0,0],"radius_mm":2,"through_radius_mm":through,"sections":sections}]}})
+        };
+        let through = report(2., &[[0., 10., 2.]]);
+        let blind = report(0., &[[4., 10., 2.]]);
+        let blocked = report(0., &[[0., 4., 2.], [5., 10., 2.]]);
+        let recess = report(1., &[[7., 10., 2.]]);
+        let sealed = report(0., &[[2., 8., 0.]]);
+        let base =
+            json!({"kind":"hole_pattern","centers_mm":[[0,0]],"radius_mm":2,"tolerance_mm":0.05});
+        let assess = |extra: Value, report: &Value| {
+            let mut requirement = base.clone();
+            for (key, value) in extra.as_object().unwrap() {
+                requirement[key] = value.clone();
+            }
+            let manifest: Manifest = serde_json::from_value(
+                json!({"format_version":1,"units":"mm","requirements":{"hole":requirement}}),
+            )
+            .unwrap();
+            manifest.validate().unwrap();
+            // A requirement keeps the form it was stored in.
+            assert_eq!(
+                serde_json::to_value(&manifest).unwrap()["requirements"]["hole"]
+                    .as_object()
+                    .unwrap()
+                    .len(),
+                requirement.as_object().unwrap().len()
+            );
+            manifest.assess(report)["criteria"]["hole"].clone()
+        };
+        for report in [&through, &blind, &blocked, &recess, &sealed] {
+            let result = assess(json!({}), report);
+            assert_eq!(result["status"], "passed");
+            assert_eq!(result["depth"], "not_checked");
+        }
+        for (extra, report, status) in [
+            (json!({"through":true}), &through, "passed"),
+            (json!({"through":true}), &blind, "failed"),
+            (json!({"through":true}), &blocked, "failed"),
+            (json!({"through":true,"tolerance_mm":2}), &blocked, "failed"),
+            (json!({"through":true}), &recess, "failed"),
+            (json!({"depth_mm":10}), &through, "passed"),
+            (json!({"depth_mm":6}), &through, "failed"),
+            (json!({"depth_mm":6}), &blind, "passed"),
+            (json!({"depth_mm":10}), &blocked, "failed"),
+            (json!({"depth_mm":3}), &recess, "passed"),
+            (json!({"depth_mm":6}), &sealed, "failed"),
+            (json!({"through":true,"depth_mm":10}), &through, "passed"),
+        ] {
+            let result = assess(extra.clone(), report);
+            assert_eq!(result["status"], status, "{extra} {report}");
+            assert!(result.get("depth").is_none());
+        }
+    }
+
+    #[test]
     fn a_mesh_hole_matches_only_when_its_whole_radius_range_does() {
         let hole = |radius_range_mm| Hole {
             center_mm: [0.0, 0.0],
             radius_mm: 2.0,
             radius_range_mm,
+            ..Hole::default()
         };
         assert!(match_holes(
             &[[0.0, 0.0]],
