@@ -38,6 +38,8 @@ serde = { version = "1", features = ["derive"] }
 # preserve_order keeps response object keys in declared/insertion order for
 # stable wire output; schemars is rmcp's (same major) for #[derive(JsonSchema)].
 serde_json = { version = "1", features = ["preserve_order"] }
+# Names the argument at fault when a tool call does not parse.
+serde_path_to_error = "0.1"
 schemars = "1"
 base64 = "0.23"
 # Chunked-upload staging: per-upload private tempdir + CSPRNG upload ids

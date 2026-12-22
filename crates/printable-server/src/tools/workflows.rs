@@ -519,7 +519,48 @@ routed_request! {
     }
 }
 
-pub fn resolve(name: &str, arguments: Value) -> Result<ResolvedCall, ToolError> {
+/// The tool and action that hold an `action` missing from `tool`, when its
+/// read-only or writing counterpart has it.
+fn moved_action(tool: &str, action: &str) -> Option<(String, String)> {
+    if action_access(tool, action).is_some() {
+        return None;
+    }
+    let counterparts = match tool {
+        "print" => vec!["printer".to_owned()],
+        "printer" => vec!["print".to_owned()],
+        "project" | "collection" => vec![CATALOG.to_owned()],
+        CATALOG => vec!["project".to_owned(), "collection".to_owned()],
+        _ => vec![match tool.strip_suffix("_read") {
+            Some(writer) => writer.to_owned(),
+            None => format!("{tool}_read"),
+        }],
+    };
+    // `catalog` reads collections with `collection_get` and `collection_list`.
+    [format!("{tool}_{action}"), action.to_owned()]
+        .into_iter()
+        .find_map(|action| {
+            let owner = counterparts
+                .iter()
+                .find(|owner| action_access(owner, &action).is_some())?;
+            Some((owner.clone(), action))
+        })
+}
+
+pub fn resolve(name: &str, mut arguments: Value) -> Result<ResolvedCall, ToolError> {
+    if let Some((owner, action)) = arguments["action"]
+        .as_str()
+        .and_then(|action| moved_action(name, action))
+    {
+        return Err(ToolError::Validation(format!(
+            "action: call `{owner}` with action `{action}` instead"
+        )));
+    }
+    // The parser reports paths inside `params` only once it knows the action.
+    if let Some(object) = arguments.as_object_mut()
+        && let Some(action) = object.shift_remove("action")
+    {
+        object.shift_insert(0, "action".to_owned(), action);
+    }
     match name {
         "skill" => de::<crate::resources::skills::SkillTool>(arguments)?.resolve(),
         "inspect" => de::<InspectRequest>(arguments)?.resolve(),
@@ -1210,6 +1251,46 @@ mod tests {
         )
         .unwrap();
         assert_eq!(detailed.response.apply(record.clone()), record);
+    }
+
+    #[test]
+    fn refused_calls_name_the_argument_or_the_tool_that_has_the_action() {
+        for (tool, action, params, expected) in [
+            (
+                "render",
+                "gallery",
+                json!({"output_dir": "a", "views": ["front", 5]}),
+                "params.views[1]: ",
+            ),
+            (
+                "job_read",
+                "get",
+                json!({}),
+                "params: missing field `job_id`",
+            ),
+            (
+                "slice",
+                "status",
+                json!({}),
+                "call `slice_read` with action `status` instead",
+            ),
+            (
+                "collection",
+                "get",
+                json!({}),
+                "call `catalog` with action `collection_get` instead",
+            ),
+        ] {
+            for call in [
+                json!({"action": action, "params": params}),
+                json!({"params": params, "action": action}),
+            ] {
+                let Err(error) = resolve(tool, call) else {
+                    panic!("{tool} {action} was accepted");
+                };
+                assert!(error.to_string().contains(expected), "{error}");
+            }
+        }
     }
 
     #[test]
