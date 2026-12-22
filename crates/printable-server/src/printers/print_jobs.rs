@@ -391,23 +391,29 @@ fn retain(
         )
     };
     let shared = stored(sha256);
-    // Look before copying, so a repeated import needs no room for a copy.
-    let held = match projects::families::file_hash(workspace, &shared) {
-        Err(ToolError::Workspace(WsError::NotFound(_))) => match commit(&shared) {
-            Ok(_) => return Ok(shared),
-            // Another import stored the same bytes first.
-            Err(WsError::AlreadyExists(_)) => projects::families::file_hash(workspace, &shared)?,
-            Err(error) => return Err(error.into()),
-        },
-        held => held?,
+    // The import that stores the copy then removes its temporary name, which
+    // can interrupt one reader once, so an unsuccessful check is repeated.
+    let held = || {
+        (0..2).any(|_| {
+            projects::families::file_hash(workspace, &shared).is_ok_and(|held| held == sha256)
+        })
     };
-    if held == sha256 {
+    // Look before copying, so a repeated import needs no room for a copy.
+    if held() {
         return Ok(shared);
     }
-    tracing::warn!(path = shared, "stored print file does not match its digest");
-    let own = stored(attempt);
-    commit(&own)?;
-    Ok(own)
+    match commit(&shared) {
+        Ok(_) => Ok(shared),
+        // Another import stored the same bytes first.
+        Err(_) if held() => Ok(shared),
+        Err(WsError::AlreadyExists(_)) => {
+            tracing::warn!(path = shared, "stored print file does not match its digest");
+            let own = stored(attempt);
+            commit(&own)?;
+            Ok(own)
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn invalid(message: &str) -> ToolError {
