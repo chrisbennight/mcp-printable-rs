@@ -88,7 +88,9 @@ read `would_remove`, the parts it would delete, rather than
 `floating_parts`, which is judged from the lowest part and can name the main
 part; set it when those parts are debris rather than intended parts, set
 `keep_cavities` only when inward-facing pieces are intended cavities, and lower `edge_length_mm` when the default would
-smooth away detail that matters. A refused result (`print_check_failed`) wrote
+smooth away detail that matters. If the report has `lost`, here or in a photo
+object's `solid_rebuild`, a major part is missing: say so and do not present the
+result as complete. A refused result (`print_check_failed`) wrote
 nothing; report its problems rather than slicing the original. Do not rebuild a
 valid CAD export: the rebuild rounds sharp edges and fitting surfaces.
 

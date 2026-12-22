@@ -881,7 +881,8 @@ fn mesh_preparation() -> Value {
             "floating_parts": parts.clone(), "would_remove": parts.clone(), "smaller_parts": parts,
             "removed_by_base_cut": count,
             "plinth": {"type": "object"}, "hollow": {"type": "object"},
-            "overhang": {"type": "object"}, "thin": {"type": "object"}
+            "overhang": {"type": "object"}, "thin": {"type": "object"},
+            "lost": {"type": "object"}, "finer_rebuild": {"type": "object"}
         }),
         &[
             "source",
