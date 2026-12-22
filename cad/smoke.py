@@ -146,6 +146,13 @@ def hole_depth_smoke():
     def split(low, high):
         return block.val().cut(half(low, high, 0)).cut(half(low, high, 180))
 
+    # A bore through two joined blocks, opened at the side in the upper one.
+    slot = cq.Workplane().box(30, 30, 8, centered=False).translate((0, 0, 4))
+    lower = drill(-1, 5, part=cq.Workplane().box(40, 30, 4, centered=(True, True, False)))
+    upper = drill(3, 11, part=cq.Workplane().box(40, 30, 6, centered=(True, True, False)).translate((0, 0, 4)))
+    slotted = lower.val().fuse(upper.cut(slot).val())
+    wedge = cq.Workplane("XZ").polyline([(-10, 1), (10, 5), (10, 10), (-10, 10)]).close().extrude(8, both=True)
+
     # Each part's radius-2 hole: the pin that passes right through, then the
     # height range and open radius of each stretch of wall.
     for part, through, sections in [
@@ -159,6 +166,9 @@ def hole_depth_smoke():
         (drill(-1, 11).union(cq.Workplane().box(2, 6, 1).translate((2, 0, 5))), 1, [(0, 10, 1)]),
         (split(-1, 11), 2, [(0, 10, 2)]),
         (split(4, 11), 0, [(4, 10, 2)]),
+        (slotted, 2, [(0, 10, 2)]),
+        # Beside the hole, the sloped underside is higher than its floor.
+        (drill(4, 11, part=wedge), 0, [(4, 10, 2)]),
         # Half a bore, and two halves at different heights, are not holes.
         (block.val().cut(half(-1, 11, 0)), None, None),
         (block.val().cut(half(-1, 5, 0)).cut(half(5, 11, 180)), None, None),

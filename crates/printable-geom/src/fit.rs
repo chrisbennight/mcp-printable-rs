@@ -413,8 +413,9 @@ pub struct HoleSection {
 /// blind hole's floor, only touch it.
 const SECTION_END_MM: f64 = 1e-3;
 
-/// Holes whose centres and radii agree this closely are one hole.
-const SAME_HOLE_MM: f64 = 1e-7;
+/// Holes whose centres and radii agree this closely are one hole. STL
+/// rounds coordinates, which moves the fits of two walls of one bore apart.
+const SAME_HOLE_MM: f64 = 1e-4;
 
 /// The complete vertical cylindrical inner walls around declared holes, each
 /// given as its centre in X and Y and its radius. Every inward-facing wall
@@ -2220,6 +2221,20 @@ mod tests {
         assert_eq!(holes.len(), 2, "{holes:?}");
         assert!(close(holes[0].radius_mm, 2.0, 1e-9), "{holes:?}");
         assert!(close(holes[1].radius_mm, 2.5, 1e-9), "{holes:?}");
+    }
+
+    #[test]
+    fn walls_of_one_bore_in_an_stl_far_from_the_origin_are_one_hole() {
+        let mut mesh = joined(&[
+            (plate_with_hole(5.0, 2.0, 2.0, 32), [212.45, 118.9, 0.0]),
+            (plate_with_hole(5.0, 2.0, 2.0, 40), [212.45, 118.9, 6.0]),
+        ]);
+        for vertex in &mut mesh.vertices {
+            *vertex = vertex.map(|n| f64::from(n as f32));
+        }
+        let holes = vertical_holes(&mesh, &[([212.45, 118.9], 2.0)]).unwrap();
+        assert_eq!(holes.len(), 1, "{holes:?}");
+        assert_eq!(holes[0].sections.len(), 1, "{holes:?}");
     }
 
     #[test]

@@ -40,8 +40,8 @@ def bounds(shape):
 
 
 def inner_walls(faces):
-    """Complete vertical cylindrical inner walls among faces, as centre, radius and Z range."""
-    walls, partial = [], []
+    """Vertical cylindrical inner walls: the complete ones' centre, radius and Z range, and every face."""
+    walls, inner = [], []
     for face in faces:
         if face.geomType() != "CYLINDER":
             continue
@@ -56,12 +56,12 @@ def inner_walls(faces):
         radial_dot = normal.x * (point.x - center.X()) + normal.y * (point.y - center.Y())
         if radial_dot >= 0:
             continue
+        inner.append(face)
         if abs((u1 - u0) - 2 * math.pi) > 1e-6:
-            partial.append(face)
             continue
         ends = sorted(center.Z() + v * direction.Z() for v in (v0, v1))
         walls.append(((center.X(), center.Y()), cylinder.Radius(), ends))
-    return walls, partial
+    return walls, inner
 
 
 class PinPath:
@@ -105,6 +105,7 @@ class PinPath:
         Walls with a clear path between them are one section. Each section
         gives the largest pin that fills its whole length from outside.
         """
+        x, y = center
         reach = np.array(center)
         near = np.flatnonzero(np.all((self.low[:, :2] <= reach + radius) & (self.high[:, :2] >= reach - radius), axis=1))
         # A level face comes nearest a vertical line where the line crosses it
@@ -118,7 +119,10 @@ class PinPath:
             # What only touches an end, such as a blind hole's floor, is not in the way.
             if any(low + 1e-5 < z < high - 1e-5 for z in crossings):
                 return 0.0
-            between = [item for item, start, end in near if end > low + 1e-5 and start < high - 1e-5]
+            # Only the part of a face between the ends is in the pin's way.
+            slab = cq.Solid.makeBox(4 * radius, 4 * radius, high - low, cq.Vector(x - 2 * radius, y - 2 * radius, low))
+            between = [item if start > low - 1e-5 and end < high + 1e-5 else item.intersect(slab)
+                       for item, start, end in near if end > low + 1e-5 and start < high - 1e-5]
             line = cq.Edge.makeLine(cq.Vector(*center, low), cq.Vector(*center, high))
             return min(radius, line.distance(cq.Compound.makeCompound(between)))
 
@@ -143,11 +147,11 @@ def vertical_holes(shape):
     faces = shape.Faces()
     if not shape.isValid() or not shape.Solids():
         return {"status": "unmeasured", "holes": []}
-    walls, partial = inner_walls(faces)
-    if partial:
+    walls, inner = inner_walls(faces)
+    if len(inner) > len(walls):
         # A bore's wall can be split into several faces. Joining those that
         # share an edge and a cylinder leaves real partial arcs partial.
-        walls += inner_walls(cq.Compound.makeCompound(partial).clean().Faces())[0]
+        walls, _ = inner_walls(cq.Compound.makeCompound(inner).clean().Faces())
     holes = []
     for center, radius, ends in walls:
         if not all(math.isfinite(n) for n in [*center, radius, *ends]):
