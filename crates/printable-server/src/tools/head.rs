@@ -6,7 +6,8 @@ use super::*;
 
 use printable_flame::{FlameModel, FlameParams, Pose, PosedHead, detail, texture};
 use printable_geom::{
-    Body, BodyKind, BustRequest, Displacement, EyeAxis, EyeCarving, PrintChecks, Raised, RaisedMap,
+    Body, BodyKind, BustRequest, Displacement, EyeAxis, EyeCarving, HeadParts, PrintChecks, Raised,
+    RaisedMap,
 };
 
 use super::print_prep::{PLINTH_HEIGHT_MM, hollow_options, plinth_options, strict_check};
@@ -370,6 +371,31 @@ pub(super) struct HeadPreparePrintParams {
     /// detail too shallow to print.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     printer: Option<PrinterParams>,
+    /// Also write the bust as an Orca 3MF painted with a filament for each
+    /// part. Needs a model converted with `--masks`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    paint: Option<HeadPaintParams>,
+}
+
+/// Filament numbers, 1 to 16. A part left out takes the skin's.
+#[derive(Clone, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct HeadPaintParams {
+    /// Workspace path for the `.3mf`, replaced under the same `overwrite`.
+    path: String,
+    skin: u8,
+    /// The scalp, or `hair_vertices`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hair: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lips: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    eyes: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    iris: Option<u8>,
+    /// A plinth, shoulders or extended neck.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<u8>,
 }
 
 #[derive(
@@ -1295,6 +1321,25 @@ async fn print_bust(
     // The head must keep its share of the height beside any body.
     printable_geom::head_height_mm(height_mm, plinth, body)
         .map_err(|error| ToolError::Validation(error.to_string()))?;
+    if let Some(paint) = &params.paint {
+        validate_scad_destination(&workspace, &paint.path, ".3mf", params.overwrite)?;
+        if params.hollow_wall_mm.is_some() {
+            return Err(ToolError::Validation(
+                "paint needs a solid bust; leave out hollow_wall_mm".into(),
+            ));
+        }
+        let given = [paint.hair, paint.lips, paint.eyes, paint.iris, paint.base];
+        if !given
+            .into_iter()
+            .flatten()
+            .chain([paint.skin])
+            .all(|filament| painted::FILAMENTS.contains(&filament))
+        {
+            return Err(ToolError::Validation(
+                "paint filaments are numbered 1 to 16".into(),
+            ));
+        }
+    }
     let worker_bin = geometry_worker_path(settings)?;
     if stage == PrintStage::Check {
         checked_scale_and_pose(params.expression_scale, pose)?;
@@ -1389,7 +1434,15 @@ async fn print_bust(
         None => (displacement, None),
     };
     let head_vertices = millimetres(&head.vertices);
+    let parts = match &params.paint {
+        Some(paint) => {
+            let hair = params.hair_vertices.as_deref();
+            Some(head_parts(&model, &head, &head_vertices, paint, hair).await?)
+        }
+        None => None,
+    };
     let request = BustRequest {
+        parts,
         vertices: head_vertices
             .iter()
             .map(|point| point.map(f64::from))
@@ -1417,7 +1470,7 @@ async fn print_bust(
         ),
         ..ValidationOptions::default()
     };
-    let (path, overwrite) = (params.path, params.overwrite);
+    let (path, overwrite, paint) = (params.path, params.overwrite, params.paint);
     geometry_blocking(move || {
         let staging = tempfile::Builder::new()
             .prefix("printable-bust-")
@@ -1440,6 +1493,15 @@ async fn print_bust(
         printable_geom::limit::check()?;
         let artifact = workspace.write_generated_bytes(&path, &bytes, overwrite)?;
         let mut report = serde_json::to_value(report)?;
+        let painted = match paint {
+            Some(paint) => {
+                let bytes = std::fs::read(output_path.with_extension("3mf"))?;
+                let artifact = workspace.write_generated_bytes(&paint.path, &bytes, overwrite)?;
+                let parts = report.as_object_mut().and_then(|report| report.remove("parts"));
+                Some(paint_report(&paint, artifact, parts.unwrap_or_default()))
+            }
+            None => None,
+        };
         if let (Some(filter), Some(applied)) = (detail_filter, report.get_mut("displacement")) {
             applied["filter"] = filter;
         }
@@ -1462,6 +1524,9 @@ async fn print_bust(
             "bust": report,
             "validation": validation,
         });
+        if let Some(painted) = painted {
+            response["paint"] = painted;
+        }
         if let Some(printer) = printer {
             response["warnings"] = json!(print_warnings(&printer, &response["bust"]));
             response["printer"] = serde_json::to_value(printer)?;
@@ -1509,6 +1574,104 @@ async fn print_bust(
         Ok::<_, ToolError>(response)
     })
     .await
+}
+
+/// Half the width of a life-size iris.
+const IRIS_RADIUS_MM: f64 = 5.75;
+
+/// The filament at each vertex of the head, and below it.
+async fn head_parts(
+    model: &Arc<FlameModel>,
+    head: &PosedHead,
+    vertices: &[[f32; 3]],
+    paint: &HeadPaintParams,
+    hair_vertices: Option<&[u32]>,
+) -> Result<HeadParts, ToolError> {
+    let region = |name: &str| {
+        model.region(name).ok_or_else(|| {
+            ToolError::Validation(format!(
+                "the {} model has no {name} region to paint; convert it again with --masks",
+                model.info().variant
+            ))
+        })
+    };
+    let mut filaments = vec![paint.skin; vertices.len()];
+    let mut fill = |indices: &[u32], filament: u8| -> Result<(), ToolError> {
+        for &index in indices {
+            *filaments.get_mut(index as usize).ok_or_else(|| {
+                ToolError::Validation(format!("hair_vertices has no vertex {index}"))
+            })? = filament;
+        }
+        Ok(())
+    };
+    if let Some(hair) = paint.hair {
+        fill(hair_vertices.map_or_else(|| region("scalp"), Ok)?, hair)?;
+    }
+    if let Some(lips) = paint.lips {
+        fill(region(LIPS_REGION)?, lips)?;
+    }
+    if paint.eyes.is_some() || paint.iris.is_some() {
+        let eyes = paint.eyes.unwrap_or(paint.skin);
+        for name in EYEBALL_REGIONS {
+            fill(region(name)?, eyes)?;
+        }
+        if let Some(iris) = paint.iris {
+            for eye in eye_axes(model, head).await? {
+                let axis: [f64; 3] = std::array::from_fn(|at| eye.front[at] - eye.centre[at]);
+                let reach = axis.iter().map(|value| value * value).sum::<f64>().sqrt();
+                for name in EYEBALL_REGIONS {
+                    for &index in region(name)? {
+                        let point = vertices[index as usize].map(f64::from);
+                        let out: [f64; 3] = std::array::from_fn(|at| point[at] - eye.centre[at]);
+                        let along = (0..3).map(|at| out[at] * axis[at]).sum::<f64>() / reach;
+                        let length = out.iter().map(|value| value * value).sum::<f64>();
+                        let aside = (length - along * along).max(0.0).sqrt();
+                        // The other eyeball lies well beyond this one's front.
+                        if along > 0.0 && along <= 1.1 * reach && aside <= IRIS_RADIUS_MM {
+                            fill(&[index], iris)?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(HeadParts {
+        vertices: filaments,
+        base: paint.base.unwrap_or(paint.skin),
+    })
+}
+
+/// The painted file, which filament each part was given, what each filament
+/// covers, and any part too small to show.
+fn paint_report(paint: &HeadPaintParams, artifact: impl serde::Serialize, parts: Value) -> Value {
+    let covered: Vec<Value> = parts["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|part| {
+            json!({
+                "filament": part["label"],
+                "area_mm2": part["area_mm2"],
+                "patches": part["patches"],
+            })
+        })
+        .collect();
+    let mut missing: Vec<u8> = [paint.hair, paint.lips, paint.eyes, paint.iris, paint.base]
+        .into_iter()
+        .flatten()
+        .chain([paint.skin])
+        .filter(|filament| !covered.iter().any(|part| part["filament"] == *filament))
+        .collect();
+    missing.sort_unstable();
+    missing.dedup();
+    let mut report = json!({"artifact": artifact, "filaments": covered});
+    if !missing.is_empty() {
+        report["not_visible"] = json!(missing);
+        report["note"] = json!(
+            "no patch of these filaments' parts is as large as 1 mm2 on this bust, so they were left out"
+        );
+    }
+    report
 }
 
 /// Raised brows' height, by default as a share of the height above the

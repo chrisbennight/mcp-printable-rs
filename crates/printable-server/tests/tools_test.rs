@@ -7437,6 +7437,90 @@ async fn head_prepare_print_raises_the_brows_a_colour_map_shows() {
 }
 
 #[tokio::test]
+async fn head_prepare_print_paints_named_parts_for_filaments() {
+    let models = tempfile::tempdir().unwrap();
+    let fixture = printable_flame::fixture::Fixture {
+        // Open below, for the plinth to join.
+        faces: vec![0, 2, 1, 0, 3, 2, 1, 2, 3],
+        // The top vertex is the scalp.
+        regions: vec![("scalp".into(), vec![2])],
+        ..Default::default()
+    };
+    std::fs::write(models.path().join("test.safetensors"), fixture.bytes()).unwrap();
+    let library = Arc::new(printable_server::flame::FlameLibrary::load(models.path()));
+    let root = tempfile::tempdir().unwrap();
+    let server = head_print_server(root.path(), library);
+    let print = |paint: Value, extra: Value| {
+        let mut params = json!({"path": "bust.stl", "height_mm": 50.0, "edge_length_mm": 5.0,
+            "plinth_height_mm": 5.0, "overwrite": true, "paint": paint});
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        server.invoke_tool(head_call(
+            json!({"action": "prepare_print", "params": params}),
+        ))
+    };
+    let result = print(
+        json!({"path": "bust.3mf", "skin": 1, "hair": 2, "base": 4}),
+        json!({}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.is_error, Some(false), "{result:?}");
+    let value = result.structured_content.unwrap();
+    assert!(head_output_validator(&server).is_valid(&value), "{value}");
+    assert_eq!(value["paint"]["artifact"]["path"], "bust.3mf", "{value}");
+    assert!(value["bust"].get("parts").is_none(), "{value}");
+    let filaments: Vec<_> = value["paint"]["filaments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|part| part["filament"].as_u64().unwrap())
+        .collect();
+    assert_eq!(filaments, [1, 2, 4], "{value}");
+    let mut archive =
+        zip::ZipArchive::new(std::fs::File::open(root.path().join("bust.3mf")).unwrap()).unwrap();
+    let mut model = String::new();
+    std::io::Read::read_to_string(
+        &mut archive.by_name("3D/3dmodel.model").unwrap(),
+        &mut model,
+    )
+    .unwrap();
+    let painted: usize = ["4", "8", "1C"]
+        .map(|code| {
+            let found = model.matches(&format!("paint_color=\"{code}\"")).count();
+            assert!(found > 0, "no triangle is painted {code}");
+            found
+        })
+        .iter()
+        .sum();
+    assert_eq!(value["bust"]["triangles"], painted, "{value}");
+
+    for (paint, extra, message) in [
+        (
+            json!({"path": "bust.3mf", "skin": 17}),
+            json!({}),
+            "numbered 1 to 16",
+        ),
+        (
+            json!({"path": "bust.3mf", "skin": 1}),
+            json!({"hollow_wall_mm": 2.0}),
+            "paint needs a solid bust",
+        ),
+        (
+            json!({"path": "bust.3mf", "skin": 1, "lips": 2}),
+            json!({}),
+            "no lips region",
+        ),
+    ] {
+        let refused = print(paint, extra).await.unwrap();
+        assert_eq!(refused.is_error, Some(true), "{message}");
+        assert!(format!("{refused:?}").contains(message), "{refused:?}");
+    }
+}
+
+#[tokio::test]
 async fn head_prepare_print_raises_a_hair_cap_over_the_scalp() {
     let library = |scalp: bool| {
         let models = tempfile::tempdir().unwrap();

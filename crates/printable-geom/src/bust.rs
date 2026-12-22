@@ -19,6 +19,7 @@ use parry3d_f64::query::{Ray, RayCast};
 use parry3d_f64::shape::TriMesh;
 use serde::{Deserialize, Serialize};
 
+use crate::paint::{self, HeadParts, PartsReport};
 use crate::print_check::{self, PrintChecks, SurfaceFinding};
 use crate::{GeometryError, TriangleMesh, remesh};
 
@@ -162,6 +163,9 @@ pub struct BustRequest {
     /// shadow rather than a flat surface.
     #[serde(default)]
     pub mouth_recess_mm: Option<f64>,
+    /// Label the finished bust's triangles with these parts of the head.
+    #[serde(default)]
+    pub parts: Option<HeadParts>,
 }
 
 /// What stands below the head.
@@ -462,6 +466,8 @@ pub struct BustReport {
     pub thin: Option<SurfaceFinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eyes: Option<EyeReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<PartsReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<BodyReport>,
     /// How far the mouth was set back on the finished bust: the requested
@@ -852,7 +858,27 @@ fn prepare_at(request: &BustRequest, minimum_edge: f64) -> Result<Prepared, Geom
         Some(min_mm) => Some(print_check::thin(&mesh, min_mm, raise, &head)?),
         None => None,
     };
+    let parts = match &request.parts {
+        Some(parts) => {
+            let raise = body_height + raise;
+            let vertices: Vec<[f64; 3]> = request
+                .vertices
+                .iter()
+                .map(|vertex| {
+                    let [x, y, z] = to_final(*vertex);
+                    [x, y, z + raise]
+                })
+                .collect();
+            let triangles = &request.triangles;
+            // A body's surface ends at the top of the band it was stretched
+            // from, where triangles are split, which gives an even border.
+            let neck = raise + body.map_or(0.0, |_| stretched_band(refined_edge, bust_height));
+            Some(paint::label(&mesh, &vertices, triangles, parts, neck)?)
+        }
+        None => None,
+    };
     let report = BustReport {
+        parts,
         triangles: mesh.triangles.len(),
         size_mm: size,
         volume_mm3,
@@ -968,6 +994,11 @@ fn join_parts(
     Ok(joined)
 }
 
+/// The height of the band at the neck's cut that a body is stretched from.
+fn stretched_band(edge: f64, head_height: f64) -> f64 {
+    (2.0 * edge).min(0.5 * NECK_DIRECTION_SHARE * head_height)
+}
+
 /// Raise the head, whose base rests on z = 0, by `height` and add a body
 /// below it. The neck is continued by stretching its lowest band, two edges
 /// tall, down to the build plate, so the body begins with the neck's own
@@ -998,7 +1029,7 @@ fn add_body(
         .bounding_box()
         .map(|bounds| bounds.dimensions())
         .ok_or_else(|| GeometryError::Kernel("the bust has no extent".into()))?;
-    let band = (2.0 * edge).min(0.5 * rise);
+    let band = stretched_band(edge, head_height);
     // How far the stretched neck lies back along a lean at a height.
     let back = move |lean: [f64; 2], z: f64| {
         let share = 1.0 - (z / (band + height)).clamp(0.0, 1.0);
@@ -2011,6 +2042,14 @@ fn validate(request: &BustRequest) -> Result<(), GeometryError> {
     {
         return invalid("the mouth recess must be a positive number of millimetres");
     }
+    if let Some(parts) = &request.parts {
+        if parts.vertices.len() != request.vertices.len() {
+            return invalid("the head's parts must label every vertex");
+        }
+        if request.hollow.is_some() {
+            return invalid("a hollow bust cannot be divided into parts");
+        }
+    }
     if let Some(body) = request.body
         && ![body.height_mm, body.width_mm, body.depth_mm]
             .iter()
@@ -2896,6 +2935,7 @@ mod tests {
             eyes: None,
             body: None,
             mouth_recess_mm: None,
+            parts: None,
         }
     }
 

@@ -12,6 +12,7 @@ mod head;
 pub mod lithophane;
 mod native;
 pub mod output;
+pub mod painted;
 mod photo;
 pub mod print_prep;
 pub mod relief;

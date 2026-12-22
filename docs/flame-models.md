@@ -391,6 +391,7 @@ and this check are shared with the general
 | `brows` | `none` | `none` or `raised`; see [Brows](#brows) |
 | `brow_height_mm` | 1% of the height above the plinth with `raised`, and at least two layers with a `printer` | 0.05 to 5, and at most 20% of `height_mm` |
 | `brow_map` | none; needed with `raised` | workspace path of a square PNG colour map in the model's texture layout |
+| `paint` | none | see [Filament colours](#filament-colours); solid busts only |
 | `overwrite` | false | |
 
 A solid bust suits FDM printing, where the slicer's infill already saves
@@ -810,6 +811,37 @@ valid solid and took about 8 seconds, as without them. The brows took 15% of
 the brow area. Renders showed two raised brows over the eyes with the
 photographed brows' arches, thinning toward their outer ends, where the
 photographed brows are lighter.
+
+### Filament colours
+
+`paint` also writes the bust as a 3MF whose triangles carry a filament for
+each named part, for printers that change filament. The STL is the same as
+without it.
+
+```json
+{"action": "prepare_print", "params": {
+  "variant": "flame2020_generic",
+  "path": "busts/colour.stl",
+  "plinth_height_mm": 8,
+  "paint": {"path": "busts/colour.3mf", "skin": 1, "hair": 2, "lips": 3,
+            "eyes": 4, "iris": 2, "base": 5}
+}}
+```
+
+Each part names a filament from 1 to 16; `path` and `skin` are required, and a
+part left out takes the skin's. `hair` is the scalp, or `hair_vertices`;
+`base` is a plinth, shoulders or extended neck. The regions come from the
+model, so it must be converted with `--masks`.
+
+Borders are evened out, and a patch under 1 mm² joins its neighbour. Borders
+follow the edges of the mesh, so close up they are slightly stepped. The
+response's `paint` gives each filament's area and number of patches.
+`not_visible` lists filaments whose parts are too small to show: on synthetic
+heads, 100 mm busts kept every part, 60 mm busts lost the whites of the eyes
+and 40 mm busts lost the eyes altogether.
+
+The file uses the `paint_color` attribute that OrcaSlicer reads. Set up the
+same number of filaments in the slicer, and check its preview before printing.
 
 ## Reconstruct a head from photographs
 

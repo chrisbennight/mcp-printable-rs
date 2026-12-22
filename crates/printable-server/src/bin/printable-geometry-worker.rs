@@ -3,16 +3,17 @@
 //!
 //! `printable-geometry-worker <fixed.stl> <moving.stl> <options.json>` analyses
 //! an assembly; `printable-geometry-worker --bust <request.json> <output.stl>`
-//! writes a closed, upright bust; `--prepare-print <request.json> <output.stl>`
+//! writes a closed, upright bust, and a painted `.3mf` beside it when its
+//! parts are labelled; `--prepare-print <request.json> <output.stl>`
 //! rebuilds a mesh as a printable solid; `printable-geometry-worker --relief
 //! <request.json> <output-directory>` builds a relief from analysis maps;
 //! `--lithophane <request.json> <output-directory>` builds a lithophane. All
 //! print `{"report": ...}` or `{"error": {"code", "message"}}` on stdout.
 
-use std::{ffi::OsString, fs, io, process::ExitCode};
+use std::{ffi::OsString, fs, io, path::Path, process::ExitCode};
 
 use printable_geom::{AssemblyOptions, BustRequest, analyze_assembly_stl, bust_stl, prepare_bust};
-use printable_server::tools::{bake_texture, lithophane, print_prep, relief};
+use printable_server::tools::{bake_texture, lithophane, painted, print_prep, relief};
 use serde_json::{Value, json};
 
 const BUST_FLAG: &str = "--bust";
@@ -170,6 +171,15 @@ fn run_bust(request_path: &OsString, output_path: &OsString) -> Result<Value, Wo
         code: "geometry_worker_io",
         message: "geometry worker could not write the bust STL".to_string(),
     })?;
+    if let Some(parts) = &report.parts {
+        painted::painted_3mf(&mesh, &parts.triangles)
+            .ok()
+            .and_then(|bytes| fs::write(Path::new(output_path).with_extension("3mf"), bytes).ok())
+            .ok_or_else(|| WorkerFailure {
+                code: "geometry_worker_io",
+                message: "geometry worker could not write the painted 3MF".to_string(),
+            })?;
+    }
     serde_json::to_value(report).map_err(|_| WorkerFailure {
         code: "geometry",
         message: "geometry worker could not encode the bust report".to_string(),
