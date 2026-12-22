@@ -1868,6 +1868,60 @@ async fn workspace_write_refuses_overwrite_and_bad_base64() {
 }
 
 #[tokio::test]
+async fn write_stores_text_exactly_and_needs_one_content_form() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ws = workspace(Some(tmp.path()));
+    let up = uploads();
+    let blender = client("127.0.0.1", 9);
+    let cfg = settings("127.0.0.1", 9);
+    let write = |arguments| {
+        dispatch(
+            &ws,
+            &up,
+            &blender,
+            &cfg,
+            "printable_workspace_write",
+            arguments,
+        )
+    };
+
+    let script = "width = 33.25  # Ø ≥ 5 mm\r\n\tname = \"a\\\\b\"\n";
+    let written = write(json!({"path": "part.py", "text": script}))
+        .await
+        .expect("text write");
+    assert_eq!(written["size_bytes"], json!(script.len()));
+    assert_eq!(
+        std::fs::read(tmp.path().join("part.py")).expect("stored script"),
+        script.as_bytes()
+    );
+
+    for arguments in [
+        json!({"path": "none.py"}),
+        json!({"path": "none.py", "text": "a", "data_base64": b64(b"a")}),
+    ] {
+        let err = write(arguments).await.expect_err("one content form");
+        assert_eq!(
+            err.to_string(),
+            "invalid arguments: give exactly one of text or data_base64"
+        );
+    }
+    assert!(!tmp.path().join("none.py").exists());
+
+    // The limit counts bytes, not characters.
+    write(json!({"path": "cap.py", "text": "a".repeat(CHUNK_MAX_DECODED)}))
+        .await
+        .expect("text at the limit");
+    let err = write(json!({"path": "over.py", "text": "é".repeat(CHUNK_MAX_DECODED / 2 + 1)}))
+        .await
+        .expect_err("text over the limit");
+    assert_eq!(err.code(), "payload_too_large");
+    let err = write(json!({"path": "../escape.py", "text": "a"}))
+        .await
+        .expect_err("text stays confined");
+    assert!(matches!(err, ToolError::Workspace(_)), "got {err:?}");
+}
+
+#[tokio::test]
 async fn single_shot_write_caps_at_one_chunk() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let ws = workspace(Some(tmp.path()));
