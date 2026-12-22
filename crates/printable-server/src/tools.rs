@@ -6346,12 +6346,12 @@ fn gpu_report(blender: Option<&str>, photo: Option<Option<&str>>) -> Value {
             "Pixal3D and TRELLIS.2 need an NVIDIA GPU",
         );
         limit(
-            "photo.analyze with a moge3 model",
+            "MoGe-3 models in photo.analyze and photo.relief",
             "unavailable",
-            "MoGe-3 needs an NVIDIA GPU; omit the model to use moge2-vitl-normal",
+            "MoGe-3 needs an NVIDIA GPU; the default models run on the processor",
         );
         limit(
-            "photo.depth and photo.analyze with normals",
+            "photo.depth, and normals in photo.analyze and photo.relief",
             "slow",
             "Marigold V2 takes minutes; for depth alone use photo.analyze",
         );

@@ -129,7 +129,7 @@ services:
     pids_limit: 512
     mem_limit: ${PRINTABLE_RECON_MEMORY:-24g}
     memswap_limit: ${PRINTABLE_RECON_MEMORY:-24g}
-    cpus: 8
+    cpus: ${PRINTABLE_RECON_CPUS:-8}
     restart: unless-stopped
     tmpfs:
       - /tmp:rw,size=256m,uid=10001,gid=10001,mode=1770

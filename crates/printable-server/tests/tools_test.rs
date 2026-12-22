@@ -2476,8 +2476,14 @@ async fn status_names_what_is_unavailable_or_slow_without_a_gpu() {
             ("EEVEE renders and native viewport captures", "slow"),
             ("CYCLES renders", "slow"),
             ("photo.object", "unavailable"),
-            ("photo.analyze with a moge3 model", "unavailable"),
-            ("photo.depth and photo.analyze with normals", "slow"),
+            (
+                "MoGe-3 models in photo.analyze and photo.relief",
+                "unavailable"
+            ),
+            (
+                "photo.depth, and normals in photo.analyze and photo.relief",
+                "slow"
+            ),
         ]
     );
 

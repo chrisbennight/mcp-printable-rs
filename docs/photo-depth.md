@@ -145,7 +145,9 @@ services:
 The FLAME checkpoints are not needed for depth: the worker offers whichever
 jobs have their files present. Without a GPU the installation sets
 `PRINTABLE_RECON_DEVICE` to `cpu`, and depth takes minutes: depth and normals
-together took 303 s at 1024 px and 935 s at 2048 px on a 32-thread processor.
+together took 303 s at 1024 px and 935 s at 2048 px on a 32-thread processor in
+a benchmark that used 32-bit numbers. The worker uses 16-bit ones, whose time on
+a processor was not measured.
 For depth alone, [`photo.analyze`](photo-geometry.md) is much faster there. When
 the device is `auto` and no GPU is visible, a depth request fails with
 `unavailable`.

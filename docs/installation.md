@@ -50,8 +50,8 @@ docker compose --env-file .dev/compose.env up -d --wait --wait-timeout 600
 python3 scripts/printable_client.py status
 ```
 
-`.dev/compose.env` now pins every image by digest. To update later, repeat the
-commands from `record=` onwards, except `create-local-secret`; writing the
+`.dev/compose.env` now pins every image by digest. To update later, run
+`git fetch`, then repeat the commands from `record=` onwards, except `create-local-secret`; writing the
 file again removes lines you added, such as the GPU line below. See
 [releases](releases.md) to verify a set before running it.
 
@@ -84,8 +84,8 @@ These need an NVIDIA GPU and are refused without one:
 
 - `photo.object`: generating an object's shape from a photograph, with Pixal3D
   or TRELLIS.2.
-- `photo.analyze` with a MoGe-3 model. The default without a GPU is MoGe-2,
-  which works.
+- MoGe-3 models in `photo.analyze` and `photo.relief`. The default models work
+  without a GPU.
 
 Everything else in the table below works on the processor, some of it slowly.
 
@@ -106,10 +106,10 @@ refuses an object request it cannot run and gives the reason.
 | Blender modeling, scenes, STL import and export | Works | CI, without a GPU |
 | EEVEE renders, native viewport and editor captures | Works, but slow: graphics are drawn in software | A default 512 px still took 21 s against 7 s with an RTX 4090, on eight threads of a Core i9-13900K |
 | Cycles renders | Works; large renders are slow | On the same machine, a 2048 px still with 1,024 samples took 23 s against 15 s; a default 512 px still took 1-2 s on either |
-| Photograph analysis (`photo.analyze`), and relief from it | Works | 48-54 s against 20-24 s with an RTX 4090, [measured](../evidence/photo-geometry-gpu-cpu.md) on a 24-core processor. MoGe-3 models need a GPU; the default without one is MoGe-2 |
+| Photograph analysis (`photo.analyze`), and relief from it | Works | 48-54 s against 20-24 s with an RTX 4090, [measured](../evidence/photo-geometry-gpu-cpu.md) on a 24-core processor. MoGe-3 models need a GPU; the defaults without one do not use them |
 | Heads from photographs (`head.reconstruct`, `photo_to_bust`) | Works | About 30-40 s on a [busy four-core processor](flame-models.md) |
-| `photo.depth`, and `photo.analyze` with `normals` | Works, but slow; keep `max_side` at 1024 | Depth and normals took 303 s at 1024 px and 935 s at 2048 px, longer than the default 900 s limit, [measured](../evidence/depth-benchmark.md) on a 32-thread processor |
-| `photo.object` (Pixal3D and TRELLIS.2) | Needs a GPU; refused | TRELLIS.2's code requires CUDA. Pixal3D has no recorded processor time that fits its 30-minute limit |
+| `photo.depth`, and `normals` in `photo.analyze` and `photo.relief` | Slow; keep the image side at 1024 px | A benchmark took 303 s at 1024 px and 935 s at 2048 px for depth and normals, [measured](../evidence/depth-benchmark.md) on a 32-thread processor. It used 32-bit numbers; the worker uses 16-bit ones, whose time was not measured. The default limit is 900 s |
+| `photo.object` (Pixal3D and TRELLIS.2) | Needs a GPU; refused | TRELLIS.2's code requires CUDA. Pixal3D has produced a shape on a processor, but no time was recorded, so it is not offered |
 | Obico print failure detection | Upstream supports it | Not tested here |
 
 Photograph features also need the optional
@@ -121,8 +121,9 @@ shadows and edges.
 
 ## Add the photograph worker
 
-The worker's image adds about 3.6 GB, and its models download on first use. Add
-the image from the same release record and turn its profile on:
+The worker's image adds about 3.6 GB. The models for photograph analysis and
+TRELLIS.2 download on first use; head reconstruction, `photo.depth` and Pixal3D
+need model files you supply. Add the image from the same release record and turn its profile on:
 
 ```sh
 docker image inspect --format 'PRINTABLE_RECON_IMAGE={{index .Config.Labels "org.printable.recon.image"}}@{{index .Config.Labels "org.printable.recon.digest"}}' "$record" >> .dev/compose.env
@@ -130,8 +131,8 @@ echo COMPOSE_PROFILES=photo >> .dev/compose.env
 docker compose --env-file .dev/compose.env up -d --wait --wait-timeout 600
 ```
 
-It needs at least eight processors, because Docker refuses its processor limit
-on a smaller machine. It may use up to 24 GB of memory; set
+On a machine with fewer than eight processors, also set `PRINTABLE_RECON_CPUS`
+to the number it has, because Docker refuses a higher limit. The worker may use up to 24 GB of memory; set
 `PRINTABLE_RECON_MEMORY` to change that.
 See [photograph analysis](photo-geometry.md), [objects](photo-object.md) and
 [heads](flame-models.md) for models and licenses.

@@ -914,7 +914,7 @@ impl ReconWorker {
     }
 
     /// Refuse to generate an object on a worker configured for the
-    /// processor, where a generation would exceed its deadline.
+    /// processor: TRELLIS.2 cannot run there and Pixal3D is too slow to offer.
     fn require_object_gpu(&self) -> Result<(), ToolError> {
         if self.config.device == "cpu" {
             return Err(reconstruction_error(
