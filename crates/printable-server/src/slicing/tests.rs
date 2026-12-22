@@ -84,11 +84,11 @@ fn settings_substitution_summary_distinguishes_empty_missing_and_truncated_repor
     let directory = tempfile::tempdir().unwrap();
     let report = directory.path().join("result.json");
     std::fs::write(&report, br#"{"return_code":0}"#).unwrap();
-    let (legacy, summary) = public_native_result(&report).ok().unwrap();
+    let (legacy, summary, _) = public_native_result(&report).ok().unwrap();
     assert_eq!(legacy, br#"{"return_code":0}"#);
     assert!(summary.is_none());
     std::fs::write(&report, br#"{"return_code":0,"warnings":[]}"#).unwrap();
-    let (clean, empty) = public_native_result(&report).ok().unwrap();
+    let (clean, empty, _) = public_native_result(&report).ok().unwrap();
     assert_eq!(clean, legacy);
     assert_eq!(
         json!(empty.unwrap()),
@@ -102,7 +102,7 @@ fn settings_substitution_summary_distinguishes_empty_missing_and_truncated_repor
         .rev()
         .collect();
     std::fs::write(&report, json!({"warnings":warnings}).to_string()).unwrap();
-    let (_, capped) = public_native_result(&report).ok().unwrap();
+    let (_, capped, _) = public_native_result(&report).ok().unwrap();
     let capped = json!(capped.unwrap());
     assert_eq!(capped["keys"].as_array().unwrap().len(), 32);
     assert_eq!(capped["keys"][0], "setting_00");
@@ -110,7 +110,11 @@ fn settings_substitution_summary_distinguishes_empty_missing_and_truncated_repor
     assert_eq!(capped["truncated"], true);
 
     std::fs::write(&report, vec![b' '; 1024 * 1024 + 1]).unwrap();
-    let (placeholder, unavailable) = public_native_result(&report).unwrap();
+    let (placeholder, unavailable, warnings) = public_native_result(&report).unwrap();
+    assert_eq!(
+        json!(warnings.unwrap()),
+        json!({"state":"unavailable","reason":"too_large"})
+    );
     assert_eq!(
         json!(unavailable.unwrap()),
         json!({"state":"unavailable","reason":"too_large"})
@@ -160,7 +164,8 @@ shutil.copyfile(root/'fixture.gcode',output/'plate_1.gcode')
 (output/'result.json').write_text('''{"return_code":0,"warnings":[
  {"class":"config_value_substituted","key":"ironing_type","file":"/private/staging/process.json","old_value":"invalid"},
  {"class":"config_value_substituted","key":"ironing_type"},
- {"class":"unrelated_warning","key":"wall_loops"}]}''')
+ {"class":"slicing_warning_non_critical","plate_id":1,"text":"It seems object /private/staging/a.stl has large overhangs. Please re-orient the object or enable support generation."}],
+ "sliced_plates":[{"id":1,"warning_message":"It seems object /private/staging/a.stl has large overhangs. Please re-orient the object or enable support generation."}]}''')
 "#,
     )
     .unwrap();
@@ -212,6 +217,12 @@ shutil.copyfile(root/'fixture.gcode',output/'plate_1.gcode')
         json!({"state":"reported","keys":["ironing_type"],"truncated":false})
     );
     assert_eq!(
+        state["native_warnings"],
+        json!({"state":"reported","truncated":false,"items":[{"kind":"large_overhangs","plate":1,
+            "message":"An object has large overhangs. Re-orient it or enable supports."}]})
+    );
+    assert_eq!(retained.data["native_warnings"], state["native_warnings"]);
+    assert_eq!(
         retained.data["settings_substitutions"],
         state["settings_substitutions"]
     );
@@ -225,7 +236,7 @@ shutil.copyfile(root/'fixture.gcode',output/'plate_1.gcode')
         .unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&native_report).unwrap(),
-        json!({"return_code":0})
+        json!({"return_code":0,"sliced_plates":[{"id":1}]})
     );
     assert_eq!(
         state["artifacts"]["result.json"]["sha256"],

@@ -391,6 +391,7 @@ async fn import_snapshots_project_bytes_and_uploads_once_on_a_current_thread_run
     )
     .unwrap();
     assert_eq!(intent.data["applicability"]["slice"], "unverified");
+    assert_eq!(result["slice_check"], json!({"status":"unverified"}));
     ws.write_artifact(
         "projects/import-fixture/part.gcode.3mf",
         b"replacement",
@@ -515,9 +516,11 @@ async fn delivery_links_reviewed_bytes_to_acceptance_and_later_observations() {
     .unwrap();
     ws.write_artifact("projects/p/part.gcode.3mf", b"fixture", false)
         .unwrap();
+    let warnings = json!({"state":"reported","truncated":false,
+        "items":[{"kind":"large_overhangs","plate":1,"message":"fixture"}]});
     let slice = provenance::store(&ws,Kind::Slice,"p",json!({
         "source_sha256":provenance::digest(b"model"),"settings":{"layer_height":0.2},
-        "design_evidence":{"status":"unverified"},
+        "design_evidence":{"status":"unverified"},"preflight":{"status":"blocked"},"native_warnings":warnings,
         "artifacts":{"model.gcode.3mf":{"sha256":provenance::digest(b"fixture"),"artifact":{"path":"projects/p/part.gcode.3mf","size_bytes":7}},
         "plate_1.gcode":{"sha256":provenance::digest(b"gcode"),"artifact":{"path":"projects/p/plate_1.gcode","size_bytes":5}}}})).unwrap();
     let review = provenance::store(
@@ -543,6 +546,10 @@ async fn delivery_links_reviewed_bytes_to_acceptance_and_later_observations() {
         .unwrap();
     validate("print", &staged);
     assert_eq!(staged["delivery_evidence"]["execution"], "not_observed");
+    // A blocked slice is reported, not refused.
+    let check = json!({"status":"blocked","native_warnings":warnings});
+    assert_eq!(imported["slice_check"], check);
+    assert_eq!(staged["print"]["project_source"]["slice_check"], check);
     let started = service
         .control(
             serde_json::from_value(json!({"action":"start","params":{"print_id":7}})).unwrap(),
