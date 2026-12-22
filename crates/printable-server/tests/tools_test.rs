@@ -1911,14 +1911,28 @@ async fn write_stores_text_exactly_and_needs_one_content_form() {
     write(json!({"path": "cap.py", "text": "a".repeat(CHUNK_MAX_DECODED)}))
         .await
         .expect("text at the limit");
-    let err = write(json!({"path": "over.py", "text": "é".repeat(CHUNK_MAX_DECODED / 2 + 1)}))
-        .await
-        .expect_err("text over the limit");
-    assert_eq!(err.code(), "payload_too_large");
-    let err = write(json!({"path": "../escape.py", "text": "a"}))
-        .await
-        .expect_err("text stays confined");
-    assert!(matches!(err, ToolError::Workspace(_)), "got {err:?}");
+    let over = "é".repeat(CHUNK_MAX_DECODED / 2 + 1);
+    // Text and base64 meet the same limits. The last case needs a full workspace.
+    for (path, content, code) in [
+        ("over.py", over.as_str(), "payload_too_large"),
+        ("../escape.py", "a", "path_escapes"),
+        (".printable/jobs/x.json", "a", "reserved_path"),
+        ("part.exe", "a", "unsupported_type"),
+        ("part.py", "a", "already_exists"),
+        ("full.py", "a", "storage_budget_exceeded"),
+    ] {
+        if code == "storage_budget_exceeded" {
+            ws.configure_storage_budget(Some(1)).expect("tiny budget");
+        }
+        for arguments in [
+            json!({"path": path, "text": content}),
+            json!({"path": path, "data_base64": b64(content.as_bytes())}),
+        ] {
+            let err = write(arguments).await.expect_err(path);
+            assert_eq!(err.code(), code, "{path}: {err}");
+        }
+    }
+    assert!(!tmp.path().join("full.py").exists());
 }
 
 #[tokio::test]
