@@ -525,25 +525,22 @@ fn moved_action(tool: &str, action: &str) -> Option<(String, String)> {
     if action_access(tool, action).is_some() {
         return None;
     }
-    let counterparts = match tool {
-        "print" => vec!["printer".to_owned()],
-        "printer" => vec!["print".to_owned()],
-        "project" | "collection" => vec![CATALOG.to_owned()],
-        CATALOG => vec!["project".to_owned(), "collection".to_owned()],
-        _ => vec![match tool.strip_suffix("_read") {
-            Some(writer) => writer.to_owned(),
-            None => format!("{tool}_read"),
-        }],
+    let read = format!("{tool}_read");
+    let collection_action = format!("collection_{action}");
+    let (owner, action) = match (tool, action) {
+        // The other tool means something else by these names, or two tools have them.
+        ("print", "list" | "history" | "status")
+        | ("project", "status")
+        | (CATALOG, "create" | "update") => return None,
+        ("collection", _) => (CATALOG, collection_action.as_str()),
+        ("print", _) => ("printer", action),
+        ("printer", _) => ("print", action),
+        ("project", _) => (CATALOG, action),
+        (CATALOG, "delete" | "add_projects" | "remove_projects") => ("collection", action),
+        (CATALOG, _) => ("project", action),
+        _ => (tool.strip_suffix("_read").unwrap_or(&read), action),
     };
-    // `catalog` reads collections with `collection_get` and `collection_list`.
-    [format!("{tool}_{action}"), action.to_owned()]
-        .into_iter()
-        .find_map(|action| {
-            let owner = counterparts
-                .iter()
-                .find(|owner| action_access(owner, &action).is_some())?;
-            Some((owner.clone(), action))
-        })
+    action_access(owner, action).map(|_| (owner.to_owned(), action.to_owned()))
 }
 
 pub fn resolve(name: &str, mut arguments: Value) -> Result<ResolvedCall, ToolError> {
@@ -1279,6 +1276,18 @@ mod tests {
                 "get",
                 json!({}),
                 "call `catalog` with action `collection_get` instead",
+            ),
+            (
+                "print",
+                "list",
+                json!({}),
+                "action: unknown variant `list`, expected one of",
+            ),
+            (
+                "catalog",
+                "create",
+                json!({}),
+                "action: unknown variant `create`, expected one of",
             ),
         ] {
             for call in [
