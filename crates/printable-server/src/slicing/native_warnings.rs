@@ -24,7 +24,7 @@ pub(crate) enum NativeWarnings {
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct NativeWarning {
     kind: Kind,
-    /// Absent when the engine does not identify the plate reliably.
+    /// Absent when the engine did not name the plate.
     #[serde(skip_serializing_if = "Option::is_none")]
     plate: Option<u64>,
     message: &'static str,
@@ -86,29 +86,18 @@ impl Kind {
             }
         }
     }
-
-    /// Orca collects warnings before it exports each plate's G-code. A warning
-    /// raised during export is therefore recorded under the next plate.
-    fn plate_is_reliable(self) -> bool {
-        matches!(
-            self,
-            Self::FloatingRegions | Self::FloatingCantilever | Self::LargeOverhangs
-        )
-    }
 }
 
 impl NativeWarnings {
     /// Read both places Orca records warnings: the `warnings` list, and the last
-    /// warning of each plate, which is the only record of a critical one. The
-    /// plate text is removed from the retained report because it can contain
-    /// user values.
+    /// warning of each plate. The plate text is removed from the retained
+    /// report because it can contain user values.
     pub(super) fn take(report: &mut Map<String, Value>, warnings: Option<&Value>) -> Option<Self> {
         let mut found = BTreeSet::new();
         let mut present = false;
         let mut add = |text: Option<&str>, plate: &Value| {
             let kind = text.map_or(Kind::Other, Kind::classify);
-            let plate = plate.as_u64().filter(|_| kind.plate_is_reliable());
-            found.insert((kind, plate));
+            found.insert((kind, plate.as_u64()));
         };
         for plate in report
             .get_mut("sliced_plates")
@@ -184,13 +173,29 @@ mod tests {
     }
 
     #[test]
-    fn a_critical_warning_found_only_on_a_plate_is_reported_without_a_plate_claim() {
+    fn warnings_raised_while_writing_gcode_name_their_plate() {
+        let collision = "A G-code move intersects a collision volume for extruder 1. This may cause a printer collision.";
+        let seam = "Precise Seam: Seam Blocked modifier \"a\" of \"b\" covers an entire perimeter.";
+        let (result, _) = take(json!({
+            "warnings":[
+                {"class":"slicing_warning_critical","plate_id":1,"text":collision},
+                {"class":"slicing_warning_non_critical","plate_id":1,"text":seam}],
+            "sliced_plates":[{"id":1,"warning_message":seam},{"id":2,"warning_message":""}]}));
+        let found: Vec<_> = result["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| (item["kind"].as_str().unwrap(), item["plate"].as_u64()))
+            .collect();
+        assert_eq!(found, [("collision_volume", Some(1)), ("other", Some(1))]);
+    }
+
+    #[test]
+    fn a_warning_without_a_plate_number_makes_no_plate_claim() {
         let (result, _) = take(json!({"warnings":[],"sliced_plates":[
-            {"id":1,"warning_message":""},
-            {"warning_message":"A G-code move intersects a collision volume for extruder 1. This may cause a printer collision."}]}));
+            {"warning_message":"A G-code move intersects a collision volume."}]}));
         assert_eq!(result["items"][0]["kind"], "collision_volume");
         assert!(result["items"][0].get("plate").is_none());
-        assert_eq!(result["items"].as_array().unwrap().len(), 1);
     }
 
     #[test]

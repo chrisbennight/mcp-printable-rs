@@ -20,7 +20,7 @@ from PIL import Image
 from capture_fixture import COLORS, create_banded_fixture, create_fixture, verify_bed_surface, verify_camera_replay, verify_capture
 from preparation_fixture import create_software_profiles, extruded_fixture, linear_deposition_paths, object_material_assignments, tower_paths
 
-ENGINE_SOURCE_REVISION = "6320f7282263ac81d5a133c47e77e08191b409a2"
+ENGINE_SOURCE_REVISION = "9464172e6d7798cf6c7a141387b192884994584a"
 
 
 def verify_thumbnail(payload, name):
@@ -215,7 +215,7 @@ with tempfile.TemporaryDirectory() as directory:
         with urllib.request.urlopen("http://127.0.0.1:8003/readyz", timeout=5) as response:
             readiness = json.load(response)
         assert readiness["state"] == "ready"
-        assert readiness["engine"] == "OrcaSlicer" and readiness["version"] == "2.5.1"
+        assert readiness["engine"] == "OrcaSlicer" and readiness["version"] == "2.5.4"
         assert readiness["native_capture"] is True
         assert all(count > 0 for count in readiness["profile_counts"].values())
         verify_library_preview()
@@ -804,7 +804,7 @@ with tempfile.TemporaryDirectory() as directory:
         record = (root / reference["path"]).read_bytes()
         assert hashlib.sha256(record).hexdigest() == reference["sha256"]
         engine = json.loads(record)["data"]["engine"]
-        assert engine["version"] == "2.5.1" and engine["source_revision"] == ENGINE_SOURCE_REVISION
+        assert engine["version"] == "2.5.4" and engine["source_revision"] == ENGINE_SOURCE_REVISION
         evidence = {"engine_source_revision": engine["source_revision"],
             "physical_result": "not_observed", "flat_top": [{"slice": result["handle"],
                 "slice_provenance": result["state"]["provenance"], "review": result["review"]["provenance"],
