@@ -9,7 +9,7 @@ import struct
 
 import numpy as np
 
-from .mesh_coarsening import cluster, release_pages
+from .mesh_coarsening import available_memory, cluster, cluster_in_memory, in_memory_bytes, release_pages
 
 
 STL_RECORD = np.dtype([("normal", "<f4", 3), ("corners", "<f4", (3, 3)), ("attribute", "<u2")])
@@ -90,7 +90,10 @@ def deliver(
         voxels = max(1, int(np.ceil(np.sqrt(generated / simplifier_faces))))
         while len(faces) > simplifier_faces:
             prepared = scratch / f"grid-{voxels}"
-            points, triangles = cluster(vertices, faces, voxels / resolution, prepared)
+            if available_memory() >= in_memory_bytes(len(vertices), len(faces)):
+                points, triangles = cluster_in_memory(vertices, faces, voxels / resolution)
+            else:
+                points, triangles = cluster(vertices, faces, voxels / resolution, prepared)
             passes.append({"voxels": voxels, "triangles": len(triangles)})
             if len(triangles) <= simplifier_faces:
                 vertices, faces = points, triangles
