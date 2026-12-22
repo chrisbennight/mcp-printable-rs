@@ -31,6 +31,7 @@ mod fit;
 mod intersect;
 mod isosurface;
 pub mod limit;
+mod lost;
 pub mod plate;
 mod print_check;
 pub mod print_collision;
@@ -56,6 +57,7 @@ pub use fit::{
     DimensionOptions, DimensionReport, DimensionRequirement, FeatureFit, FeatureRequest, Fit,
     Geometry, Measure, RequirementCheck, Shape, VerticalHole, vertical_holes,
 };
+pub use lost::LostSurface;
 pub use print_check::{PrintChecks, SurfaceFinding, SurfaceRegion};
 pub use print_prep::{
     Finding, KeptParts, Parts, PrintPrepOptions, PrintPrepReport, Region, SourceSummary,
