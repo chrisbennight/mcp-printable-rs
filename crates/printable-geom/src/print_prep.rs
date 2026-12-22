@@ -16,6 +16,7 @@ use manifold_csg::Manifold;
 use serde::{Deserialize, Serialize};
 
 use crate::bust::{add_plinth, hollow_out, single_precision};
+use crate::lost::{LostSurface, SurfaceCells};
 use crate::print_check::{self, PrintChecks, SurfaceFinding, root};
 use crate::{GeometryError, Hollow, HollowReport, Plinth, PlinthReport, TriangleMesh, remesh};
 
@@ -31,7 +32,7 @@ const DEFAULT_EDGE_SHARE: f64 = 0.004;
 const MIN_DEFAULT_EDGE_MM: f64 = 0.1;
 
 /// Choices for [`prepare_print`].
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrintPrepOptions {
     /// Edge length of the rebuilt surface. Detail finer than about one and
@@ -162,6 +163,9 @@ pub struct PrintPrepReport {
     pub triangles: usize,
     /// Separate solids in the result, each printable on its own.
     pub shells: usize,
+    /// Present when a major part of the source is missing from the solid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost: Option<LostSurface>,
     pub volume_mm3: f64,
     /// Extent along x, y and z; the solid rests on z = 0.
     pub size_mm: [f64; 3],
@@ -232,6 +236,7 @@ pub fn prepare_print(
         open_edges,
         volume_mm3: (open_edges == 0).then(|| signed_volume(&vertices, &triangles)),
     };
+    let source_surface = SurfaceCells::new(&vertices, &triangles);
     let flipped_triangles = orient(&mut triangles, &pieces);
     let (openings_closed, openings_left) = close_openings(&mut vertices, &mut triangles);
     drop(pieces);
@@ -330,6 +335,9 @@ pub fn prepare_print(
     } else {
         Manifold::batch_difference(&[vec![solid], removed].concat())
     };
+    // Compared before rescaling, which would hide what is missing.
+    let lost = source_surface.lost_from(&solid, edge);
+    drop(source_surface);
     let bounds = solid
         .bounding_box()
         .ok_or_else(|| GeometryError::Kernel("the prepared solid is empty".into()))?;
@@ -409,6 +417,7 @@ pub fn prepare_print(
         edge_length_mm: edge * scale,
         triangles: mesh.triangles.len(),
         shells,
+        lost,
         volume_mm3,
         size_mm,
         floating_parts,
@@ -860,6 +869,58 @@ mod tests {
             .map(|vertex| vertex[2])
             .fold(f64::INFINITY, f64::min);
         assert!(low.abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_major_part_lost_with_its_link_is_reported_before_rescaling() {
+        let blocks = |link: f64| {
+            joined(&[
+                cuboid([0.0; 3], [20.0; 3]),
+                cuboid([60.0, 0.0, 0.0], [15.0; 3]),
+                cuboid([15.03, 7.03, 7.03], [50.0, link, link]),
+            ])
+        };
+        let options = |edge| PrintPrepOptions {
+            parts: KeptParts::Largest,
+            longest_side_mm: Some(75.0),
+            ..request(edge)
+        };
+        let (_, report) = prepare(blocks(0.3), &options(1.0)).unwrap();
+        // The remaining block fills the requested size, but is not the whole.
+        assert!((report.size_mm[0] - 75.0).abs() < 0.1, "{report:?}");
+        let lost = report.lost.unwrap();
+        assert!(lost.finer_may_help);
+        assert!(lost.largest_region_mm > 45.0, "{lost:?}");
+        assert!(lost.message.starts_with("This solid is incomplete"));
+        let (_, report) = prepare(blocks(3.0), &options(1.0)).unwrap();
+        assert_eq!(report.lost, None);
+    }
+
+    #[test]
+    fn separate_pieces_are_lost_when_large_and_debris_when_small() {
+        let beside = |size: f64| {
+            joined(&[
+                cuboid([0.0; 3], [40.0; 3]),
+                cuboid([50.0, 0.0, 0.0], [size; 3]),
+            ])
+        };
+        let options = PrintPrepOptions {
+            parts: KeptParts::Largest,
+            ..request(1.0)
+        };
+        let (_, report) = prepare(beside(20.0), &options).unwrap();
+        // Finer facets cannot join what the source does not.
+        assert!(!report.lost.unwrap().finer_may_help);
+        let (_, report) = prepare(beside(2.0), &options).unwrap();
+        assert_eq!(report.smaller_parts.unwrap().count, 1);
+        assert_eq!(report.lost, None);
+    }
+
+    #[test]
+    fn surface_buried_by_the_union_is_not_lost() {
+        let nested = joined(&[cuboid([0.0; 3], [40.0; 3]), cuboid([10.0; 3], [20.0; 3])]);
+        let (_, report) = prepare(nested, &request(1.0)).unwrap();
+        assert_eq!(report.lost, None);
     }
 
     #[test]
