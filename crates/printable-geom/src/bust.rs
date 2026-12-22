@@ -182,7 +182,7 @@ pub struct BustRequest {
 pub enum BodyKind {
     /// The neck continued down along its own direction.
     ExtendedNeck,
-    /// A block of chest and shoulders below the neck.
+    /// A chest and shoulders below the neck.
     Shoulders,
 }
 

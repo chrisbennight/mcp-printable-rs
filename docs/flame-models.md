@@ -332,8 +332,8 @@ ears. `prepare_print` takes the same `variant`, `identity`, `expression` and
    hidden behind it, which holds it on at any size.
 5. The neck is cut flat just above its opening, so the bust rests on z = 0,
    and the height is corrected to exactly `height_mm`.
-6. Optionally, a body is added below the head: a longer neck or a block of
-   chest and shoulders.
+6. Optionally, a body is added below the head: a longer neck, or a chest and
+   shoulders that curve out of the neck.
 7. A cylindrical plinth is added under the base when requested, and by
    default for an FDM `printer`. Its bottom edge can be chamfered.
 8. Optionally, the bust is hollowed for resin printing. Everything deeper than
@@ -699,7 +699,7 @@ what stands below it, within `height_mm` above any plinth:
 
 - `neck`, the default, ends at the neck's cut.
 - `extended_neck` continues the neck down by `neck_extension_mm`.
-- `shoulders` adds a block of chest and shoulders.
+- `shoulders` adds a chest and shoulders that curve out of the neck.
 
 The head keeps at least half the height above the plinth; its scale is
 reduced to make room for the body. The neck is continued by stretching its
@@ -720,11 +720,11 @@ and depth, and how far an extended neck, or the neck above shoulders, leans
 in degrees.
 
 On the FLAME 2020 generic head reconstructed from one photograph, 100 mm
-busts with an extended neck and with shoulders, with and without an FDM
-plinth and carved eyes, were each one valid solid and took 4 to 6 seconds.
-The neck leaned forward by the 30-degree limit, and renders showed the
-extended neck continuing that lean and the shoulders standing square under
-the neck.
+busts with an extended neck, with and without an FDM plinth and carved eyes,
+were each one valid solid and took 4 to 6 seconds. The neck leaned forward by
+the 30-degree limit, and renders showed the extended neck continuing that
+lean. The shape of the shoulders was measured on synthetic heads only; it has
+not been sliced or printed.
 
 ### Hair
 
