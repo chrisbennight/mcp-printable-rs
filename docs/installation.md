@@ -51,8 +51,10 @@ python3 scripts/printable_client.py status
 ```
 
 `.dev/compose.env` now pins every image by digest. To update later, run
-`git fetch`, then repeat the commands from `record=` onwards, except `create-local-secret`; writing the
-file again removes lines you added, such as the GPU line below. See
+`git fetch`, then repeat the commands from `record=` onwards, except
+`create-local-secret`. Writing the file again removes every line you added, so
+add them back before `docker compose up`: the GPU line below, and settings such
+as `COMPOSE_PROFILES` or `PRINTABLE_WORKSPACE_BUDGET_MIB`. See
 [releases](releases.md) to verify a set before running it.
 
 ## Use an NVIDIA GPU
@@ -108,7 +110,7 @@ refuses an object request it cannot run and gives the reason.
 | Cycles renders | Works; large renders are slow | On the same machine, a 2048 px still with 1,024 samples took 23 s against 15 s; a default 512 px still took 1-2 s on either |
 | Photograph analysis (`photo.analyze`), and relief from it | Works | 48-54 s against 20-24 s with an RTX 4090, [measured](../evidence/photo-geometry-gpu-cpu.md) on a 24-core processor. MoGe-3 models need a GPU; the defaults without one do not use them |
 | Heads from photographs (`head.reconstruct`, `photo_to_bust`) | Works | About 30-40 s on a [busy four-core processor](flame-models.md) |
-| `photo.depth`, and `normals` in `photo.analyze` and `photo.relief` | Slow; keep the image side at 1024 px | A benchmark took 303 s at 1024 px and 935 s at 2048 px for depth and normals, [measured](../evidence/depth-benchmark.md) on a 32-thread processor. It used 32-bit numbers; the worker uses 16-bit ones, whose time was not measured. The default limit is 900 s |
+| `photo.depth`, and `normals` in `photo.analyze` and `photo.relief` | Slow; keep the image side at 1024 px | A benchmark took 303 s at 1024 px and 935 s at 2048 px for depth and normals, [measured](../evidence/depth-benchmark.md) on a 32-thread processor. It used 32-bit numbers, as `normals` does here. `photo.depth` uses 16-bit ones, whose time was not measured; its default limit is 900 s |
 | `photo.object` (Pixal3D and TRELLIS.2) | Needs a GPU; refused | TRELLIS.2's code requires CUDA. Pixal3D has produced a shape on a processor, but no time was recorded, so it is not offered |
 | Obico print failure detection | Upstream supports it | Not tested here |
 
