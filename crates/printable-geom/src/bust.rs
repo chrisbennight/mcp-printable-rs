@@ -74,8 +74,8 @@ const SHOULDER_DEPTH_SHARE: f64 = 0.9;
 /// base, and must hold the neck's section reduced to this share of its size.
 const SHOULDER_LINE_SHARE: f64 = 0.4;
 const SHOULDER_TOP_SHARE: f64 = 0.9;
-/// Rows of facets on the slope from the neck to the shoulders, and directions
-/// around the neck in which its outline is measured.
+/// Most rows of facets on the slope from the neck to the shoulders, and
+/// directions around the neck in which its outline is measured.
 const SHOULDER_ROWS: u32 = 32;
 const OUTLINE_DIRECTIONS: usize = 3600;
 /// Averages around the neck's outline reach this many directions to each side.
@@ -85,7 +85,7 @@ const EVEN_WINDOW: usize = 30;
 const BASE_ALLOWANCE_MM: f64 = 1.0;
 /// Points of the neck's outline closer together than this share of the
 /// stretched band's height share a column of facets on the shoulders.
-const SHARED_COLUMN_SHARE: f64 = 0.125;
+const SHARED_COLUMN_SHARE: f64 = 0.5;
 /// Unsized shoulders are at least this share of the neck's span across, which
 /// holds any section of that span reduced to their top's share.
 const SHOULDER_NECK_SHARE: f64 = 1.3;
@@ -839,7 +839,10 @@ fn prepare_at(request: &BustRequest, minimum_edge: f64) -> Result<Prepared, Geom
     }
     let (solid, hollow) = match request.hollow {
         Some(hollow) => {
-            let budget = request.max_triangles.saturating_sub(solid.num_tri());
+            // A cavity always gets half its share. A bust that is then over the
+            // limit is tried again with a coarser outside.
+            let spare = request.max_triangles.saturating_sub(solid.num_tri());
+            let budget = spare.max((request.max_triangles - surface_limit) / 2);
             let (solid, report) = hollow_out(solid, hollow, budget)?;
             (solid, Some(report))
         }
@@ -1074,6 +1077,7 @@ fn add_body(
                 [width, depth],
                 joint,
                 (&outlines, band),
+                edge,
             )
         }
         // The lean moves the foot back while the head's weight stays where it
@@ -1139,8 +1143,12 @@ fn shoulders(
     size: [f64; 2],
     (joint, line): (f64, f64),
     (outlines, apart): (&[Vec<f64>; 2], f64),
+    edge: f64,
 ) -> TriangleMesh {
     let drop = joint - line;
+    let reach = size[0].max(size[1]) / 2.0;
+    // Rows are no closer together than two of the head's own facets.
+    let rows = ((drop.hypot(reach) / (2.0 * edge)).ceil() as u32).clamp(1, SHOULDER_ROWS);
     // The neck's widening just above the joint, averaged around it.
     let [neck, above] = outlines
         .each_ref()
@@ -1188,60 +1196,80 @@ fn shoulders(
     }
     let middle = vertices.len() as u32;
     vertices.push([centre[0], centre[1], -BASE_ALLOWANCE_MM]);
-    let columns: HashMap<u32, u32> = rim
+    let mut add_column = |[x, y]: [f64; 2]| {
+        let column = vertices.len() as u32;
+        let turn = (y.atan2(x) / std::f64::consts::TAU).rem_euclid(1.0) * OUTLINE_DIRECTIONS as f64;
+        let at = |radii: &[f64]| {
+            let (before, share) = (turn as usize, turn.fract());
+            let next = radii[(before + 1) % OUTLINE_DIRECTIONS];
+            (1.0 - share) * radii[before % OUTLINE_DIRECTIONS] + share * next
+        };
+        // Facets at the joint are uneven; the first rows leave that behind.
+        let even = at(&even);
+        let from = x.hypot(y);
+        let to = from / (2.0 * x / size[0]).hypot(2.0 * y / size[1]);
+        // The curve never turns back on its way out, and leans inward no
+        // more than a neck may.
+        let steepest = MAX_LEAN_DEGREES.to_radians().tan();
+        let widening = at(&widening)
+            .min(3.0 * (to - from).max(0.0) / drop)
+            .max(-steepest);
+        for row in 1..=rows + 1 {
+            let share = (f64::from(row) / f64::from(rows)).min(1.0);
+            let from = from + (even - from) * (4.0 * share).min(1.0);
+            let radius = from
+                + (to - from) * share * share * (3.0 - 2.0 * share)
+                + widening * drop * share * (1.0 - share) * (1.0 - share);
+            let z = if row > rows {
+                -BASE_ALLOWANCE_MM
+            } else {
+                joint - share * drop
+            };
+            let scale = radius / x.hypot(y);
+            vertices.push([centre[0] + scale * x, centre[1] + scale * y, z]);
+        }
+        column
+    };
+    let columns: HashMap<u32, ([f64; 2], u32)> = rim
         .keys()
         .filter(|&point| leaders[point] == *point)
         .map(|&start| {
-            let column = vertices.len() as u32;
-            let [x, y, _] = vertices[start as usize];
-            let [x, y] = [x - centre[0], y - centre[1]];
-            let turn =
-                (y.atan2(x) / std::f64::consts::TAU).rem_euclid(1.0) * OUTLINE_DIRECTIONS as f64;
-            let at = |radii: &[f64]| {
-                let (before, share) = (turn as usize, turn.fract());
-                let next = radii[(before + 1) % OUTLINE_DIRECTIONS];
-                (1.0 - share) * radii[before % OUTLINE_DIRECTIONS] + share * next
-            };
-            // Facets at the joint are uneven; the first rows leave that behind.
-            let even = at(&even);
-            let from = x.hypot(y);
-            let to = from / (2.0 * x / size[0]).hypot(2.0 * y / size[1]);
-            // The curve never turns back on its way out, and leans inward no
-            // more than a neck may.
-            let steepest = MAX_LEAN_DEGREES.to_radians().tan();
-            let widening = at(&widening)
-                .min(3.0 * (to - from).max(0.0) / drop)
-                .max(-steepest);
-            for row in 1..=SHOULDER_ROWS + 1 {
-                let share = (f64::from(row) / f64::from(SHOULDER_ROWS)).min(1.0);
-                let from = from + (even - from) * (4.0 * share).min(1.0);
-                let radius = from
-                    + (to - from) * share * share * (3.0 - 2.0 * share)
-                    + widening * drop * share * (1.0 - share) * (1.0 - share);
-                let z = if row > SHOULDER_ROWS {
-                    -BASE_ALLOWANCE_MM
-                } else {
-                    joint - share * drop
-                };
-                let scale = radius / x.hypot(y);
-                vertices.push([centre[0] + scale * x, centre[1] + scale * y, z]);
-            }
-            (start, column)
+            let [x, y, _] = bust.vertices[start as usize];
+            let from = [x - centre[0], y - centre[1]];
+            (start, (from, add_column(from)))
         })
         .collect();
     for (a, b) in rim {
-        let [left, right] = [a, b].map(|point| columns[&leaders[&point]]);
+        let [(from, left), (to, right)] = [a, b].map(|point| columns[&leaders[&point]]);
         triangles.push([a, b, right]);
         if left == right {
             continue;
         }
-        triangles.push([a, right, left]);
-        for row in 0..SHOULDER_ROWS {
-            let [left, right] = [left + row, right + row];
-            triangles.push([left, right, right + 1]);
-            triangles.push([left, right + 1, left + 1]);
+        // Extra columns straight ahead, behind and to the sides give the
+        // ellipse its full width and depth however far apart the rest are.
+        let mut stops: Vec<f64> = (0..2)
+            .filter(|&axis| from[axis] * to[axis] < 0.0)
+            .map(|axis| from[axis] / (from[axis] - to[axis]))
+            .collect();
+        stops.sort_by(f64::total_cmp);
+        let mut columns: Vec<u32> = stops
+            .iter()
+            .map(|share| {
+                add_column([0, 1].map(|axis| from[axis] + share * (to[axis] - from[axis])))
+            })
+            .collect();
+        columns.insert(0, left);
+        columns.push(right);
+        for pair in columns.windows(2) {
+            let [left, right] = [pair[0], pair[1]];
+            triangles.push([a, right, left]);
+            for row in 0..rows {
+                let [left, right] = [left + row, right + row];
+                triangles.push([left, right, right + 1]);
+                triangles.push([left, right + 1, left + 1]);
+            }
+            triangles.push([left + rows, right + rows, middle]);
         }
-        triangles.push([left + SHOULDER_ROWS, right + SHOULDER_ROWS, middle]);
     }
     TriangleMesh {
         vertices,
@@ -4172,6 +4200,41 @@ mod tests {
         for three in widths.windows(3) {
             let turn = three[0] - 2.0 * three[1] + three[2];
             assert!(turn.abs() < 0.8, "{turn}: {widths:?}");
+        }
+    }
+
+    #[test]
+    fn shoulders_have_their_stated_size_whatever_the_facets() {
+        for (edge, width, depth) in [(5.0, 150.0, 30.0), (2.0, 30.0, 150.0)] {
+            let mut bust = request(edge, 1_000_000);
+            bust.body = body(BodyKind::Shoulders, Some(20.0)).map(|body| Body {
+                width_mm: Some(width),
+                depth_mm: Some(depth),
+                ..body
+            });
+            let (mesh, _) = prepare_bust(&bust).unwrap();
+            for (axis, stated) in [width, depth].into_iter().enumerate() {
+                let foot = mesh.vertices.iter().filter(|vertex| vertex[2] < 1e-6);
+                let values = foot.map(|vertex| vertex[axis]);
+                let across = values.clone().fold(f64::NEG_INFINITY, f64::max)
+                    - values.fold(f64::INFINITY, f64::min);
+                assert!((across - stated).abs() < 0.01, "{across} not {stated}");
+            }
+        }
+    }
+
+    #[test]
+    fn shoulders_leave_triangles_for_a_cavity() {
+        for limit in [10_000, 20_000] {
+            let mut bust = request(0.5, limit);
+            bust.body = body(BodyKind::Shoulders, None);
+            bust.hollow = Some(Hollow {
+                wall_mm: 2.0,
+                drain_diameter_mm: 3.0,
+            });
+            let (mesh, _) = prepare_bust(&bust).unwrap();
+            assert!(validated(&mesh).solid_geometry);
+            assert!(mesh.triangles.len() <= limit);
         }
     }
 
