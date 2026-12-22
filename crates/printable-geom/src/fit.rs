@@ -396,6 +396,8 @@ pub struct VerticalHole {
     pub center_mm: [f64; 2],
     pub radius_mm: f64,
     pub radius_range_mm: [f64; 2],
+    /// The largest pin on the hole's axis that passes through the whole part.
+    pub through_radius_mm: f64,
 }
 
 /// Holes whose centres and radii agree this closely are one hole.
@@ -514,7 +516,50 @@ pub fn vertical_holes(
             }
         }
     }
+    // Each face's extent in X and Y, so each hole looks closely only at the
+    // faces near it.
+    let extents: Vec<[[f64; 2]; 2]> = if found.is_empty() {
+        Vec::new()
+    } else {
+        (0..surface.triangles.len())
+            .map(|face| {
+                let [a, b, c] = surface.corners(face);
+                [0, 1].map(|axis| {
+                    [
+                        a[axis].min(b[axis]).min(c[axis]),
+                        a[axis].max(b[axis]).max(c[axis]),
+                    ]
+                })
+            })
+            .collect()
+    };
+    for hole in &mut found {
+        crate::limit::check()?;
+        hole.through_radius_mm = through_radius(&surface, &extents, hole);
+    }
     Ok(found)
+}
+
+/// The largest vertical pin on a hole's axis that passes through the whole
+/// part, up to the hole's own radius.
+fn through_radius(surface: &Surface, extents: &[[[f64; 2]; 2]], hole: &VerticalHole) -> f64 {
+    let [x, y] = hole.center_mm;
+    extents
+        .iter()
+        .enumerate()
+        .filter(|(_, extent)| {
+            extent.iter().zip(hole.center_mm).all(|([low, high], at)| {
+                *low <= at + hole.radius_mm && *high >= at - hole.radius_mm
+            })
+        })
+        .map(|(face, _)| {
+            distance_to_flat_triangle(
+                surface
+                    .corners(face)
+                    .map(|corner| [corner.x - x, corner.y - y]),
+            )
+        })
+        .fold(hole.radius_mm, f64::min)
 }
 
 /// Whether a face points at the axis through `point` along `axis`, to within
@@ -585,6 +630,8 @@ fn fit_hole(surface: &Surface, face: usize) -> Result<(VerticalHole, Vec<usize>)
             center_mm: [point.x, point.y],
             radius_mm,
             radius_range_mm: [radius_mm + lowest, radius_mm + highest],
+            // Measured once every hole is known.
+            through_radius_mm: 0.0,
         },
         wall,
     ))
@@ -1939,6 +1986,33 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_hole_reports_what_passes_through_it() {
+        use manifold_csg::Manifold;
+        let block = Manifold::cube(20.0, 20.0, 10.0, true).translate(0.0, 0.0, 5.0);
+        let drill = |radius: f64, low: f64, high: f64| {
+            Manifold::cylinder(high - low, radius, radius, 64, false).translate(0.0, 0.0, low)
+        };
+        let bored = &block - &drill(2.0, -1.0, 11.0);
+        let lip = Manifold::cube(2.0, 6.0, 1.0, true).translate(2.0, 0.0, 5.0);
+        let webbed = &(&block - &drill(2.0, -1.0, 4.0)) - &drill(2.0, 5.0, 11.0);
+        for (part, through) in [
+            (&block - &drill(2.0, 4.0, 11.0), 0.0),
+            (webbed, 0.0),
+            (&bored - &drill(4.0, 7.0, 11.0), 2.0),
+            (&bored + &lip, 1.0),
+            (bored, 2.0),
+        ] {
+            let holes = vertical_holes(&solid(&part), &[([0.0, 0.0], 2.0)]).unwrap();
+            let hole = holes
+                .iter()
+                .find(|hole| close(hole.radius_mm, 2.0, 1e-6))
+                .unwrap();
+            // Flats cut 0.0024 mm inside the circle.
+            assert!(close(hole.through_radius_mm, through, 0.003), "{hole:?}");
+        }
     }
 
     #[test]

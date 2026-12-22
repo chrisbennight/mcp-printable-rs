@@ -133,6 +133,45 @@ def inspection_smoke(root):
         assert [item["id"] for item in partial["answers"]] == (["first"] if questions else [])
 
 
+def through_hole_smoke():
+    block = cq.Workplane().box(40, 30, 10, centered=(True, True, False))
+
+    def drill(low, high, radius=2, part=block):
+        return part.cut(cq.Workplane().circle(radius).extrude(high - low).translate((0, 0, low)))
+
+    def half(low, high, start):
+        return cq.Solid.makeCylinder(2, high - low, cq.Vector(0, 0, low), cq.Vector(0, 0, 1), 180).rotate(
+            cq.Vector(), cq.Vector(0, 0, 1), start)
+
+    def split(low, high, start=0):
+        return block.val().cut(half(low, high, start)).cut(half(low, high, start + 180))
+
+    bored = drill(-1, 11)
+    # Each part, and the pin that passes right through its radius-2 hole.
+    for part, through in [
+        (bored, 2),
+        (drill(4, 11), 0),
+        (drill(-1, 4, part=drill(5, 11)), 0),
+        (drill(7, 11, 4, bored), 2),
+        (drill(4, 6, 3, bored), 2),
+        (bored.union(cq.Workplane().box(2, 6, 1).translate((2, 0, 5))), 1),
+        (split(-1, 11), 2),
+        (split(4, 11), 0),
+        # Half a bore, and two halves at different heights, are not holes.
+        (block.val().cut(half(-1, 11, 0)), None),
+        (block.val().cut(half(-1, 5, 0)).cut(half(5, 11, 180)), None),
+        # A centre line drawn along the hole is not in the way.
+        (cq.Compound.makeCompound([bored.val(), cq.Edge.makeLine(cq.Vector(0, 0, -5), cq.Vector(0, 0, 15))]), 2),
+    ]:
+        shape = part if isinstance(part, cq.Shape) else part.val()
+        holes = [hole for hole in vertical_holes(shape)["holes"] if math.isclose(hole["radius_mm"], 2, abs_tol=1e-5)]
+        close([hole["through_radius_mm"] for hole in holes], [] if through is None else [through])
+    # Measuring leaves the part as it was.
+    windowed = split(-1, 11, 30).cut(cq.Solid.makeBox(15, 2, 1.5, cq.Vector(0, -1, 6.5)))
+    vertical_holes(windowed)
+    assert windowed.isValid()
+
+
 def main():
     hole_grid = [(-12, -8), (-12, 8), (12, -8), (12, 8)]
     for width in [40, 60]:
@@ -149,6 +188,7 @@ def main():
     tilted = part.rotate((0, 0, 0), (1, 0, 0), 45)
     assert vertical_holes(tilted) == {"status": "measured", "holes": []}
     assert vertical_holes(cq.Face.makePlane(10, 20))["status"] == "unmeasured"
+    through_hole_smoke()
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         inspection_smoke(root)
