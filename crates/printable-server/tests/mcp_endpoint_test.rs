@@ -35,10 +35,11 @@ const TEST_MCP_BEARER: &str = concat!(
     "0123456789abcdef"
 );
 
-/// The MCP wire protocol revision the client negotiates. Read from rmcp so the
-/// test tracks the dependency's supported set rather than pinning a literal.
+/// The newest MCP revision that opens a session with `initialize`. Read from
+/// rmcp so the test tracks the dependency's supported set rather than pinning a
+/// literal.
 fn protocol_version() -> &'static str {
-    ProtocolVersion::LATEST.as_str()
+    ProtocolVersion::LATEST_WITH_INITIALIZE.as_str()
 }
 
 /// Settings for the test router — built directly (not from the environment), so

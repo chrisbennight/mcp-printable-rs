@@ -193,9 +193,11 @@ into GPU memory and released after execution, without retaining a CPU weight
 copy. Tiled decoding and chunked mesh extraction bound temporary tensors.
 Background removal, generation and mesh delivery run in separate processes so
 each releases its memory before the next begins. Simplified delivery coarsens
-a preparation copy using disk-based sorting and bounded buffers before the
-bounded final simplifier; full-detail
-delivery streams every original triangle without coarsening. Neither path
+a preparation copy in memory when the host and container limits leave enough
+room (about 4.4 GB for 25 million triangles), otherwise with slower disk-based
+sorting and bounded buffers; both give the same result. The bounded final
+simplifier follows. Full-detail delivery streams every original triangle
+without coarsening. Neither path
 repairs the generated surface or proves it is printable.
 Tiled decoding can produce small numerical and topology differences from
 untiled upstream inference. Inspect fine features before printing.
@@ -513,6 +515,14 @@ therefore rebuilds it before writing it, with the same preparation as the
   0.1 mm. Finer
   detail is smoothed away; thin parts such as spokes and stems narrower than
   about two facets can break off and are then removed with the other pieces.
+  When a major part that was joined to the rest is missing, the rebuild is
+  tried once more at half the facet size unless `target_triangles` was given,
+  and
+  `solid_rebuild.finer_rebuild` reports its time and outcome. If a major part
+  is still missing, `solid_rebuild.lost` says how much: do not print that
+  object as complete, because the rest was enlarged to `size_mm`. Generate it
+  again with `raw_surface: true` and the same seed, then run `scene`
+  `prepare_print` with a smaller `edge_length_mm`.
 - Only the largest part of the rebuilt solid, the one enclosing the most
   volume, is kept, since a photograph shows one subject and separate pieces
   are generator debris; `solid_rebuild.smaller_parts` counts those removed.

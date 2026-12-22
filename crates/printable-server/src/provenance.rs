@@ -206,7 +206,8 @@ pub fn verify_import(
             ));
         }
         return Ok(
-            json!({"slice":"unverified","toolpath_review":"unverified","design":"unverified"}),
+            json!({"slice":"unverified","toolpath_review":"unverified","design":"unverified",
+                "slice_check":{"status":"unverified"}}),
         );
     };
     let slice = read(workspace, slice_ref, Kind::Slice, project_id)?;
@@ -239,8 +240,20 @@ pub fn verify_import(
         }
     }
     Ok(
-        json!({"slice":"matched_local_bytes","toolpath_review":if evidence.toolpath_review.is_some(){"matched_slice"}else{"unverified"},"design":slice.data["design_evidence"]}),
+        json!({"slice":"matched_local_bytes","toolpath_review":if evidence.toolpath_review.is_some(){"matched_slice"}else{"unverified"},"design":slice.data["design_evidence"],
+        "slice_check":slice_check(&slice.data)}),
     )
+}
+
+/// What the slice reported, repeated so that it is seen before printing. It
+/// never blocks an import or a print.
+fn slice_check(slice: &Value) -> Value {
+    let mut check = json!({"status":slice["preflight"]["status"].as_str().unwrap_or("unverified")});
+    // Slices retained before warnings were recorded have none to repeat.
+    if let Some(warnings) = slice.get("native_warnings") {
+        check["native_warnings"] = warnings.clone();
+    }
+    check
 }
 
 #[cfg(test)]

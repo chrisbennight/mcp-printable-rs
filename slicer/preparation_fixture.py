@@ -18,11 +18,13 @@ def extruded_fixture(destination, kind):
 
     The bridge has an accessible 12 mm underside; the relief has two 1 mm
     ridges separated by 4 mm. The flat fitting face remains 20 by 10 mm.
+    The tee has two 8 mm arms that need supports.
     """
     polygons = {
         "bridge": [(0, 0), (4, 0), (4, 4), (16, 4), (16, 0), (20, 0), (20, 6), (0, 6)],
         "relief": [(0, 0), (20, 0), (20, 1), (14, 1), (14, 1.6), (13, 1.6),
                    (13, 1), (9, 1), (9, 1.6), (8, 1.6), (8, 1), (0, 1)],
+        "tee": [(8, 0), (12, 0), (12, 12), (20, 12), (20, 15), (0, 15), (0, 12), (8, 12)],
         "flat": [(0, 0), (20, 0), (20, 2), (0, 2)],
     }
     polygon = polygons[kind]

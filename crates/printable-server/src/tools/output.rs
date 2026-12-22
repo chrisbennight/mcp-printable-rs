@@ -881,7 +881,8 @@ fn mesh_preparation() -> Value {
             "floating_parts": parts.clone(), "would_remove": parts.clone(), "smaller_parts": parts,
             "removed_by_base_cut": count,
             "plinth": {"type": "object"}, "hollow": {"type": "object"},
-            "overhang": {"type": "object"}, "thin": {"type": "object"}
+            "overhang": {"type": "object"}, "thin": {"type": "object"},
+            "lost": {"type": "object"}, "finer_rebuild": {"type": "object"}
         }),
         &[
             "source",
@@ -1001,10 +1002,12 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
             // slice record comes from `prepare` and `cancel` as well as `status`.
             let mut generator = schemars::SchemaGenerator::default();
             let substitutions = generator.subschema_for::<crate::slicing::SettingsSubstitutions>();
+            let native_warnings =
+                generator.subschema_for::<crate::slicing::native_warnings::NativeWarnings>();
             let record = json!({"required":["id","slice","status"],"properties":{"id":{"type":"string"},"slice":{"type":"object"},"status":{"enum":["running","completed","failed","cancelled","interrupted"]},"provenance":schemars::schema_for!(crate::provenance::RecordRef),
                 "preflight":{"type":"object","description":"Collision findings and modeled coverage; completion does not imply clearance."},
                 "source_layout":{"type":"object"},"final_layout":{"type":"object"},
-                "settings_substitutions":substitutions,
+                "settings_substitutions":substitutions,"native_warnings":native_warnings,
                 "finished_unix_ms":{"type":"integer","minimum":0},"summary":{"type":"object"}}});
             let variants = if name == "slice_read" {
                 json!([
