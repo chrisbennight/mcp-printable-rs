@@ -1,7 +1,7 @@
 use super::{PrintRequest, PrinterService, validate_id};
 use crate::{error::ToolError, projects, provenance};
 use bambuddy_api::{BambuddyApi, jobs::StageJob};
-use printable_workspace::Workspace;
+use printable_workspace::{Workspace, WsError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -180,19 +180,13 @@ impl PrinterService {
                     source.meta().size_bytes,
                     &params.evidence,
                 )?;
+                let slice_check = checked["slice_check"].clone();
                 let import_id = crate::upload::random_hex_id()?;
-                let retained_path =
-                    format!(".printable/evidence/import_files/{import_id}.gcode.3mf");
                 let retain_workspace = std::sync::Arc::clone(workspace);
-                let retain_path = retained_path.clone();
-                let source = tokio::task::spawn_blocking(move || {
-                    retain_workspace.commit_reserved_generated_artifact_bounded(
-                        &retain_path,
-                        source.path(),
-                        false,
-                        1024 * 1024 * 1024,
-                    )?;
-                    Ok::<_, ToolError>(source)
+                let (sha256, attempt) = (source_sha256.clone(), import_id.clone());
+                let (source, retained_path) = tokio::task::spawn_blocking(move || {
+                    let path = retain(&retain_workspace, source.path(), &sha256, &attempt)?;
+                    Ok::<_, ToolError>((source, path))
                 })
                 .await
                 .map_err(|_| std::io::Error::other("print source retention task failed"))??;
@@ -216,11 +210,12 @@ impl PrinterService {
                     .map_err(|_| invalid(&format!("library file {} was uploaded but its receipt could not be saved; inspect the retained import intent before retrying", file.id)))?;
                 workspace.write_reserved_artifact(
                     &format!(".printable/bambuddy-library/{}.json", file.id),
-                    &serde_json::to_vec(&json!({"project_id":params.project_id,"source":path,"delivery":receipt}))?, false,
+                    &serde_json::to_vec(&json!({"project_id":params.project_id,"source":path,"delivery":receipt,"slice_check":slice_check}))?, false,
                 ).map_err(|_| invalid(&format!("library file {} was uploaded but its project association could not be saved; inspect before retrying", file.id)))?;
                 Ok(
                     json!({"library_file":file,"project_id":params.project_id,"source":path,"starts_printing":false,
-                        "provenance":receipt,"local_sha256":source_sha256,"backend_digest_verification":"unverified"}),
+                        "provenance":receipt,"local_sha256":source_sha256,"backend_digest_verification":"unverified",
+                        "slice_check":slice_check}),
                 )
             }
             PrintRequest::Stage(mut params) => {
@@ -375,6 +370,51 @@ impl PrinterService {
             PrintRequest::Cancel(params) => self.cancel(params).await,
             _ => Err(invalid("printer control does not use the queue workflow")),
         }
+    }
+}
+
+/// Keep the imported bytes and return where they are. Identical imports share
+/// one copy named by its digest; each import's intent still records its own
+/// attempt. A stored copy that no longer matches its name is left alone, and
+/// this attempt keeps its own.
+fn retain(
+    workspace: &Workspace,
+    source: &std::path::Path,
+    sha256: &str,
+    attempt: &str,
+) -> Result<String, ToolError> {
+    let stored = |name: &str| format!(".printable/evidence/import_files/{name}.gcode.3mf");
+    let commit = |path: &str| {
+        workspace.commit_reserved_generated_artifact_bounded(
+            path,
+            source,
+            false,
+            1024 * 1024 * 1024,
+        )
+    };
+    let shared = stored(sha256);
+    // The import that stores the copy then removes its temporary name, which
+    // can interrupt one reader once, so an unsuccessful check is repeated.
+    let held = || {
+        (0..2).any(|_| {
+            projects::families::file_hash(workspace, &shared).is_ok_and(|held| held == sha256)
+        })
+    };
+    // Look before copying, so a repeated import needs no room for a copy.
+    if held() {
+        return Ok(shared);
+    }
+    match commit(&shared) {
+        Ok(_) => Ok(shared),
+        // Another import stored the same bytes first.
+        Err(WsError::AlreadyExists(_)) if held() => Ok(shared),
+        Err(WsError::AlreadyExists(_)) => {
+            tracing::warn!(path = shared, "stored print file failed its digest check");
+            let own = stored(attempt);
+            commit(&own)?;
+            Ok(own)
+        }
+        Err(error) => Err(error.into()),
     }
 }
 

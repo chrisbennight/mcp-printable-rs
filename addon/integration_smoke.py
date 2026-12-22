@@ -547,8 +547,8 @@ def capability_smoke(host: str, port: int) -> None:
             raise RuntimeError("execution omitted its actual editor context")
         native_observation_smoke(host, port)
     status = command(host, port, "bridge_status", {})
-    if not str(status["blender_version"]).startswith("5.2.0"):
-        raise RuntimeError("bridge is not running Blender 5.2.0")
+    if not str(status["blender_version"]).startswith("5.2.6"):
+        raise RuntimeError("bridge is not running Blender 5.2.6")
     if "execute_code" not in status.get("commands", []):
         raise RuntimeError("bridge does not advertise explicit code execution")
     if "animate_rotation" not in status.get("commands", []):
