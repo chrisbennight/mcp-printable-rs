@@ -15,15 +15,15 @@
   "components": [
     {
       "name": "Blender",
-      "version": "5.2.0",
+      "version": "5.2.6",
       "roles": [
         "blender"
       ],
       "license": "GPL-3.0-or-later",
-      "source_url": "https://download.blender.org/source/blender-5.2.0.tar.xz",
-      "binary_url": "https://download.blender.org/release/Blender5.2/blender-5.2.0-linux-x64.tar.xz",
-      "binary_sha256": "96f6c181a30f4950607839dc84d42a354b250d8a0231b098b59b7bc69c351c48",
-      "source_sha256": "a5f99fc5fabf5062e661ca55d70987ae8f08d33324ac4865f133bbed7498d7bf",
+      "source_url": "https://download.blender.org/source/blender-5.2.6.tar.xz",
+      "binary_url": "https://download.blender.org/release/Blender5.2/blender-5.2.6-linux-x64.tar.xz",
+      "binary_sha256": "cb46b4a3f2cb033e4a1813d024ca5b184bd8738194e5aca8e6d313cd8a4cde4e",
+      "source_sha256": "6f828baa187631f2ac16652cc9c03bde9628ea02c7cf4991ecbeef8f7cf3daea",
       "recipe_paths": [
         "blender/Dockerfile"
       ],
