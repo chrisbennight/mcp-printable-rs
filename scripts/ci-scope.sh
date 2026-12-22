@@ -20,17 +20,12 @@ if [[ "$full" == true ]]; then
   workflows=true; fuzz=true; images=true; shell=true; publish=true
 else
   [[ "${BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || { echo 'A full base commit is required' >&2; exit 1; }
-  target="${TARGET_SHA:-HEAD}"
-  [[ "$target" == HEAD || "$target" =~ ^[0-9a-f]{40}$ ]] || exit 1
   changed_files="$(mktemp)"
   trap 'rm -f "$changed_files"' EXIT
   if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
     git diff --name-only --no-renames -z "$BASE_SHA...HEAD" >"$changed_files"
-  elif [[ -n "${TARGET_SHA:-}" ]]; then
-    # A reverted image change still makes an older publication stale.
-    git log --format= --name-only --no-renames -z "$BASE_SHA..$target" >"$changed_files"
   else
-    git diff --name-only --no-renames -z "$BASE_SHA" "$target" >"$changed_files"
+    git diff --name-only --no-renames -z "$BASE_SHA" HEAD >"$changed_files"
   fi
   while IFS= read -r -d '' path; do
     case "$path" in

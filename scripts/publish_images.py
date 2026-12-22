@@ -7,7 +7,6 @@ from pathlib import Path
 import re
 import subprocess
 import shutil
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from release_identity import ReleaseIdentity
@@ -106,30 +105,48 @@ def verify_attestation(reference, revision, identity, predicate_type="https://sl
     ], check=True)
 
 
+def update_tag_revision(channel):
+    """Return the source commit of the release the update tag names, or None before the first one."""
+    result = subprocess.run(
+        ["docker", "buildx", "imagetools", "inspect", channel, "--format", "{{json .Image}}"],
+        capture_output=True, text=True)
+    if result.returncode != 0:
+        if result.stderr.strip().endswith(channel + ": not found"):
+            return None
+        raise ValueError("could not read the current update tag: " + result.stderr.strip())
+    revision = json.loads(result.stdout)["config"]["Labels"]["org.opencontainers.image.revision"]
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("the current update tag names no source commit")
+    return revision
+
+
+def is_ancestor(older, newer):
+    result = subprocess.run(["git", "merge-base", "--is-ancestor", older, newer], cwd=ROOT)
+    if result.returncode not in (0, 1):
+        raise ValueError("could not compare release commits")
+    return result.returncode == 0
+
+
 def publish_update_tag(revision, reference, identity):
+    """Advance the update tag unless it already names a newer release.
+
+    The publication job runs one at a time, so no other build can move the tag
+    between reading it and pushing it.
+    """
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("source revision must be a full Git commit")
-    # Publication is serialized; newer test or documentation commits need no new image.
     subprocess.check_output(
         ["git", "fetch", "--quiet", "--no-tags", "origin", "refs/heads/main"], cwd=ROOT)
-    current_main = subprocess.check_output(
-        ["git", "rev-parse", "FETCH_HEAD"], cwd=ROOT, text=True).strip()
-    if not re.fullmatch(r"[0-9a-f]{40}", current_main):
-        raise ValueError("could not resolve main for update discovery")
-    subprocess.check_output(["git", "merge-base", "--is-ancestor", revision, current_main], cwd=ROOT)
-    with TemporaryDirectory(prefix="printable-publication-") as directory:
-        output = Path(directory) / "scope"
-        subprocess.check_output(
-            ["bash", str(ROOT / "scripts/ci-scope.sh")], cwd=ROOT,
-            env=os.environ | {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main",
-                              "BASE_SHA": revision, "TARGET_SHA": current_main,
-                              "GITHUB_OUTPUT": str(output)})
-        values = dict(line.split("=", 1) for line in output.read_text().splitlines())
-    if values["publish"] == "true":
-        return
+    if not is_ancestor(revision, "FETCH_HEAD"):
+        raise ValueError("source revision is not on main")
     channel = identity.repository("pair") + ":main"
+    current = update_tag_revision(channel)
+    if current is not None and not is_ancestor(current, revision):
+        print(f"UPDATE_TAG_KEPT current={current} finished={revision}")
+        return
     subprocess.run(["docker", "tag", reference, channel], check=True)
     subprocess.run(["docker", "push", channel], check=True)
+    print(f"UPDATE_TAG_MOVED previous={current} current={revision}")
 
 
 def main():
