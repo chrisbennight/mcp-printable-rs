@@ -405,9 +405,9 @@ fn retain(
     match commit(&shared) {
         Ok(_) => Ok(shared),
         // Another import stored the same bytes first.
-        Err(_) if held() => Ok(shared),
+        Err(WsError::AlreadyExists(_)) if held() => Ok(shared),
         Err(WsError::AlreadyExists(_)) => {
-            tracing::warn!(path = shared, "stored print file does not match its digest");
+            tracing::warn!(path = shared, "stored print file failed its digest check");
             let own = stored(attempt);
             commit(&own)?;
             Ok(own)

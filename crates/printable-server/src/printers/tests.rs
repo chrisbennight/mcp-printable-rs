@@ -717,6 +717,14 @@ async fn repeated_imports_share_one_retained_copy_with_their_own_records() {
             .iter()
             .any(|(path, _, bytes)| *path != shared && *bytes == same)
     );
+
+    // An import whose bytes cannot be stored fails before it uploads them.
+    let uploads = backend.received_requests().await.unwrap().len();
+    let store = root.path().join(".printable/evidence/import_files");
+    std::fs::remove_dir_all(&store).unwrap();
+    std::fs::write(&store, b"not a directory").unwrap();
+    import("p", "part.gcode.3mf").await.unwrap().unwrap_err();
+    assert_eq!(backend.received_requests().await.unwrap().len(), uploads);
 }
 
 #[tokio::test]
