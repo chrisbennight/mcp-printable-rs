@@ -391,31 +391,17 @@ pub(crate) fn criterion(report: &DimensionReport) -> Option<CriterionStatus> {
 /// A complete vertical cylindrical inner wall: a hole's centre in X and Y,
 /// its fitted radius, and the smallest and largest radius over its wall, from
 /// facets that cut inside the circle to a taper's wide end.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct VerticalHole {
     pub center_mm: [f64; 2],
     pub radius_mm: f64,
     pub radius_range_mm: [f64; 2],
     /// The largest pin on the hole's axis that passes through the whole part.
     pub through_radius_mm: f64,
-    pub sections: Vec<HoleSection>,
 }
 
-/// A stretch of a hole's wall with a clear path along it.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-pub struct HoleSection {
-    pub z_mm: [f64; 2],
-    /// The largest pin that fills the section from outside the part.
-    pub open_radius_mm: f64,
-}
-
-/// Faces that reach this little past the end of a hole's section, such as a
-/// blind hole's floor, only touch it.
-const SECTION_END_MM: f64 = 1e-3;
-
-/// Holes whose centres and radii agree this closely are one hole. STL
-/// rounds coordinates, which moves the fits of two walls of one bore apart.
-const SAME_HOLE_MM: f64 = 1e-4;
+/// Holes whose centres and radii agree this closely are one hole.
+const SAME_HOLE_MM: f64 = 1e-7;
 
 /// The complete vertical cylindrical inner walls around declared holes, each
 /// given as its centre in X and Y and its radius. Every inward-facing wall
@@ -525,7 +511,6 @@ pub fn vertical_holes(
                         known.radius_range_mm[0].min(hole.radius_range_mm[0]),
                         known.radius_range_mm[1].max(hole.radius_range_mm[1]),
                     ];
-                    known.sections.extend(hole.sections);
                 }
                 None => found.push(hole),
             }
@@ -550,20 +535,16 @@ pub fn vertical_holes(
     };
     for hole in &mut found {
         crate::limit::check()?;
-        measure_path(&surface, &extents, hole)?;
+        hole.through_radius_mm = through_radius(&surface, &extents, hole);
     }
     Ok(found)
 }
 
-/// Measure how far a vertical pin can go through a hole, joining sections
-/// of its wall that have a clear path between them.
-fn measure_path(
-    surface: &Surface,
-    extents: &[[[f64; 2]; 2]],
-    hole: &mut VerticalHole,
-) -> Result<(), GeometryError> {
+/// The largest vertical pin on a hole's axis that passes through the whole
+/// part, up to the hole's own radius.
+fn through_radius(surface: &Surface, extents: &[[[f64; 2]; 2]], hole: &VerticalHole) -> f64 {
     let [x, y] = hole.center_mm;
-    let near: Vec<[V3; 3]> = extents
+    extents
         .iter()
         .enumerate()
         .filter(|(_, extent)| {
@@ -572,70 +553,13 @@ fn measure_path(
             })
         })
         .map(|(face, _)| {
-            surface
-                .corners(face)
-                .map(|corner| corner - V3::new(x, y, 0.0))
+            distance_to_flat_triangle(
+                surface
+                    .corners(face)
+                    .map(|corner| [corner.x - x, corner.y - y]),
+            )
         })
-        .collect();
-    let clear = |low: f64, high: f64| {
-        near.iter()
-            .map(|corners| distance_between(corners, low + SECTION_END_MM, high - SECTION_END_MM))
-            .fold(hole.radius_mm, f64::min)
-    };
-    let (bottom, top) = (f64::NEG_INFINITY, f64::INFINITY);
-    let mut walls = std::mem::take(&mut hole.sections);
-    walls.sort_by(|a, b| a.z_mm[0].total_cmp(&b.z_mm[0]));
-    let mut sections: Vec<HoleSection> = Vec::new();
-    for wall in walls {
-        crate::limit::check()?;
-        match sections.last_mut() {
-            Some(last)
-                if clear(last.z_mm[0], wall.z_mm[1])
-                    >= hole.radius_range_mm[0] - SECTION_END_MM =>
-            {
-                last.z_mm[1] = last.z_mm[1].max(wall.z_mm[1]);
-            }
-            _ => sections.push(wall),
-        }
-    }
-    for section in &mut sections {
-        crate::limit::check()?;
-        let [low, high] = section.z_mm;
-        section.open_radius_mm = clear(bottom, high).max(clear(low, top));
-    }
-    hole.through_radius_mm = clear(bottom, top);
-    hole.sections = sections;
-    Ok(())
-}
-
-/// The distance from the Z axis to the part of a triangle between two
-/// heights, infinite when it lies outside them.
-fn distance_between(corners: &[V3; 3], low: f64, high: f64) -> f64 {
-    let mut outline = corners.to_vec();
-    for (height, side) in [(low, 1.0), (high, -1.0)] {
-        let inside = |point: &V3| (point.z - height) * side >= 0.0;
-        let mut kept = Vec::with_capacity(outline.len() + 1);
-        for (index, from) in outline.iter().enumerate() {
-            let to = &outline[(index + 1) % outline.len()];
-            if inside(from) {
-                kept.push(*from);
-            }
-            if inside(from) != inside(to) {
-                kept.push(from + (to - from) * ((height - from.z) / (to.z - from.z)));
-            }
-        }
-        outline = kept;
-    }
-    let flat = |point: V3| [point.x, point.y];
-    (1..outline.len().saturating_sub(1))
-        .map(|index| {
-            distance_to_flat_triangle([
-                flat(outline[0]),
-                flat(outline[index]),
-                flat(outline[index + 1]),
-            ])
-        })
-        .fold(f64::INFINITY, f64::min)
+        .fold(hole.radius_mm, f64::min)
 }
 
 /// Whether a face points at the axis through `point` along `axis`, to within
@@ -695,14 +619,6 @@ fn fit_hole(surface: &Surface, face: usize) -> Result<(VerticalHole, Vec<usize>)
         axis,
         radius: radius_mm,
     };
-    let heights = wall
-        .iter()
-        .flat_map(|&face| surface.corners(face))
-        .map(|corner| corner.z);
-    let z_mm = [
-        heights.clone().fold(f64::INFINITY, f64::min),
-        heights.fold(f64::NEG_INFINITY, f64::max),
-    ];
     let (lowest, highest) = wall
         .iter()
         .map(|&face| model.face_range(&surface.corners(face)))
@@ -714,12 +630,8 @@ fn fit_hole(surface: &Surface, face: usize) -> Result<(VerticalHole, Vec<usize>)
             center_mm: [point.x, point.y],
             radius_mm,
             radius_range_mm: [radius_mm + lowest, radius_mm + highest],
-            // Measured once every section of the hole is known.
+            // Measured once every hole is known.
             through_radius_mm: 0.0,
-            sections: vec![HoleSection {
-                z_mm,
-                open_radius_mm: 0.0,
-            }],
         },
         wall,
     ))
@@ -2077,43 +1989,21 @@ mod tests {
     }
 
     #[test]
-    fn a_hole_reports_what_passes_through_it_and_how_deep_it_is() {
+    fn a_hole_reports_what_passes_through_it() {
         use manifold_csg::Manifold;
         let block = Manifold::cube(20.0, 20.0, 10.0, true).translate(0.0, 0.0, 5.0);
         let drill = |radius: f64, low: f64, high: f64| {
             Manifold::cylinder(high - low, radius, radius, 64, false).translate(0.0, 0.0, low)
         };
+        let bored = &block - &drill(2.0, -1.0, 11.0);
         let lip = Manifold::cube(2.0, 6.0, 1.0, true).translate(2.0, 0.0, 5.0);
-        // Each part's radius-2 hole: the pin that passes right through, then
-        // the height range and open radius of each stretch of wall.
-        for (part, through, sections) in [
-            (
-                &block - &drill(2.0, -1.0, 11.0),
-                2.0,
-                vec![[0.0, 10.0, 2.0]],
-            ),
-            (&block - &drill(2.0, 4.0, 11.0), 0.0, vec![[4.0, 10.0, 2.0]]),
-            (&block - &drill(2.0, 9.5, 11.0), 0.0, vec![[9.5, 10.0, 2.0]]),
-            (
-                &(&block - &drill(2.0, -1.0, 4.0)) - &drill(2.0, 5.0, 11.0),
-                0.0,
-                vec![[0.0, 4.0, 2.0], [5.0, 10.0, 2.0]],
-            ),
-            (
-                &(&block - &drill(2.0, -1.0, 11.0)) - &drill(4.0, 7.0, 11.0),
-                2.0,
-                vec![[0.0, 7.0, 2.0]],
-            ),
-            (
-                &(&block - &drill(2.0, -1.0, 11.0)) - &drill(3.0, 4.0, 6.0),
-                2.0,
-                vec![[0.0, 10.0, 2.0]],
-            ),
-            (
-                &(&block - &drill(2.0, -1.0, 11.0)) + &lip,
-                1.0,
-                vec![[0.0, 10.0, 1.0]],
-            ),
+        let webbed = &(&block - &drill(2.0, -1.0, 4.0)) - &drill(2.0, 5.0, 11.0);
+        for (part, through) in [
+            (&block - &drill(2.0, 4.0, 11.0), 0.0),
+            (webbed, 0.0),
+            (&bored - &drill(4.0, 7.0, 11.0), 2.0),
+            (&bored + &lip, 1.0),
+            (bored, 2.0),
         ] {
             let holes = vertical_holes(&solid(&part), &[([0.0, 0.0], 2.0)]).unwrap();
             let hole = holes
@@ -2122,12 +2012,6 @@ mod tests {
                 .unwrap();
             // Flats cut 0.0024 mm inside the circle.
             assert!(close(hole.through_radius_mm, through, 0.003), "{hole:?}");
-            assert_eq!(hole.sections.len(), sections.len(), "{hole:?}");
-            for (section, [low, high, open]) in hole.sections.iter().zip(sections) {
-                assert!(close(section.z_mm[0], low, 1e-6), "{hole:?}");
-                assert!(close(section.z_mm[1], high, 1e-6), "{hole:?}");
-                assert!(close(section.open_radius_mm, open, 0.003), "{hole:?}");
-            }
         }
     }
 
@@ -2221,20 +2105,6 @@ mod tests {
         assert_eq!(holes.len(), 2, "{holes:?}");
         assert!(close(holes[0].radius_mm, 2.0, 1e-9), "{holes:?}");
         assert!(close(holes[1].radius_mm, 2.5, 1e-9), "{holes:?}");
-    }
-
-    #[test]
-    fn walls_of_one_bore_in_an_stl_far_from_the_origin_are_one_hole() {
-        let mut mesh = joined(&[
-            (plate_with_hole(5.0, 2.0, 2.0, 32), [212.45, 118.9, 0.0]),
-            (plate_with_hole(5.0, 2.0, 2.0, 40), [212.45, 118.9, 6.0]),
-        ]);
-        for vertex in &mut mesh.vertices {
-            *vertex = vertex.map(|n| f64::from(n as f32));
-        }
-        let holes = vertical_holes(&mesh, &[([212.45, 118.9], 2.0)]).unwrap();
-        assert_eq!(holes.len(), 1, "{holes:?}");
-        assert_eq!(holes[0].sections.len(), 1, "{holes:?}");
     }
 
     #[test]

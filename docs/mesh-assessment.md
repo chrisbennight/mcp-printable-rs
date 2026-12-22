@@ -290,7 +290,7 @@ radius, such as a bore on either side of a wider relief, are one hole, as in
 a CAD build. Each hole reports its fitted centre, its radius through the
 vertices, and `radius_range_mm`, the smallest and largest radius over its
 wall. It also reports
-[how far the hole goes](project-revisions.md#say-whether-a-hole-goes-through). A hole
+[what passes through it](project-revisions.md#say-whether-a-hole-goes-through). A hole
 matches a declaration only when its centre is within the tolerance and its
 whole radius range lies within the tolerance of the declared radius, as for a
 diameter requirement. A hole that moved or changed size therefore fails rather

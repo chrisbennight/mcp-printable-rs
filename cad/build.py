@@ -40,8 +40,8 @@ def bounds(shape):
 
 
 def inner_walls(faces):
-    """Vertical cylindrical inner walls: the complete ones' centre, radius and Z range, and every face."""
-    walls, inner = [], []
+    """Complete vertical cylindrical inner walls among faces, as centre and radius, and the partial ones."""
+    walls, partial = [], []
     for face in faces:
         if face.geomType() != "CYLINDER":
             continue
@@ -56,12 +56,11 @@ def inner_walls(faces):
         radial_dot = normal.x * (point.x - center.X()) + normal.y * (point.y - center.Y())
         if radial_dot >= 0:
             continue
-        inner.append(face)
         if abs((u1 - u0) - 2 * math.pi) > 1e-6:
+            partial.append(face)
             continue
-        ends = sorted(center.Z() + v * direction.Z() for v in (v0, v1))
-        walls.append(((center.X(), center.Y()), cylinder.Radius(), ends))
-    return walls, inner
+        walls.append(((center.X(), center.Y()), cylinder.Radius()))
+    return walls, partial
 
 
 class PinPath:
@@ -80,66 +79,26 @@ class PinPath:
             BRepBndLib.Add_s(item.wrapped, box)
             boxes.append(box.Get())
         self.low, self.high = np.split(np.array(boxes), 2, axis=1)
-        self.exact = {}
         self.bottom, self.top = self.low[:, 2].min() - 1, self.high[:, 2].max() + 1
 
-    def heights(self, index):
-        """The exact Z range of an edge or face, which is slow to find on a curved one."""
-        if index not in self.exact:
-            box = Bnd_Box()
-            BRepBndLib.AddOptimal_s(self.items[index].wrapped, box, False, False)
-            _, _, low, _, _, high = box.Get()
-            self.exact[index] = low, high
-        return self.exact[index]
-
-    def crossing(self, index, x, y):
-        """The height at which a vertical line passes through a level face, or none."""
+    def crosses(self, index, x, y):
+        """Whether a vertical line passes through a level face."""
         plane, inside = self.planes[index]
-        z = plane.Location().Z()
-        u, v = ElSLib.Parameters_s(plane, gp_Pnt(x, y, z))
-        return z if inside.Perform(gp_Pnt2d(u, v)) != TopAbs_OUT else None
+        u, v = ElSLib.Parameters_s(plane, gp_Pnt(x, y, plane.Location().Z()))
+        return inside.Perform(gp_Pnt2d(u, v)) != TopAbs_OUT
 
-    def measure(self, center, radius, walls):
-        """The radius that passes right through, and the wall's sections.
-
-        Walls with a clear path between them are one section. Each section
-        gives the largest pin that fills its whole length from outside.
-        """
-        x, y = center
+    def radius(self, center, radius):
+        """The largest pin on a hole's axis that passes right through, up to the hole's radius."""
         reach = np.array(center)
         near = np.flatnonzero(np.all((self.low[:, :2] <= reach + radius) & (self.high[:, :2] >= reach - radius), axis=1))
         # A level face comes nearest a vertical line where the line crosses it
         # or on its edges, so it needs no distance of its own. This keeps a
         # plate with many holes from being measured against all of them.
-        crossings = [z for index in near if index in self.planes
-                     if (z := self.crossing(index, *center)) is not None]
-        near = [(self.items[index], *self.heights(index)) for index in near if index not in self.planes]
-
-        def clear(low, high):
-            # What only touches an end, such as a blind hole's floor, is not in the way.
-            if any(low + 1e-5 < z < high - 1e-5 for z in crossings):
-                return 0.0
-            # Only the part of a face between the ends is in the pin's way.
-            slab = cq.Solid.makeBox(4 * radius, 4 * radius, high - low, cq.Vector(x - 2 * radius, y - 2 * radius, low))
-            between = [item if start > low - 1e-5 and end < high + 1e-5 else item.intersect(slab)
-                       for item, start, end in near if end > low + 1e-5 and start < high - 1e-5]
-            line = cq.Edge.makeLine(cq.Vector(*center, low), cq.Vector(*center, high))
-            return min(radius, line.distance(cq.Compound.makeCompound(between)))
-
-        through = clear(self.bottom, self.top)
-        if through >= radius - 1e-6:
-            z_mm = [min(low for low, _ in walls), max(high for _, high in walls)]
-            return {"through_radius_mm": through, "sections": [{"z_mm": z_mm, "open_radius_mm": through}]}
-        sections = []
-        for low, high in sorted(walls):
-            if sections and clear(sections[-1][0], high) >= radius - 1e-6:
-                sections[-1][1] = max(sections[-1][1], high)
-            else:
-                sections.append([low, high])
-        return {"through_radius_mm": through, "sections": [
-            {"z_mm": [low, high], "open_radius_mm": max(clear(self.bottom, high), clear(low, self.top))}
-            for low, high in sections
-        ]}
+        if any(self.crosses(index, *center) for index in near if index in self.planes):
+            return 0.0
+        others = cq.Compound.makeCompound([self.items[index] for index in near if index not in self.planes])
+        line = cq.Edge.makeLine(cq.Vector(*center, self.bottom), cq.Vector(*center, self.top))
+        return min(radius, line.distance(others))
 
 
 def vertical_holes(shape):
@@ -147,27 +106,25 @@ def vertical_holes(shape):
     faces = shape.Faces()
     if not shape.isValid() or not shape.Solids():
         return {"status": "unmeasured", "holes": []}
-    walls, inner = inner_walls(faces)
-    if len(inner) > len(walls):
+    walls, partial = inner_walls(faces)
+    if partial:
         # A bore's wall can be split into several faces. Joining touching ones
         # leaves real arcs partial. Joining can damage its input, so copy it.
-        walls, _ = inner_walls(cq.Compound.makeCompound(inner).copy().clean().Faces())
+        walls += inner_walls(cq.Compound.makeCompound(partial).copy().clean().Faces())[0]
     holes = []
-    for center, radius, ends in walls:
-        if not all(math.isfinite(n) for n in [*center, radius, *ends]):
+    for center, radius in walls:
+        if not all(math.isfinite(n) for n in [*center, radius]):
             return {"status": "unmeasured", "holes": []}
-        for known_center, known_radius, sections in holes:
-            if (max(abs(a - b) for a, b in zip(center, known_center)) < 1e-7
-                    and abs(radius - known_radius) < 1e-7):
-                sections.append(ends)
-                break
-        else:
-            holes.append((center, radius, [ends]))
+        if not any(
+            max(abs(a - b) for a, b in zip(center, known_center)) < 1e-7 and abs(radius - known_radius) < 1e-7
+            for known_center, known_radius in holes
+        ):
+            holes.append((center, radius))
     # Only surfaces block a pin: a centre line drawn along a hole does not.
     path = PinPath(cq.Compound.makeCompound(faces)) if holes else None
     return {"status": "measured", "holes": [{
-        "center_mm": list(center), "radius_mm": radius, **path.measure(center, radius, sections),
-    } for center, radius, sections in holes]}
+        "center_mm": list(center), "radius_mm": radius, "through_radius_mm": path.radius(center, radius),
+    } for center, radius in holes]}
 
 
 def assembly_result(result):

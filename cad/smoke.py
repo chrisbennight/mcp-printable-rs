@@ -133,7 +133,7 @@ def inspection_smoke(root):
         assert [item["id"] for item in partial["answers"]] == (["first"] if questions else [])
 
 
-def hole_depth_smoke():
+def through_hole_smoke():
     block = cq.Workplane().box(40, 30, 10, centered=(True, True, False))
 
     def drill(low, high, radius=2, part=block):
@@ -143,61 +143,33 @@ def hole_depth_smoke():
         return cq.Solid.makeCylinder(2, high - low, cq.Vector(0, 0, low), cq.Vector(0, 0, 1), 180).rotate(
             cq.Vector(), cq.Vector(0, 0, 1), start)
 
-    def split(low, high):
-        return block.val().cut(half(low, high, 0)).cut(half(low, high, 180))
+    def split(low, high, start=0):
+        return block.val().cut(half(low, high, start)).cut(half(low, high, start + 180))
 
-    # A bore through two joined blocks, opened at the side in the upper one.
-    slot = cq.Workplane().box(30, 30, 8, centered=False).translate((0, 0, 4))
-    lower = drill(-1, 5, part=cq.Workplane().box(40, 30, 4, centered=(True, True, False)))
-    upper = drill(3, 11, part=cq.Workplane().box(40, 30, 6, centered=(True, True, False)).translate((0, 0, 4)))
-    slotted = lower.val().fuse(upper.cut(slot).val())
-    wedge = cq.Workplane("XZ").polyline([(-10, 1), (10, 5), (10, 10), (-10, 10)]).close().extrude(8, both=True)
-
-    # Each part's radius-2 hole: the pin that passes right through, then the
-    # height range and open radius of each stretch of wall.
-    for part, through, sections in [
-        (drill(-1, 11), 2, [(0, 10, 2)]),
-        (drill(4, 11), 0, [(4, 10, 2)]),
-        (drill(9.5, 11), 0, [(9.5, 10, 2)]),
-        (drill(-1, 4, part=drill(5, 11)), 0, [(0, 4, 2), (5, 10, 2)]),
-        (drill(2, 8), 0, [(2, 8, 0)]),
-        (drill(7, 11, 4, drill(-1, 11)), 2, [(0, 7, 2)]),
-        (drill(4, 6, 3, drill(-1, 11)), 2, [(0, 10, 2)]),
-        (drill(-1, 11).union(cq.Workplane().box(2, 6, 1).translate((2, 0, 5))), 1, [(0, 10, 1)]),
-        (split(-1, 11), 2, [(0, 10, 2)]),
-        (split(4, 11), 0, [(4, 10, 2)]),
-        (slotted, 2, [(0, 10, 2)]),
-        # Beside the hole, the sloped underside is higher than its floor.
-        (drill(4, 11, part=wedge), 0, [(4, 10, 2)]),
+    bored = drill(-1, 11)
+    # Each part, and the pin that passes right through its radius-2 hole.
+    for part, through in [
+        (bored, 2),
+        (drill(4, 11), 0),
+        (drill(-1, 4, part=drill(5, 11)), 0),
+        (drill(7, 11, 4, bored), 2),
+        (drill(4, 6, 3, bored), 2),
+        (bored.union(cq.Workplane().box(2, 6, 1).translate((2, 0, 5))), 1),
+        (split(-1, 11), 2),
+        (split(4, 11), 0),
         # Half a bore, and two halves at different heights, are not holes.
-        (block.val().cut(half(-1, 11, 0)), None, None),
-        (block.val().cut(half(-1, 5, 0)).cut(half(5, 11, 180)), None, None),
+        (block.val().cut(half(-1, 11, 0)), None),
+        (block.val().cut(half(-1, 5, 0)).cut(half(5, 11, 180)), None),
+        # A centre line drawn along the hole is not in the way.
+        (cq.Compound.makeCompound([bored.val(), cq.Edge.makeLine(cq.Vector(0, 0, -5), cq.Vector(0, 0, 15))]), 2),
     ]:
         shape = part if isinstance(part, cq.Shape) else part.val()
         holes = [hole for hole in vertical_holes(shape)["holes"] if math.isclose(hole["radius_mm"], 2, abs_tol=1e-5)]
-        if sections is None:
-            assert not holes, holes
-            continue
-        assert len(holes) == 1, holes
-        close([holes[0]["through_radius_mm"]], [through])
-        assert len(holes[0]["sections"]) == len(sections), holes
-        for actual, expected in zip(holes[0]["sections"], sections):
-            close([*actual["z_mm"], actual["open_radius_mm"]], expected)
+        close([hole["through_radius_mm"] for hole in holes], [] if through is None else [through])
     # Measuring leaves the part as it was.
-    window = cq.Workplane().box(15, 2, 1.5, centered=(False, True, False)).translate((0, 0, 6.5))
-    windowed = block.val().cut(half(-1, 11, 30)).cut(half(-1, 11, 210)).cut(window.val())
+    windowed = split(-1, 11, 30).cut(cq.Solid.makeBox(15, 2, 1.5, cq.Vector(0, -1, 6.5)))
     vertical_holes(windowed)
     assert windowed.isValid()
-    centre_line = cq.Edge.makeLine(cq.Vector(0, 0, -5), cq.Vector(0, 0, 15))
-    drawn = cq.Compound.makeCompound([drill(-1, 11).val(), centre_line])
-    close([vertical_holes(drawn)["holes"][0]["through_radius_mm"]], [2])
-    # A loose peg whose sloped end rises into the bore, though the slope
-    # crosses the hole's axis below it.
-    peg = cq.Workplane("XZ").polyline([(-3, -5), (3, -5), (3, 1.4), (-3, -1.6)]).close().extrude(3, both=True).intersect(
-        cq.Workplane().circle(1.98).extrude(10, both=True))
-    blocked = cq.Compound.makeCompound([drill(-1, 11).val(), peg.val()])
-    [hole] = vertical_holes(blocked)["holes"]
-    assert max(section["open_radius_mm"] for section in hole["sections"]) < 1, hole
 
 
 def main():
@@ -216,7 +188,7 @@ def main():
     tilted = part.rotate((0, 0, 0), (1, 0, 0), 45)
     assert vertical_holes(tilted) == {"status": "measured", "holes": []}
     assert vertical_holes(cq.Face.makePlane(10, 20))["status"] == "unmeasured"
-    hole_depth_smoke()
+    through_hole_smoke()
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         inspection_smoke(root)

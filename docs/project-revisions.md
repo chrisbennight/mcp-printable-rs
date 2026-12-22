@@ -80,7 +80,7 @@ their recorded paths and verified against their digests.
 | --- | --- |
 | `dimensions` | Compare native X/Y/Z bounds with the declared size and tolerance. |
 | `build_envelope` | Compare those bounds with the declared axis-aligned envelope; does not choose a printer or optimize orientation. |
-| `hole_pattern` | Match distinct complete vertical cylindrical inner walls to declared XY positions and radii. External bosses do not count. Add `through` or `depth_mm` to [check how far the holes go](#say-whether-a-hole-goes-through). This is not a thread, clearance, or fastener-fit test. |
+| `hole_pattern` | Match distinct complete vertical cylindrical inner walls to declared XY positions and radii. External bosses do not count. Add `through` to [check that the holes go through](#say-whether-a-hole-goes-through). This is not a thread, clearance, or fastener-fit test. |
 | `clearance` | Retained as `unmeasured`; use assembly analysis for actual clearance evidence. |
 | `physical_test` | Remains `physical_test_required`. |
 
@@ -88,26 +88,22 @@ their recorded paths and verified against their digests.
 
 By default `hole_pattern` checks position and radius only. A blind hole, a
 shallow dimple or a hole blocked by a web inside it also passes, and the result
-says `"depth": "not_checked"`. Requirements stored without the fields below
-keep this meaning. Add either field, or both:
+says `"depth": "not_checked"`. Requirements stored without `through` keep this
+meaning.
 
-- `"through": true` requires a straight pin of the declared radius, less the
-  tolerance, to pass along each hole's axis through the whole part. Material
-  anywhere on that path fails it, including another wall or component beyond
-  the hole. A counterbore does not go through; the bore below it does.
-- `"depth_mm": 6` requires the hole's wall to be that long along Z, within the
-  tolerance, and open to that length from at least one side. Only the wall at
-  the declared radius counts, so a counterbore or a drill's pointed tip adds
-  nothing. Where a cross hole, a relief or an open gap interrupts the wall and
-  the path is clear, the depth runs from the first stretch of wall to the last.
+Add `"through": true` to require a straight pin of the declared radius, less
+the tolerance, to pass along each hole's axis through the whole part. Material
+anywhere on that path fails it, including another wall or component beyond the
+hole. A counterbore does not go through; the bore below it does. In the
+measurement, `through_radius_mm` is the largest pin that passes, up to the
+hole's radius.
 
-For a hole through one wall of a hollow part, declare the wall thickness as
-`depth_mm`; `through` would also need the opposite wall to be drilled.
+How deep a hole is cannot be checked yet. `depth_mm` records the intended depth;
+a hole pattern that fits otherwise is then `unmeasured`, never `passed`, so the
+assessment stays `incomplete`.
 
-In the measurement, `through_radius_mm` is the largest pin that passes through
-the part on the hole's axis, up to the hole's radius. Each entry in `sections`
-gives a stretch of wall in `z_mm` and the largest pin that reaches its full
-length from outside in `open_radius_mm`.
+In a CAD build, a bore whose wall was drilled in several pieces and also has an
+opening in its side is sometimes not recognised. The requirement then fails.
 
 A failed requirement makes the assessment `failed`. Missing measurements or
 physical tests make it `incomplete`. `passed` means only that every declared

@@ -3421,7 +3421,7 @@ async fn mesh_validation_checks_a_design_revisions_requirements() {
                 "format_version": 1, "units": "mm",
                 "requirements": {
                     "bore": {"kind": "hole_pattern", "centers_mm": [[10, 5]], "radius_mm": 2, "tolerance_mm": 0.05},
-                    "bore_through": {"kind": "hole_pattern", "centers_mm": [[10, 5]], "radius_mm": 2, "tolerance_mm": 0.05, "through": true, "depth_mm": 4},
+                    "bore_through": {"kind": "hole_pattern", "centers_mm": [[10, 5]], "radius_mm": 2, "tolerance_mm": 0.05, "through": true},
                     "size": {"kind": "dimensions", "size_mm": [12, 12, 4], "tolerance_mm": 0.05}
                 }}}),
         ))
