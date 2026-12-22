@@ -1,4 +1,4 @@
-# Install on a Linux NVIDIA host
+# Install on Linux
 
 For the first tutorial, client connection, and file retrieval, see
 [Make your first model](getting-started.md). The [documentation index](index.md)
@@ -11,11 +11,11 @@ one trusted person or team. Everyone holding the bearer can modify the shared
 scene, read workspace files, and execute Python inside Blender. It is not a
 multi-tenant service or a Python sandbox.
 
-Use Linux/amd64, Python 3.11 or newer for the supplied client and test scripts,
-Docker Engine with the Compose plugin, an NVIDIA GPU supported
-by Blender, and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
-Check `nvidia-smi` on the host before starting. NVIDIA remains required for this
-installation. Software graphics tests in CI do not establish GPU compatibility.
+You need a Linux/amd64 machine with at least two processors, Python 3.11 or
+newer for the supplied client, and Docker Engine with the Compose plugin. An
+NVIDIA GPU is optional: it makes rendering and photograph work faster, and only
+[generating objects from photographs needs one](#what-works-without-a-gpu). ARM machines are not
+supported; connect to a Linux/amd64 server from them instead.
 
 The supplied container limits allow 18 GiB of RAM across the five application
 services. Leave additional memory for the host and image builds. This is a
@@ -23,60 +23,131 @@ configured budget, not a measured minimum. Workspace storage grows with saved
 models and render frames; Docker named volumes have no capacity limit here.
 Provision a dedicated filesystem or host quota and monitor its free space.
 
-## Build and configure
+## Install the published images
 
-To build locally, start from a clean checkout and build the server, Blender,
-CAD, and slicer images from that same revision. Published image sets are also
-available through [automatic releases](releases.md).
+Each release has one record naming a tested set of images and the source
+revision they were built from. These commands read the current record, check
+out its revision, create the access credential, and start the services. The
+standard set downloads about 2 GB:
 
 ```sh
-git clone https://github.com/chrisbennight/mcp-printable-rs.git
-cd mcp-printable-rs
-git diff --exit-code
-git diff --cached --exit-code
+git clone https://github.com/chrisbennight/mcp-printable-rs.git && cd mcp-printable-rs
+record=ghcr.io/chrisbennight/mcp-printable-release:main
+docker pull --platform linux/amd64 "$record"
+git checkout "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$record")"
+python3 scripts/create-local-secret
+docker image inspect --format '{{range split "server blender cad slicer" " "}}PRINTABLE_{{upper .}}_IMAGE={{index $.Config.Labels (printf "org.printable.%s.image" .)}}@{{index $.Config.Labels (printf "org.printable.%s.digest" .)}}{{println}}{{end}}' "$record" > .dev/compose.env
+docker compose --env-file .dev/compose.env up -d --wait --wait-timeout 600
+python3 scripts/printable_client.py status
+```
+
+`.dev/compose.env` now pins every image by digest. To update later, repeat the
+commands from `record=` onwards, except `create-local-secret`; writing the
+file again removes lines you added, such as the GPU line below. See
+[releases](releases.md) to verify a set before running it.
+
+## Use an NVIDIA GPU
+
+Install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html),
+check that `nvidia-smi` works on the host, and add one line before `docker
+compose up`:
+
+```sh
+echo COMPOSE_FILE=compose.yaml:compose.gpu.yaml >> .dev/compose.env
+```
+
+[`compose.gpu.yaml`](../compose.gpu.yaml) gives the GPU to every service that
+can use it. Without that line the same installation runs on the processor, even
+on a machine that has a GPU; `status` shows which one is in use. With it, Blender
+refuses to start if the GPU is unusable instead of quietly rendering slowly.
+
+`PRINTABLE_GPU_DEVICE` selects a device index or UUID exposed by the NVIDIA
+runtime (default `0`). The services share that allocation; they do not reserve
+the whole physical GPU or stop other GPU users. See Docker's
+[device reservation guidance](https://docs.docker.com/compose/how-tos/gpu-support/).
+
+Installations made before `compose.gpu.yaml` existed had the GPU built into
+`compose.yaml`. Add the line when updating one. `compose.photo.yaml` and
+`compose.obico-gpu.yaml` are gone: turn those services on with
+`COMPOSE_PROFILES=photo`, `COMPOSE_PROFILES=obico`, or `COMPOSE_PROFILES=photo,obico`.
+
+## What works without a GPU
+
+`status` lists the affected features of the running installation under
+`gpu.limits`, each `slow` or `unavailable` with the reason. A photograph worker
+or Blender that has not answered, or that chooses its own device, is reported
+as `unknown`. A request for an unavailable feature is refused at once.
+
+| Feature | Without a GPU | Evidence |
+| --- | --- | --- |
+| OpenSCAD, CAD and STEP, mesh checks, print preparation, texture relief | Works; never uses a GPU | CI runs OpenSCAD, CAD and STEP without a GPU |
+| Slicing, plate thumbnails, toolpath previews | Works; always drawn in software | CI, without a GPU |
+| Lithophanes; relief from a finished analysis | Works; never uses a GPU | 0.2-0.3 s, [measured](../evidence/photo-geometry-gpu-cpu.md) |
+| Head geometry and bust preparation | Works; never uses a GPU | Read from the code |
+| Blender modeling, scenes, STL import and export | Works | CI, without a GPU |
+| EEVEE renders, native viewport and editor captures | Works, but slow: graphics are drawn in software | CI, without a GPU, on small images; CI records the time of a default still |
+| Cycles renders | Works, but slow | The same |
+| Photograph analysis (`photo.analyze`), and relief from it | Works | 48-54 s against 20-24 s with an RTX 4090, [measured](../evidence/photo-geometry-gpu-cpu.md) on a 24-core processor. MoGe-3 models need a GPU; the default without one is MoGe-2 |
+| Heads from photographs (`head.reconstruct`, `photo_to_bust`) | Works | About 30-40 s on a [busy four-core processor](flame-models.md) |
+| `photo.depth`, and `photo.analyze` with `normals` | Works, but slow; keep `max_side` at 1024 | Depth and normals took 303 s at 1024 px and 935 s at 2048 px, longer than the default 900 s limit, [measured](../evidence/depth-benchmark.md) on a 32-thread processor |
+| `photo.object` (Pixal3D and TRELLIS.2) | Needs a GPU; refused | TRELLIS.2's code requires CUDA. Pixal3D has no recorded processor time that fits its 30-minute limit |
+| Obico print failure detection | Upstream supports it | Not tested here |
+
+Photograph features also need the optional
+[photograph worker](#add-the-photograph-worker) and their model files. Times are
+for one machine; a slower processor takes longer. If EEVEE previews take too
+long, set `PRINTABLE_BLENDER_EEVEE_SAMPLES=8` in `.dev/compose.env`: each scene's own
+sample count (64 by default) is then replaced by a lower one, with noisier
+shadows and edges.
+
+## Add the photograph worker
+
+The worker's image adds about 3.6 GB, and its models download on first use. Add
+the image from the same release record and turn its profile on:
+
+```sh
+docker image inspect --format 'PRINTABLE_RECON_IMAGE={{index .Config.Labels "org.printable.recon.image"}}@{{index .Config.Labels "org.printable.recon.digest"}}' "$record" >> .dev/compose.env
+echo COMPOSE_PROFILES=photo >> .dev/compose.env
+docker compose --env-file .dev/compose.env up -d --wait --wait-timeout 600
+```
+
+It needs at least eight processors, because Docker refuses its processor limit
+on a smaller machine. It may use up to 24 GB of memory; set
+`PRINTABLE_RECON_MEMORY` to change that.
+See [photograph analysis](photo-geometry.md), [objects](photo-object.md) and
+[heads](flame-models.md) for models and licenses.
+
+## Build the images instead
+
+To build locally, start from a clean checkout and build all images from that
+one revision:
+
+```sh
+git diff --exit-code && git diff --cached --exit-code
 revision=$(git rev-parse HEAD)
 docker build --build-arg SOURCE_REVISION="$revision" -t printable-server:local .
 docker build --build-arg SOURCE_REVISION="$revision" -f blender/Dockerfile -t printable-blender:local .
 docker build --build-arg SOURCE_REVISION="$revision" --target cad-runtime -t printable-cad:local .
 docker build --build-arg SOURCE_REVISION="$revision" --target slicer-runtime -t printable-slicer:local .
 python3 scripts/create-local-secret
-docker image inspect --format '{{.Id}}' printable-server:local
-docker image inspect --format '{{.Id}}' printable-blender:local
-docker image inspect --format '{{.Id}}' printable-cad:local
-docker image inspect --format '{{.Id}}' printable-slicer:local
+for role in server blender cad slicer; do
+  docker image inspect --format "PRINTABLE_$(echo $role | tr a-z A-Z)_IMAGE={{.Id}}" printable-$role:local
+done > .dev/compose.env
 ```
 
-Create `.dev/compose.env` with the four image IDs printed above:
+Then start the services and check `status` as above.
 
-```dotenv
-PRINTABLE_SERVER_IMAGE=sha256:REPLACE_WITH_SERVER_IMAGE_ID
-PRINTABLE_BLENDER_IMAGE=sha256:REPLACE_WITH_BLENDER_IMAGE_ID
-PRINTABLE_CAD_IMAGE=sha256:REPLACE_WITH_CAD_IMAGE_ID
-PRINTABLE_SLICER_IMAGE=sha256:REPLACE_WITH_SLICER_IMAGE_ID
-PRINTABLE_GPU_DEVICE=0
-PRINTABLE_PORT=8000
-```
+## Configuration notes
 
-The image IDs prevent a later local tag change from silently replacing a component.
-A published image set instead uses its verified registry references with
-`@sha256:` digests. Do not combine images from different revisions.
+The digests or image IDs in `.dev/compose.env` prevent a later tag change from
+silently replacing a component.
+Do not combine images from different revisions.
 
 The secret helper creates `.dev` with mode `0700` and a cryptographically random
 bearer. It preserves an existing credential. Compose bind-mounts the secret
 file only into the server; its file mode permits container UID 10001 to read it,
 while the private parent directory restricts other host users. Keep `.dev`
 private. Do not paste the bearer into commands, issue reports, or client logs.
-
-`PRINTABLE_GPU_DEVICE` selects a device index or UUID exposed by the NVIDIA
-runtime. Both Blender processes share that allocation; they do not reserve the
-whole physical GPU or stop other GPU users. See Docker's
-[device reservation guidance](https://docs.docker.com/compose/how-tos/gpu-support/).
-
-```sh
-docker compose --env-file .dev/compose.env config --quiet
-docker compose --env-file .dev/compose.env up -d --wait --wait-timeout 600
-python3 scripts/printable_client.py status
-```
 
 The server listens at `http://127.0.0.1:8000/mcp`. Its `/healthz` endpoint checks
 process liveness and `/readyz` reports dependency readiness. The status command

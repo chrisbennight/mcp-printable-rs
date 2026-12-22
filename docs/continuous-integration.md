@@ -31,8 +31,11 @@ does not establish coverage for that component.
 Pull-request jobs cannot publish images or trigger production deployment.
 Deployment belongs to the installation's configuration repository.
 
-The supported runtime can use NVIDIA acceleration. Passing software-rendering
-tests does not claim GPU performance or compatibility with every driver.
+The installation test starts the same `compose.yaml` that users run without a
+GPU. It isolates the project name, port, network and storage, renders live views
+with one sample, and records the time of one default EEVEE and one default Cycles
+still in the `discovery-evidence` artifact. Source checks confirm that
+`compose.gpu.yaml` changes only GPU settings. Passing software-rendering tests does not claim GPU performance or compatibility with every driver.
 Optional GPU diagnostics do not block release publication.
 
 For local checks, use the [contributor commands](../CONTRIBUTING.md#development-setup).
@@ -51,7 +54,7 @@ copies only the workspace and the files its sources embed, so add-on, worker
 script and documentation changes reuse the compiled binaries. Source checks
 likewise reuse Rust dependencies that main compiled.
 
-Software-rendered Blender containers render one EEVEE sample through
-`PRINTABLE_BLENDER_EEVEE_SAMPLES=1`. These tests check workflow and bridge
+Except for the installation test's background jobs, software-rendered Blender
+containers render one EEVEE sample through `PRINTABLE_BLENDER_EEVEE_SAMPLES=1`. These tests check workflow and bridge
 contracts, not image quality. The container job also shares Mesa's compiled
 shader cache between Blender containers, and main stores it for later runs.

@@ -9,7 +9,7 @@ detail such as hair, fur and sharp edges. Use them with the
 mold master or a displacement map.
 
 The action runs in the optional photograph worker, the same service that
-reconstructs FLAME heads, on its GPU. The `depth` action returns
+reconstructs FLAME heads. The `depth` action returns
 `unavailable` until the worker reports its converted Marigold V2 model present.
 The same worker can also prepare a separate set of
 [photograph geometry models](photo-geometry.md), with measured
@@ -143,13 +143,12 @@ services:
 ```
 
 The FLAME checkpoints are not needed for depth: the worker offers whichever
-jobs have their files present. Depth estimation needs a CUDA GPU: give the
-worker container one, as the GPU reservation in
-[Run the worker](flame-models.md#run-the-worker) does; the published image
-carries PyTorch built for CUDA 13.0. When the worker's device is `auto` and no GPU is
-visible, a depth request fails with `unavailable` rather than running for
-hours on the processor; setting `PRINTABLE_RECON_DEVICE` to `cpu` forces the
-processor.
+jobs have their files present. Without a GPU the installation sets
+`PRINTABLE_RECON_DEVICE` to `cpu`, and depth takes minutes: depth and normals
+together took 303 s at 1024 px and 935 s at 2048 px on a 32-thread processor.
+For depth alone, [`photo.analyze`](photo-geometry.md) is much faster there. When
+the device is `auto` and no GPU is visible, a depth request fails with
+`unavailable`.
 
 Each depth request must finish within
 `PRINTABLE_RECON_DEPTH_TIMEOUT_SECONDS`, 900 by default and at most 3600. The

@@ -50,7 +50,7 @@ else
       smoke/expected-tools.txt) rust=true; images=true ;;
       Dockerfile|docker-bake.hcl|.dockerignore|blender/*|cad/*|slicer/*|recon/*|LICENSE|THIRD_PARTY_NOTICES.md|smoke/*|release/*)
         images=true ;;
-      compose.yaml|compose.photo.yaml) images=true ;;
+      compose.yaml|compose.gpu.yaml) images=true; tooling=true ;;
       # The photograph worker image installs the depth benchmark's scores,
       # which the benchmark tests cover.
       scripts/depth_benchmark/scoring.py) images=true; tooling=true ;;
