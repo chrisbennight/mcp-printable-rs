@@ -1,7 +1,8 @@
 """Load TRELLIS parameters from safetensors when their stage or block runs.
 
 Inactive parameters have empty storage. Releasing a stage never creates a CPU
-copy of its weights. File-cache eviction applies only to its checkpoint.
+copy of its weights. The operating system keeps a checkpoint in its file cache
+between blocks, unless the memory left could not hold the whole file.
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ import torch
 from safetensors import safe_open
 from torch.nn.modules.module import register_module_parameter_registration_hook
 from torch.overrides import TorchFunctionMode
+
+from .mesh_coarsening import available_memory
 
 
 class _FactoriesOnCpu(TorchFunctionMode):
@@ -50,7 +53,7 @@ def _evict(path: Path) -> None:
         os.posix_fadvise(source.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
 
 
-def stream_parameters(model: torch.nn.Module, path: Path, *, blocks: bool, evict: bool = True) -> dict:
+def stream_parameters(model: torch.nn.Module, path: Path, *, blocks: bool) -> dict:
     """Attach disk-backed transfers to one inference-only network.
 
     Constructors establish working precision before storage is released. The
@@ -59,6 +62,7 @@ def stream_parameters(model: torch.nn.Module, path: Path, *, blocks: bool, evict
     position buffers; retain their constructor values when absent and copy any
     checkpoint buffers before the checkpoint mapping closes.
     """
+    file_bytes = path.stat().st_size
     parameters = dict(model.named_parameters())
     buffers = dict(model.named_buffers())
     with safe_open(path, framework="pt") as reader:
@@ -94,7 +98,9 @@ def stream_parameters(model: torch.nn.Module, path: Path, *, blocks: bool, evict
                 value = reader.get_tensor(prefix + name)
                 stats["logical_weight_bytes"] += value.numel() * value.element_size()
                 parameter.data = value.to(dtype=parameter.dtype)
-        if evict:
+        # Every denoising step reads the same file again. When it cannot fit in the
+        # cache, its pages would be gone before their next use, so free them now.
+        if available_memory() < file_bytes:
             torch.cuda.synchronize(device)
             _evict(path)
             stats["file_evictions"] += 1

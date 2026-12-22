@@ -48,7 +48,7 @@ class ParameterTests(unittest.TestCase):
                 empty = PositionedNetwork().eval()
             self.assertTrue(all(parameter.is_meta for parameter in empty.parameters()))
             for model in (built, empty):
-                stream_parameters(model, path, blocks=True, evict=False)
+                stream_parameters(model, path, blocks=True)
             described = [[(name, value.dtype, value.device, value.shape, value.requires_grad)
                           for name, value in model.named_parameters()] for model in (built, empty)]
             self.assertEqual(*described)
@@ -61,7 +61,7 @@ class ParameterTests(unittest.TestCase):
             model = Network().eval()
             path = Path(directory) / "weights.safetensors"
             save_file(model.state_dict(), path)
-            stream_parameters(model, path, blocks=True, evict=False)
+            stream_parameters(model, path, blocks=True)
             self.assertTrue(all(parameter.numel() == 0 for parameter in model.parameters()))
             self.assertTrue(all(parameter.device.type == "cpu" for parameter in model.parameters()))
             model.cpu()
@@ -85,7 +85,7 @@ class ParameterTests(unittest.TestCase):
             model.register_buffer("rope_phases", phases.clone())
             path = Path(directory) / "weights.safetensors"
             save_file(dict(model.named_parameters()), path)
-            stream_parameters(model, path, blocks=True, evict=False)
+            stream_parameters(model, path, blocks=True)
             self.assertTrue(torch.equal(model.rope_phases, phases))
             self.assertTrue(all(parameter.numel() == 0 for parameter in model.parameters()))
 
@@ -96,7 +96,7 @@ class ParameterTests(unittest.TestCase):
             path = Path(directory) / "weights.safetensors"
             save_file(model.state_dict(), path)
             model.position.zero_()
-            stream_parameters(model, path, blocks=True, evict=False)
+            stream_parameters(model, path, blocks=True)
             self.assertTrue(torch.equal(model.position, torch.arange(8).float()))
 
     def test_unknown_checkpoint_state_is_rejected(self):
@@ -107,7 +107,7 @@ class ParameterTests(unittest.TestCase):
             path = Path(directory) / "weights.safetensors"
             save_file(state, path)
             with self.assertRaisesRegex(ValueError, "does not match"):
-                stream_parameters(model, path, blocks=True, evict=False)
+                stream_parameters(model, path, blocks=True)
             self.assertTrue(all(parameter.numel() > 0 for parameter in model.parameters()))
 
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA is required to qualify disk-to-GPU parameter streaming")
