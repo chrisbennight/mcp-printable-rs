@@ -28,8 +28,9 @@ they do not certify a physical part or independently attest to a printer backend
    before upload. Import without these optional references remains available
    and reports unverified links. The result's `slice_check` repeats the slice's
    `preflight` status and `native_warnings`; without slice evidence its status is
-   `unverified`. Stage, start and queue results repeat it under
-   `print.project_source`. It is a report and never blocks a print.
+   `unverified`. Stage, start and queue results repeat it in each print's
+   `project_source`; files imported before this field existed have none. It is
+   a report and never blocks a print.
 5. Import retains the exact uploaded bytes, local digest, intent, and successful
    receipt. Its `provenance` reference points to the receipt, which links the
    intent and earlier evidence. `backend_digest_verification: "unverified"`
