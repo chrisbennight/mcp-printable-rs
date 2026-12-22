@@ -706,14 +706,18 @@ reduced to make room for the body. The neck is continued by stretching its
 lowest band, two edges tall, down to the build plate, so the body begins
 with the neck's own section and surface, with no step or seam. An extended
 neck follows the neck's lean, measured between its base and 8% of the head's
-height above it and limited to 30 degrees from vertical. The shoulders are
+height above it and limited to 30 degrees from vertical. It leans less when
+the full lean would leave a solid bust that falls over when tilted by less
+than 10 degrees, and a head whose weight lies too far in front of its neck
+may still need a plinth to stand. The shoulders are
 centred under the neck's base: a block whose top slopes from inside the neck
 out to an elliptical shoulder line, 60% of the block's height above its
 base, and whose sides fall straight to the base. Shoulders too small to
 hold the neck's section are refused. A plinth goes under the body.
 
 The `bust` report adds `body` with the kind, its height, the shoulders' width
-and depth, and the neck's lean in degrees.
+and depth, and how far an extended neck, or the neck above shoulders, leans
+in degrees.
 
 On the FLAME 2020 generic head reconstructed from one photograph, 100 mm
 busts with an extended neck and with shoulders, with and without an FDM
