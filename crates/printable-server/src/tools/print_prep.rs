@@ -192,8 +192,10 @@ pub(crate) fn strict_check(
 /// part that was joined to it and the caller chose no facet size, prepare it
 /// once more with facets half as long, in a worker of its own so that running
 /// out of memory cannot cost the first result, and keep that solid if clearly
-/// less is missing. `preparation.finer_rebuild` reports the attempt.
+/// less is missing and `workspace`, where the result is to be written, has
+/// room for it. `preparation.finer_rebuild` reports the attempt.
 pub(crate) fn run_worker(
+    workspace: &Workspace,
     worker_bin: &Path,
     memory_bytes: u64,
     source: &Path,
@@ -232,12 +234,20 @@ pub(crate) fn run_worker(
     let outcome = match finer {
         Ok(finer) => {
             let still_lost = finer.preparation["lost"]["surface_share"].as_f64();
-            if still_lost.unwrap_or(0.0) <= FINER_KEPT_BELOW * share {
+            let bytes = std::fs::metadata(&finer_output)?.len();
+            let fits = workspace.storage_usage().is_ok_and(|usage| {
+                usage
+                    .budget_bytes
+                    .is_none_or(|budget| usage.charged_bytes.saturating_add(bytes) <= budget)
+            });
+            if still_lost.unwrap_or(0.0) > FINER_KEPT_BELOW * share {
+                "no_better"
+            } else if !fits {
+                "no_space"
+            } else {
                 std::fs::rename(&finer_output, output)?;
                 prepared = finer;
                 "used"
-            } else {
-                "no_better"
             }
         }
         Err(error) if error.code() == "cancelled" => return Err(error),
@@ -360,6 +370,7 @@ pub(super) async fn prepare_print(
             .tempdir()?;
         let output = staging.path().join("prepared.stl");
         let prepared = run_worker(
+            &workspace,
             &worker_bin,
             memory_bytes,
             snapshot.path(),
@@ -438,7 +449,7 @@ mod tests {
 
     /// A stand-in worker whose first rebuild lacks a part; `finer` is what it
     /// does when asked for facets half as long.
-    fn prepare_with(finer: &str) -> (Value, String) {
+    fn prepare_with(finer: &str, budget: Option<u64>) -> (Value, String) {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let worker = root.path().join("worker");
@@ -458,7 +469,12 @@ esac
         .unwrap();
         std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
         let output = root.path().join("prepared.stl");
+        let files = root.path().join("workspace");
+        std::fs::create_dir(&files).unwrap();
+        let workspace = Workspace::open(Some(&files), None).unwrap();
+        workspace.configure_storage_budget(budget).unwrap();
         let prepared = run_worker(
+            &workspace,
             &worker,
             1 << 30,
             &root.path().join("source.stl"),
@@ -474,13 +490,15 @@ esac
 
     #[test]
     fn a_finer_rebuild_replaces_the_first_only_when_it_keeps_clearly_more() {
-        for (finer, outcome, written) in [
-            ("lost 0.1", "used", "finer"),
-            ("lost 0.35", "no_better", "first"),
+        for (finer, budget, outcome, written) in [
+            ("lost 0.1", None, "used", "finer"),
+            ("lost 0.35", None, "no_better", "first"),
             // As when it runs out of memory.
-            ("kill -9 $$", "failed", "first"),
+            ("kill -9 $$", None, "failed", "first"),
+            // Too big for the workspace, though the first may not be.
+            ("lost 0.1", Some(1), "no_space", "first"),
         ] {
-            let (preparation, output) = prepare_with(finer);
+            let (preparation, output) = prepare_with(finer, budget);
             assert_eq!(preparation["finer_rebuild"]["outcome"], outcome);
             assert!(preparation["finer_rebuild"]["seconds"].is_number());
             assert_eq!(output, written);

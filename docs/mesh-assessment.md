@@ -107,9 +107,10 @@ The source is read in millimetres with Z up. The preparation:
    10%, or when a fifth of the surface is missing; smaller separate pieces are
    taken for debris. When the region was joined and no `edge_length_mm` was
    given, the rebuild runs once more at half the edge, and `finer_rebuild`
-   gives its time and whether it was `used`, was `no_better`, or `failed`, as
-   when it needs more than the geometry worker's memory limit. The first result
-   is kept unless the finer one is missing clearly less.
+   gives its time and whether it was `used`, was `no_better`, had `no_space`
+   in the workspace's storage budget, or `failed`, as when it needs more than
+   the geometry worker's memory limit. The first result is kept unless the
+   finer one is missing clearly less.
 4. Optionally cuts a flat base one grid step above the lowest point and adds a
    cylindrical plinth below it (`plinth_height_mm`, `plinth_diameter_mm`,
    `plinth_chamfer_mm`); a separate part lying wholly within the slice cut

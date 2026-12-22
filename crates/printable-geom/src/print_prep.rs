@@ -917,6 +917,27 @@ mod tests {
     }
 
     #[test]
+    fn a_part_lost_inside_a_kept_cavity_is_reported() {
+        let mut cavity = cuboid([5.0; 3], [90.0, 20.0, 20.0]);
+        for triangle in &mut cavity.1 {
+            triangle.swap(1, 2);
+        }
+        let hollow = joined(&[
+            cuboid([0.0; 3], [100.0, 30.0, 30.0]),
+            cavity,
+            // Between two grid planes, so the rebuild misses it.
+            cuboid([10.0, 10.1, 4.0], [80.0, 0.4, 22.0]),
+        ]);
+        let options = PrintPrepOptions {
+            keep_cavities: true,
+            ..request(0.4)
+        };
+        let (_, report) = prepare(hollow, &options).unwrap();
+        assert_eq!(report.cavities, 1, "{report:?}");
+        assert!(report.lost.unwrap().largest_region_mm > 70.0);
+    }
+
+    #[test]
     fn surface_buried_by_the_union_is_not_lost() {
         let nested = joined(&[cuboid([0.0; 3], [40.0; 3]), cuboid([10.0; 3], [20.0; 3])]);
         let (_, report) = prepare(nested, &request(1.0)).unwrap();

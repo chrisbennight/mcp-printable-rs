@@ -515,8 +515,9 @@ therefore rebuilds it before writing it, with the same preparation as the
   0.1 mm. Finer
   detail is smoothed away; thin parts such as spokes and stems narrower than
   about two facets can break off and are then removed with the other pieces.
-  When a major part is missing, the rebuild is tried once more at half the
-  facet size unless `target_triangles` was given, and
+  When a major part that was joined to the rest is missing, the rebuild is
+  tried once more at half the facet size unless `target_triangles` was given,
+  and
   `solid_rebuild.finer_rebuild` reports its time and outcome. If a major part
   is still missing, `solid_rebuild.lost` says how much: do not print that
   object as complete, because the rest was enlarged to `size_mm`. Generate it

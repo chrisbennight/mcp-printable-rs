@@ -83,11 +83,20 @@ impl SurfaceCells {
         for [a, b, c] in triangles {
             let length =
                 |p: Point, q: Point| (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>().sqrt();
-            let longest = length(a, b).max(length(b, c)).max(length(c, a));
-            let steps = (longest / (0.5 * self.cell)).ceil().max(1.0) as usize;
-            for i in 0..=steps {
-                for j in 0..=steps - i {
-                    let (u, v) = (i as f64 / steps as f64, j as f64 / steps as f64);
+            let steps = |length: f64| (length / (0.5 * self.cell)).ceil().max(1.0) as usize;
+            // Rows parallel to the shortest side, so that a long thin
+            // triangle takes few points across.
+            let [a, b, c] = [[a, b, c], [b, c, a], [c, a, b]]
+                .into_iter()
+                .min_by(|s, t| length(s[1], s[2]).total_cmp(&length(t[1], t[2])))
+                .unwrap_or([a, b, c]);
+            let rows = steps(length(a, b).max(length(a, c)));
+            for i in 0..=rows {
+                let along = i as f64 / rows as f64;
+                let across = steps(along * length(b, c));
+                for j in 0..=across {
+                    let v = along * j as f64 / across as f64;
+                    let u = along - v;
                     let point = [0, 1, 2].map(|k| a[k] + u * (b[k] - a[k]) + v * (c[k] - a[k]));
                     let at = [0, 1, 2].map(|k| (point[k] - self.low[k]) / self.cell);
                     if (0..3).all(|k| at[k] >= 0.0 && at[k] < self.size[k] as f64) {
@@ -148,43 +157,27 @@ impl SurfaceCells {
                 near[next] = true;
             }
         }
-        // The usual case, found without searching the grid.
-        if !(0..near.len()).any(|index| self.filled[index] && !near[index]) {
-            return None;
-        }
-        // Everything reached from the grid's corner without coming near the
-        // solid is outside it.
-        let mut outside = vec![false; near.len()];
-        let mut open = vec![0];
-        outside[0] = true;
-        while let Some(index) = open.pop() {
-            for next in self.around(index) {
-                if !near[next] && !outside[next] {
-                    outside[next] = true;
-                    open.push(next);
-                }
-            }
-        }
-        let is_lost = |index: usize| self.filled[index] && outside[index];
+        let is_far = |index: usize| self.filled[index] && !near[index];
+        let mut open = Vec::new();
         let mut seen = vec![false; near.len()];
         let (mut lost, mut largest, mut largest_joined) = (0usize, 0.0f64, 0.0f64);
         for start in 0..near.len() {
-            if seen[start] || !is_lost(start) {
+            if seen[start] || !is_far(start) {
                 continue;
             }
             let (mut low, mut high) = ([usize::MAX; 3], [0; 3]);
-            let mut joined = false;
+            let (mut joined, mut count) = (false, 0);
             seen[start] = true;
             open.push(start);
             while let Some(index) = open.pop() {
-                lost += 1;
+                count += 1;
                 let position = self.position(index);
                 for axis in 0..3 {
                     low[axis] = low[axis].min(position[axis]);
                     high[axis] = high[axis].max(position[axis]);
                 }
                 for next in self.around(index) {
-                    if !is_lost(next) {
+                    if !is_far(next) {
                         joined |= self.filled[next];
                     } else if !seen[next] {
                         seen[next] = true;
@@ -192,6 +185,15 @@ impl SurfaceCells {
                     }
                 }
             }
+            // The solid's surface crosses no region, so one point tells whether
+            // the whole region is buried in it: a line from there out of the
+            // grid then crosses the surface an odd number of times.
+            let position = self.position(start);
+            let from = [0, 1, 2].map(|k| self.low[k] + (position[k] as f64 + 0.5) * self.cell);
+            if solid.ray_cast(from, [self.low[0], from[1], from[2]]).len() % 2 == 1 {
+                continue;
+            }
+            lost += count;
             let cells = (0..3).map(|axis| high[axis] - low[axis] + 1).max();
             let length = cells.unwrap_or(0) as f64 / CELLS;
             largest = largest.max(length);
