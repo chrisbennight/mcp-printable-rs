@@ -13,9 +13,18 @@ multi-tenant service or a Python sandbox.
 
 You need a Linux/amd64 machine with at least two processors, Python 3.11 or
 newer for the supplied client, and Docker Engine with the Compose plugin. An
-NVIDIA GPU is optional: it makes rendering and photograph work faster, and only
-[generating objects from photographs needs one](#what-works-without-a-gpu). ARM machines are not
+NVIDIA GPU is optional: it makes rendering and photograph work faster, and
+[two photograph features need one](#what-works-without-a-gpu). ARM machines are not
 supported; connect to a Linux/amd64 server from them instead.
+
+> [!WARNING]
+> **Updating an installation that already uses a GPU?** Add
+> `COMPOSE_FILE=compose.yaml:compose.gpu.yaml` to its environment file, or
+> `-f compose.gpu.yaml` if your commands name the files with `-f`. The GPU used
+> to be part of `compose.yaml`. If you forget, everything still starts, but it
+> runs on the processor: `status` shows `"blender": "processor"` under `gpu`,
+> renders and photograph work take longer, and `photo.object` is refused
+> because it needs an NVIDIA GPU.
 
 The supplied container limits allow 18 GiB of RAM across the five application
 services. Leave additional memory for the host and image builds. This is a
@@ -66,17 +75,27 @@ runtime (default `0`). The services share that allocation; they do not reserve
 the whole physical GPU or stop other GPU users. See Docker's
 [device reservation guidance](https://docs.docker.com/compose/how-tos/gpu-support/).
 
-Installations made before `compose.gpu.yaml` existed had the GPU built into
-`compose.yaml`. Add the line when updating one. `compose.photo.yaml` and
-`compose.obico-gpu.yaml` are gone: turn those services on with
+`compose.photo.yaml` and `compose.obico-gpu.yaml` are gone: turn those services on with
 `COMPOSE_PROFILES=photo`, `COMPOSE_PROFILES=obico`, or `COMPOSE_PROFILES=photo,obico`.
 
 ## What works without a GPU
+
+These need an NVIDIA GPU and are refused without one:
+
+- `photo.object`: generating an object's shape from a photograph, with Pixal3D
+  or TRELLIS.2.
+- `photo.analyze` with a MoGe-3 model. The default without a GPU is MoGe-2,
+  which works.
+
+Everything else in the table below works on the processor, some of it slowly.
 
 `status` lists the affected features of the running installation under
 `gpu.limits`, each `slow` or `unavailable` with the reason. A photograph worker
 or Blender that has not answered, or that chooses its own device, is reported
 as `unknown`. A request for an unavailable feature is refused at once.
+For up to about half a minute after switching between GPU and processor, `status`
+can still name the photograph worker's previous device, but the worker itself
+refuses an object request it cannot run and gives the reason.
 
 | Feature | Without a GPU | Evidence |
 | --- | --- | --- |
@@ -85,8 +104,8 @@ as `unknown`. A request for an unavailable feature is refused at once.
 | Lithophanes; relief from a finished analysis | Works; never uses a GPU | 0.2-0.3 s, [measured](../evidence/photo-geometry-gpu-cpu.md) |
 | Head geometry and bust preparation | Works; never uses a GPU | Read from the code |
 | Blender modeling, scenes, STL import and export | Works | CI, without a GPU |
-| EEVEE renders, native viewport and editor captures | Works, but slow: graphics are drawn in software | CI, without a GPU, on small images; CI records the time of a default still |
-| Cycles renders | Works, but slow | The same |
+| EEVEE renders, native viewport and editor captures | Works, but slow: graphics are drawn in software | A default 512 px still took 21 s against 7 s with an RTX 4090, on eight threads of a Core i9-13900K |
+| Cycles renders | Works; large renders are slow | On the same machine, a 2048 px still with 1,024 samples took 23 s against 15 s; a default 512 px still took 1-2 s on either |
 | Photograph analysis (`photo.analyze`), and relief from it | Works | 48-54 s against 20-24 s with an RTX 4090, [measured](../evidence/photo-geometry-gpu-cpu.md) on a 24-core processor. MoGe-3 models need a GPU; the default without one is MoGe-2 |
 | Heads from photographs (`head.reconstruct`, `photo_to_bust`) | Works | About 30-40 s on a [busy four-core processor](flame-models.md) |
 | `photo.depth`, and `photo.analyze` with `normals` | Works, but slow; keep `max_side` at 1024 | Depth and normals took 303 s at 1024 px and 935 s at 2048 px, longer than the default 900 s limit, [measured](../evidence/depth-benchmark.md) on a 32-thread processor |
