@@ -6,7 +6,7 @@ import unittest
 
 import numpy as np
 
-from printable_recon.mesh_coarsening import FACE, _blocks, _sort, cluster
+from printable_recon.mesh_coarsening import FACE, _blocks, _sort, cluster, cluster_in_memory
 
 
 class CoarseningTests(unittest.TestCase):
@@ -52,6 +52,28 @@ class CoarseningTests(unittest.TestCase):
                 points, triangles = cluster(vertices, faces, cell, Path(directory) / str(chunk), chunk=chunk)
                 np.testing.assert_array_equal(points, expected_vertices)
                 np.testing.assert_array_equal(triangles, expected_faces)
+                points, triangles = cluster_in_memory(vertices, faces, cell, chunk=chunk)
+                self.assertEqual((points.dtype, triangles.dtype), (vertices.dtype, np.int64))
+                np.testing.assert_array_equal(points, expected_vertices)
+                np.testing.assert_array_equal(triangles, expected_faces)
+
+    def test_both_routes_refuse_the_same_surfaces(self):
+        vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32)
+        faces = np.array([[0, 1, 2]])
+        cases = {
+            "Non-finite": (np.where(vertices == 1, np.nan, vertices), faces, .1),
+            "Face index": (vertices, faces + 1, .1),
+            "every face": (vertices, faces, 10),
+            "positive cell": (vertices, faces, 0),
+            "Empty": (vertices, faces[:0], .1),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for message, (points, triangles, cell) in cases.items():
+                with self.subTest(message=message):
+                    with self.assertRaisesRegex(ValueError, message):
+                        cluster(points, triangles, cell, Path(directory) / message)
+                    with self.assertRaisesRegex(ValueError, message):
+                        cluster_in_memory(points, triangles, cell)
 
 
 if __name__ == "__main__":

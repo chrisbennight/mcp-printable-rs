@@ -5,6 +5,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -54,6 +55,21 @@ class DeliveryTests(unittest.TestCase):
             self.assertFalse(result["simplified"])
             self.assertEqual((root / "model.stl").stat().st_size, 184)
             self.assertEqual(before, [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths])
+
+    def test_short_memory_uses_the_disk_route_with_the_same_result(self):
+        rng = np.random.default_rng(12)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            np.save(root / "vertices.npy", rng.random((400, 3), dtype=np.float32))
+            np.save(root / "faces.npy", rng.integers(0, 400, (900, 3), dtype=np.int32))
+            for name, available in (("short", 0), ("enough", 1 << 40)):
+                (root / name).mkdir()
+                with patch("printable_recon.mesh_delivery.available_memory", return_value=available):
+                    deliver(root, root / f"{name}.stl", root / name, resolution=16, size_mm=100,
+                            target_triangles=800, simplifier_faces=800)
+            self.assertTrue(any((root / "short").iterdir()))
+            self.assertFalse(any((root / "enough").iterdir()))
+            self.assertEqual((root / "short.stl").read_bytes(), (root / "enough.stl").read_bytes())
 
     def test_chunk_size_does_not_change_preparation_or_stl_bytes(self):
         rng = np.random.default_rng(12)
