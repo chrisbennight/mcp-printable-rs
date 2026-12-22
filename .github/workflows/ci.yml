@@ -257,7 +257,7 @@ jobs:
         run: python3 scripts/test-installation.py printable-server:ci printable-blender:ci --cad-image printable-cad:ci --slicer-image printable-slicer:ci --recovery --evidence-dir target/installation-evidence --shader-cache "${RUNNER_TEMP}/software-shaders"
       - name: Retain discovery evidence
         if: steps.scope.outputs.images == 'true' && (always())
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: discovery-evidence
           path: target/installation-evidence/discovery
@@ -265,7 +265,7 @@ jobs:
           retention-days: 14
       - name: Retain CAD workflow evidence
         if: steps.scope.outputs.images == 'true' && (always())
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cad-inspection-evidence
           path: target/installation-evidence/cad-inspection-client.json
@@ -311,7 +311,7 @@ jobs:
         run: python3 scripts/publish_images.py scan "$GITHUB_SHA" target/release/image-ids.json
       - name: Retain pull-request image security evidence
         if: steps.scope.outputs.images == 'true' && github.event_name == 'pull_request' && always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dependency-security-scans
           path: target/release/evidence/scans
@@ -345,7 +345,7 @@ jobs:
         if: steps.scope.outputs.images == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main')
         run: |
           docker save printable-server:ci printable-blender:ci printable-cad:ci printable-slicer:ci printable-recon:ci | zstd -T0 -3 -q -o target/release/images.tar.zst
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: steps.scope.outputs.images == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main')
         with:
           name: tested-images
@@ -456,7 +456,7 @@ jobs:
         run: python3 scripts/publish_images.py complete "$GITHUB_SHA" release-image.txt
       - name: Retain image scan evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-security-scans
           path: target/release/evidence/scans/*.json
@@ -464,13 +464,13 @@ jobs:
           retention-days: 2
       - name: Retain candidate evidence for diagnosis
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-candidate-evidence
           path: target/release/evidence
           if-no-files-found: ignore
           retention-days: 14
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-image
           path: release-image.txt
