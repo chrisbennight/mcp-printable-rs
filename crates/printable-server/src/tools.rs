@@ -6304,6 +6304,53 @@ fn decode_bounded(data_base64: &str) -> Result<Vec<u8>, ToolError> {
     Ok(bytes)
 }
 
+/// What this installation cannot do, or does slowly, because a service runs
+/// without a GPU. `limits` covers only the services reported as `processor`;
+/// one that has not answered, or picks its device itself, is `unknown`.
+fn gpu_report(blender: Option<&str>, photo: Option<Option<&str>>) -> Value {
+    let place = |device: Option<&str>, gpu: &str, cpu: &str| match device {
+        Some(device) if device.eq_ignore_ascii_case(gpu) => "gpu",
+        Some(device) if device.eq_ignore_ascii_case(cpu) => "processor",
+        _ => "unknown",
+    };
+    let blender = place(blender, "OPTIX", "CPU");
+    let photo = photo.map_or("not_configured", |device| place(device, "cuda", "cpu"));
+    let mut limits = Vec::new();
+    let mut limit = |feature: &str, state: &str, reason: &str| {
+        limits.push(json!({"feature": feature, "state": state, "reason": reason}));
+    };
+    if blender == "processor" {
+        limit(
+            "EEVEE renders and native viewport captures",
+            "slow",
+            "graphics are drawn in software; time grows with image size and sample count",
+        );
+        limit(
+            "CYCLES renders",
+            "slow",
+            "rays are traced on the processor; use a smaller image or fewer samples",
+        );
+    }
+    if photo == "processor" {
+        limit(
+            "photo.object",
+            "unavailable",
+            "Pixal3D and TRELLIS.2 need an NVIDIA GPU",
+        );
+        limit(
+            "photo.analyze with a moge3 model",
+            "unavailable",
+            "MoGe-3 needs an NVIDIA GPU; omit the model to use moge2-vitl-normal",
+        );
+        limit(
+            "photo.depth and photo.analyze with normals",
+            "slow",
+            "Marigold V2 takes minutes; for depth alone use photo.analyze",
+        );
+    }
+    json!({"blender": blender, "photograph_worker": photo, "limits": limits})
+}
+
 /// Probe capabilities without waiting behind active Blender work. A downed
 /// backend is reported independently, without failing the complete response.
 async fn status(
@@ -6373,6 +6420,11 @@ async fn status(
         blender_json["compatibility_warning"] = json!(warning);
     }
 
+    let photo_device = settings.recon.as_ref().map(|recon| recon.device());
+    let gpu = gpu_report(
+        blender_json["render_device"].as_str(),
+        photo_device.as_ref().map(|device| device.as_deref()),
+    );
     let openscad = scad.binary();
     let ws = workspace.status();
     let render_jobs = match jobs {
@@ -6400,6 +6452,7 @@ async fn status(
             "path": "/mcp",
         },
         "blender": blender_json,
+        "gpu": gpu,
         "openscad": {
             "available": openscad.is_some(),
             "binary": openscad.map(|p| p.display().to_string()),

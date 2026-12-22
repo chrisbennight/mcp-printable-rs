@@ -2399,6 +2399,10 @@ async fn status_reports_blender_up_via_fake_addon() {
         status["blender"]["execution_limits"]["timeout_outcome"],
         json!("unknown after request delivery; never automatically retry")
     );
+    assert_eq!(
+        status["gpu"],
+        json!({"blender": "gpu", "photograph_worker": "not_configured", "limits": []})
+    );
     assert_eq!(status["workspace"]["confined"], json!(false));
     assert_eq!(status["workspace"]["workspace_root"], Value::Null);
     // openscad section is present regardless of whether a binary is found.
@@ -2406,6 +2410,89 @@ async fn status_reports_blender_up_via_fake_addon() {
         status["openscad"].get("available").is_some(),
         "status: {status}"
     );
+}
+
+#[tokio::test]
+async fn status_names_what_is_unavailable_or_slow_without_a_gpu() {
+    let fake = FakeAddon::ok(
+        "bridge_status",
+        json!({"blender_version": "5.2.0", "render_device": "CPU"}),
+        "0.2.5",
+    )
+    .await;
+    let worker = |device: &'static str| async move {
+        let app = axum::Router::new().route(
+            "/readyz",
+            axum::routing::get(move || async move {
+                axum::Json(json!({"ready": true, "capabilities": {"reconstruct": true,
+                    "depth": true, "object": false, "photo_jobs": "empty", "device": device}}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        printable_server::recon::ReconClient::configure(&|name| {
+            (name == "PRINTABLE_RECON_ENDPOINT").then(|| endpoint.clone())
+        })
+        .unwrap()
+        .unwrap()
+    };
+    let report = |recon: Arc<printable_server::recon::ReconClient>, blender: BlenderClient| async move {
+        let mut config = settings("127.0.0.1", 9);
+        config.recon = Some(recon);
+        let status = dispatch(
+            &workspace(None),
+            &uploads(),
+            &blender,
+            &config,
+            "printable_status",
+            json!({}),
+        )
+        .await
+        .unwrap();
+        status["gpu"].clone()
+    };
+
+    let processor = worker("cpu").await;
+    processor.refresh().await;
+    let gpu = report(processor, client(&fake.host(), fake.port())).await;
+    assert_eq!(gpu["blender"], "processor");
+    assert_eq!(gpu["photograph_worker"], "processor");
+    let states = gpu["limits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|limit| {
+            assert!(!limit["reason"].as_str().unwrap().is_empty());
+            (
+                limit["feature"].as_str().unwrap(),
+                limit["state"].as_str().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        states,
+        [
+            ("EEVEE renders and native viewport captures", "slow"),
+            ("CYCLES renders", "slow"),
+            ("photo.object", "unavailable"),
+            ("photo.analyze with a moge3 model", "unavailable"),
+            ("photo.depth and photo.analyze with normals", "slow"),
+        ]
+    );
+
+    // A worker that chooses its own device, one that has not answered and a
+    // Blender that cannot be reached are unknown, not fine.
+    let automatic = worker("auto").await;
+    automatic.refresh().await;
+    let silent = worker("cuda").await;
+    for recon in [automatic, silent] {
+        let gpu = report(recon, client("127.0.0.1", 9)).await;
+        assert_eq!(
+            gpu,
+            json!({"blender": "unknown", "photograph_worker": "unknown", "limits": []})
+        );
+    }
 }
 
 #[tokio::test]
@@ -10864,7 +10951,7 @@ async fn photo_objects_are_rebuilt_as_checked_solids_unless_the_raw_surface_is_k
             checkpoints: runtime.clone(),
             landmarker: runtime.join("absent"),
             segmenter: runtime.join("absent"),
-            device: "cpu".into(),
+            device: "auto".into(),
             timeout,
             depth_script: runtime.join("absent.py"),
             depth_model: runtime.join("absent"),

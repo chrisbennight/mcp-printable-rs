@@ -361,6 +361,7 @@ print(json.dumps({'result': {'entry': request['entry'], 'device': request['devic
     #[tokio::test]
     async fn a_run_gets_the_threads_and_takes_its_turn() {
         let (root, mut worker) = super::super::tests::worker(Duration::from_secs(60));
+        worker.config.device = "cpu".into();
         configured(root.path(), &mut worker);
         let output = root.path().join("depth.npy");
         let run = |image: &str, device: &str| GeometryRun {
