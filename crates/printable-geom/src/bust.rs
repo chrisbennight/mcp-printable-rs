@@ -721,8 +721,8 @@ fn prepare_at(request: &BustRequest, minimum_edge: f64) -> Result<Prepared, Geom
         .filter(|piece| piece.volume() > FRAGMENT_VOLUME_FRACTION * total)
         .collect();
     if kept.len() != 1 {
-        return Err(GeometryError::Kernel(format!(
-            "the bust is {} separate solids rather than one",
+        return Err(GeometryError::InvalidOptions(format!(
+            "at an edge length of {edge:.2} mm the bust is {} separate pieces, because parts thinner than that, such as the joint of an ear, are lost; ask for a shorter edge_length_mm, with a higher max_triangles if it needs one",
             kept.len()
         )));
     }
@@ -4016,6 +4016,20 @@ mod tests {
             let tip = tip_degrees(&mesh);
             assert!(tip > 9.9, "{plinth:?}: {tip}");
         }
+    }
+
+    #[test]
+    fn a_bust_in_pieces_asks_for_a_shorter_edge() {
+        let mut apart = request(2.0, 1_000_000);
+        for vertex in &mut apart.vertices[8..] {
+            vertex[2] += 100.0;
+        }
+        let refused = prepare_bust(&apart).unwrap_err();
+        assert!(
+            matches!(&refused, GeometryError::InvalidOptions(text)
+                if text.contains("2 separate pieces") && text.contains("edge_length_mm")),
+            "{refused}"
+        );
     }
 
     #[test]
