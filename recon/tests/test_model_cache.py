@@ -10,7 +10,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from printable_recon.model_cache import Manifest, ModelFile, PreparationError, _download, preparation_status, prepare
+from printable_recon.model_cache import Manifest, ModelFile, PreparationError, _download, preparation_status, prepare, verify
 
 
 class ModelCacheTests(unittest.TestCase):
@@ -62,8 +62,8 @@ class ModelCacheTests(unittest.TestCase):
         self.assertEqual(preparation_status(self.root, self.manifest)["state"], "failed")
 
     def test_transport_failure_is_safe_and_records_failed_preparation(self):
-        import httpx
-        with patch("huggingface_hub.hf_hub_download", side_effect=httpx.ConnectError("private endpoint")):
+        import httpx2
+        with patch("huggingface_hub.hf_hub_download", side_effect=httpx2.ConnectError("private endpoint")):
             with self.assertRaises(PreparationError) as raised:
                 prepare(self.root, self.manifest, download=_download)
         self.assertNotIn("private endpoint", str(raised.exception))
@@ -95,6 +95,17 @@ class ModelCacheTests(unittest.TestCase):
         path.write_bytes(b"x" * self.item.bytes)
         with self.assertRaisesRegex(PreparationError, "missing or corrupt"):
             prepare(self.root, self.manifest, download=self.download)
+
+    def test_verification_reports_the_first_bad_file_in_manifest_order(self):
+        items = tuple(replace(self.item, filename=f"part-{index}") for index in range(12))
+        manifest = Manifest(items)
+        snapshot = prepare(self.root, manifest, download=self.download)
+        verify(snapshot, manifest)
+        for index in (7, 3, 11):
+            (snapshot / items[index].relative_path).write_bytes(b"x" * self.item.bytes)
+        (snapshot / items[5].relative_path).unlink()
+        with self.assertRaisesRegex(PreparationError, "shape/part-3 is missing or corrupt"):
+            verify(snapshot, manifest)
 
     def test_concurrent_requests_share_one_preparation(self):
         results, errors = [], []

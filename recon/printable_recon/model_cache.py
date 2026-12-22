@@ -9,6 +9,7 @@ check and publication.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 import fcntl
@@ -28,6 +29,8 @@ from urllib.parse import urlsplit
 
 # A URL download in progress, beside the file it will become.
 PARTIAL_SUFFIX = ".partial"
+# The largest TRELLIS.2 file is about a quarter of its model data, so more threads would not finish sooner.
+VERIFY_THREADS = 4
 
 
 class PreparationError(Exception):
@@ -170,10 +173,22 @@ def _verify(path: Path, item: ModelFile) -> bool:
 
 
 def verify(snapshot: Path, manifest: Manifest) -> None:
-    """Check every model byte, including for an offline, previously prepared model."""
-    for item in manifest.files:
-        if not _verify(_inside(snapshot, item.relative_path), item):
-            raise PreparationError(f"model file {item.relative_path} is missing or corrupt")
+    """Check every model byte, including for an offline, previously prepared model.
+
+    Hashing releases the interpreter lock, so threads read several files at
+    once. Results are taken in manifest order, so the first bad file listed is
+    the one reported.
+    """
+    def check(item: ModelFile) -> bool:
+        return _verify(_inside(snapshot, item.relative_path), item)
+
+    pool = ThreadPoolExecutor(VERIFY_THREADS)
+    try:
+        for item, valid in zip(manifest.files, pool.map(check, manifest.files)):
+            if not valid:
+                raise PreparationError(f"model file {item.relative_path} is missing or corrupt")
+    finally:
+        pool.shutdown(cancel_futures=True)
 
 
 def endpoint() -> str:
@@ -268,7 +283,7 @@ def _download(item: ModelFile, directory: Path, hub_endpoint: str) -> Path:
         return _download_url(item, directory)
     from huggingface_hub import hf_hub_download
     from huggingface_hub.errors import HfHubHTTPError, LocalEntryNotFoundError
-    import httpx
+    import httpx2
 
     try:
         return Path(hf_hub_download(
@@ -284,7 +299,7 @@ def _download(item: ModelFile, directory: Path, hub_endpoint: str) -> Path:
         raise PreparationError(
             f"model download failed for {item.relative_path} (HTTP {status}); check access and endpoint settings"
         ) from None
-    except (httpx.TransportError, LocalEntryNotFoundError):
+    except (httpx2.TransportError, LocalEntryNotFoundError):
         raise PreparationError(
             f"model download failed for {item.relative_path}; check endpoint reachability and download timeouts"
         ) from None

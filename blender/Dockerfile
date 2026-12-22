@@ -1,8 +1,8 @@
-# syntax=docker/dockerfile:1@sha256:ecfaec9ed6d810b56388c508f4121597bfbba70d41a6dfeee4d8cad5f295fc32
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 ARG SOURCE_REVISION=unknown
 
-FROM debian:trixie-slim@sha256:3a39a0592364683e6bab97937b72cad5a8fa6dcbbee90edb3bb48c7f8e94f258 AS fetch
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS fetch
 
 ARG BLENDER_VERSION=5.2.0
 ARG BLENDER_SHA256=96f6c181a30f4950607839dc84d42a354b250d8a0231b098b59b7bc69c351c48
@@ -10,6 +10,8 @@ ARG URLLIB3_WHEEL_URL=https://files.pythonhosted.org/packages/92/9d/c4e665119135
 ARG URLLIB3_SHA256=0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3
 ARG CERTIFI_WHEEL_URL=https://files.pythonhosted.org/packages/32/d1/a3652fe2c19134d0d15922177821d863cbd7e842d53a21bbe7e8e3a1b5ac/certifi-2026.10.23-py3-none-any.whl
 ARG CERTIFI_SHA256=e9b54de76e530bb6cf0ccd036787103acb58fd42ba930ea8bf948ddbaa2f61d1
+ARG DOCUTILS_WHEEL_URL=https://files.pythonhosted.org/packages/47/c2/147f3302953496a8cd6e4ae53f51b8d1633e684f3bf2f298507a7e9cf5eb/docutils-0.23.2-py3-none-any.whl
+ARG DOCUTILS_SHA256=6a1fd7a2f948c0f79c004e7667a1e33a7bd201c3eacdcdede797bf5d5ac23d57
 # VirtualGL 3.1.5.
 ARG VIRTUALGL_URL=https://api.github.com/repos/VirtualGL/virtualgl/releases/assets/514703793
 ARG VIRTUALGL_SHA256=df3f7788ce41b182a47c0d298e5cd6d2d63579522cb41825970b7726e825485e
@@ -33,9 +35,14 @@ RUN apt-get update \
        --retry 3 --retry-all-errors --connect-timeout 15 --max-time 120 --retry-max-time 300 \
        --output /tmp/certifi-2026.10.23-py3-none-any.whl "${CERTIFI_WHEEL_URL}" \
     && echo "${CERTIFI_SHA256}  /tmp/certifi-2026.10.23-py3-none-any.whl" | sha256sum --check --strict \
+    && curl --fail --location --proto '=https' --tlsv1.2 \
+       --retry 3 --retry-all-errors --connect-timeout 15 --max-time 120 --retry-max-time 300 \
+       --output /tmp/docutils-0.23.2-py3-none-any.whl "${DOCUTILS_WHEEL_URL}" \
+    && echo "${DOCUTILS_SHA256}  /tmp/docutils-0.23.2-py3-none-any.whl" | sha256sum --check --strict \
     && /opt/blender/5.2/python/bin/python3.13 -m pip install \
        --no-cache-dir --no-deps --force-reinstall \
        /tmp/urllib3-2.8.0-py3-none-any.whl /tmp/certifi-2026.10.23-py3-none-any.whl \
+       /tmp/docutils-0.23.2-py3-none-any.whl \
     && rm -rf \
        /opt/blender/5.2/python/bin \
        /opt/blender/5.2/python/lib/python3.13/ensurepip \
@@ -48,7 +55,7 @@ RUN curl --fail --location --proto '=https' --tlsv1.2 \
        --output /tmp/virtualgl.deb "${VIRTUALGL_URL}" \
     && echo "${VIRTUALGL_SHA256}  /tmp/virtualgl.deb" | sha256sum --check --strict
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 COPY --from=fetch /tmp/virtualgl.deb /tmp/virtualgl.deb
 
