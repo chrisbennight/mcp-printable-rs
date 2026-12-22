@@ -183,6 +183,11 @@ def hole_depth_smoke():
         assert len(holes[0]["sections"]) == len(sections), holes
         for actual, expected in zip(holes[0]["sections"], sections):
             close([*actual["z_mm"], actual["open_radius_mm"]], expected)
+    # Measuring leaves the part as it was.
+    window = cq.Workplane().box(15, 2, 1.5, centered=(False, True, False)).translate((0, 0, 6.5))
+    windowed = block.val().cut(half(-1, 11, 30)).cut(half(-1, 11, 210)).cut(window.val())
+    vertical_holes(windowed)
+    assert windowed.isValid()
     centre_line = cq.Edge.makeLine(cq.Vector(0, 0, -5), cq.Vector(0, 0, 15))
     drawn = cq.Compound.makeCompound([drill(-1, 11).val(), centre_line])
     close([vertical_holes(drawn)["holes"][0]["through_radius_mm"]], [2])

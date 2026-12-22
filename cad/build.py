@@ -149,9 +149,9 @@ def vertical_holes(shape):
         return {"status": "unmeasured", "holes": []}
     walls, inner = inner_walls(faces)
     if len(inner) > len(walls):
-        # A bore's wall can be split into several faces. Joining those that
-        # share an edge and a cylinder leaves real partial arcs partial.
-        walls, _ = inner_walls(cq.Compound.makeCompound(inner).clean().Faces())
+        # A bore's wall can be split into several faces. Joining touching ones
+        # leaves real arcs partial. Joining can damage its input, so copy it.
+        walls, _ = inner_walls(cq.Compound.makeCompound(inner).copy().clean().Faces())
     holes = []
     for center, radius, ends in walls:
         if not all(math.isfinite(n) for n in [*center, radius, *ends]):
