@@ -376,7 +376,9 @@ Choose a work budget appropriate to the model.
 
 Retain the returned handle and inspect `slice_read.status` until terminal. After a
 lost response, inspect that same output directory instead of submitting again.
-Read native warnings and failures; an unknown outcome is not permission to replay.
+Read `native_warnings` and failures; an unknown outcome is not permission to replay.
+Tell the user about each warning before printing. Pass the slice's `provenance` as
+`evidence.slice` to `print.import` so `slice_check` repeats them there.
 Use the completed summary for package, plate and material identity, and retained
 `settings.json` for full resolved profile settings.
 
