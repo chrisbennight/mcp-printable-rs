@@ -142,11 +142,14 @@ class PublishImagesTests(unittest.TestCase):
             git("checkout", "-q", "-b", "side", older)
             unrelated = commit("side")
             channel = ReleaseIdentity().repository("pair") + ":main"
+            pushed = []
 
             def finish(tag, revision, error=None):
                 """Finish one build and return the commit the tag names afterwards."""
+                record = f"record-{revision}@sha256:" + "f" * 64
+                tagged = None
                 def run(arguments, **kwargs):
-                    nonlocal tag
+                    nonlocal tag, tagged
                     if arguments[0] != "docker":
                         return native_run(arguments, **kwargs)
                     if arguments[1] == "buildx":
@@ -157,18 +160,25 @@ class PublishImagesTests(unittest.TestCase):
                         labels = {"org.opencontainers.image.revision": tag}
                         return subprocess.CompletedProcess(
                             arguments, 0, json.dumps({"config": {"Labels": labels}}), "")
-                    if arguments[1] == "push":
-                        self.assertEqual(arguments[2], channel)
-                        tag = revision
+                    if arguments[1] == "tag":
+                        self.assertEqual(arguments[2:], [record, channel])
+                        tagged = revision
+                    else:
+                        self.assertEqual(arguments[1:], ["push", channel])
+                        self.assertEqual(tagged, revision, "the record must be tagged before the push")
+                        pushed.append(revision)
+                        tag = tagged
                     return subprocess.CompletedProcess(arguments, 0)
                 with patch("publish_images.ROOT", root), patch("publish_images.subprocess.run", side_effect=run):
-                    publish_update_tag(revision, "record@sha256:" + "f" * 64, ReleaseIdentity())
+                    publish_update_tag(revision, record, ReleaseIdentity())
                 return tag
 
             # Main has already moved on to a newer commit when the middle build finishes.
             self.assertEqual(finish(older, middle), middle)
             self.assertEqual(finish(None, middle), middle)
+            pushed.clear()
             self.assertEqual(finish(middle, middle), middle)
+            self.assertEqual(pushed, [middle], "a rebuilt commit must publish its new record")
             self.assertEqual(finish(newer, middle), newer)
             self.assertEqual(finish(unrelated, middle), unrelated)
             # Builds that finish together publish one after the other, in either order.

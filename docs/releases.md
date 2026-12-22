@@ -44,11 +44,12 @@ can leave individual images in the registry; deployments consume the completed
 record, not an arbitrary component tag.
 
 The record also has a `main` tag for update discovery. Each successful
-publication advances it, even when newer commits have merged since, unless it
-already names a newer commit's release. Rerunning an older commit does not move
-this tag backwards. Publications run one at a time, so two builds cannot move it
-at once. Deployment repositories must pin a digest, such as `main@sha256:...`;
-moving the discovery tag does not update an installed digest.
+publication whose commit is the tagged commit or a descendant of it advances the
+tag, even when newer commits have merged since. Any other publication, such as a
+rerun of an older commit, leaves the tag where it is. Publications run one at a
+time, so two builds cannot move it at once. Deployment repositories must pin a
+digest, such as `main@sha256:...`; moving the discovery tag does not update an
+installed digest.
 
 Publication uses the workflow's built-in `GITHUB_TOKEN` with `packages: write`.
 Test jobs have read-only repository permissions. Public package access is a
