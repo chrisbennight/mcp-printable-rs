@@ -354,7 +354,7 @@ with tempfile.TemporaryDirectory() as directory:
             items = state["native_warnings"]["items"]
             assert [item["plate"] for item in items] == plates, items
             assert all(item["kind"] in ("floating_regions", "floating_cantilever", "large_overhangs") for item in items)
-            assert "tee" not in (project / handle["output_dir"] / "result.json").read_text()
+            assert "warning_message" not in (project / handle["output_dir"] / "result.json").read_text()
             handles.append(handle)
         verify_paint(project, project / "capture-template/model.gcode.3mf")
         fixture_path = project / "capture-layout.3mf"

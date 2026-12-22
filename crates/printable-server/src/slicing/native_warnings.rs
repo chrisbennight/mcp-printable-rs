@@ -32,12 +32,13 @@ pub(crate) struct NativeWarning {
 
 #[derive(Clone, Copy, Serialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
+// Declared in reporting order: a long list drops support warnings first.
 enum Kind {
+    CollisionVolume,
+    Other,
     FloatingRegions,
     FloatingCantilever,
     LargeOverhangs,
-    CollisionVolume,
-    Other,
 }
 
 impl Kind {
@@ -119,7 +120,7 @@ impl NativeWarnings {
             if let Some(text) = plate.remove("warning_message") {
                 present = true;
                 if text.as_str() != Some("") {
-                    add(text.as_str(), &plate["id"]);
+                    add(text.as_str(), plate.get("id").unwrap_or(&Value::Null));
                 }
             }
         }
@@ -186,7 +187,7 @@ mod tests {
     fn a_critical_warning_found_only_on_a_plate_is_reported_without_a_plate_claim() {
         let (result, _) = take(json!({"warnings":[],"sliced_plates":[
             {"id":1,"warning_message":""},
-            {"id":2,"warning_message":"A G-code move intersects a collision volume for extruder 1. This may cause a printer collision."}]}));
+            {"warning_message":"A G-code move intersects a collision volume for extruder 1. This may cause a printer collision."}]}));
         assert_eq!(result["items"][0]["kind"], "collision_volume");
         assert!(result["items"][0].get("plate").is_none());
         assert_eq!(result["items"].as_array().unwrap().len(), 1);
@@ -224,7 +225,9 @@ mod tests {
         let warnings: Vec<_> = (1..=5000)
             .map(|plate| json!({"class":"slicing_warning_non_critical","plate_id":plate,"text":text}))
             .collect();
-        let (result, _) = take(json!({"warnings":warnings}));
+        let (result, _) = take(json!({"warnings":warnings,"sliced_plates":[
+            {"id":1,"warning_message":"A G-code move intersects a collision volume."}]}));
+        assert_eq!(result["items"][0]["kind"], "collision_volume");
         assert_eq!(result["items"].as_array().unwrap().len(), MAX_ITEMS);
         assert_eq!(result["truncated"], true);
         assert_eq!(take(json!({"return_code":0})).0, Value::Null);
