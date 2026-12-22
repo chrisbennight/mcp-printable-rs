@@ -4,8 +4,9 @@
 //! through. After the rebuild, a cell is lost when no cell next to it holds
 //! the solid's surface and it lies outside the solid, so surface buried in
 //! the solid is not counted. Lost cells that touch one another form a
-//! piece. One piece large enough to be a part of the object matters; many
-//! tiny ones are the debris that generators and scanners leave.
+//! piece. One piece with enough surface to be a part of the object makes the
+//! solid incomplete; a long piece with little surface may be a thin part or
+//! debris, so it is only pointed out.
 
 use serde::{Deserialize, Serialize};
 
@@ -22,14 +23,19 @@ const MARGIN: usize = 3;
 const PIECE_SHARE: f64 = 0.01;
 /// Losing this much of the surface matters however small the pieces are.
 const SURFACE_SHARE: f64 = 0.2;
+/// A smaller lost piece is pointed out from this share of the longest side
+/// when it touches surface the solid still has.
+const JOINED_SHARE: f64 = 0.05;
+/// A smaller lost piece apart from the solid is pointed out from this share.
+const SEPARATE_SHARE: f64 = 0.1;
 
-/// A major part of the source that the solid does not have.
+/// Surface of the source that the solid does not have; `message` says whether
+/// the solid is incomplete or may lack a small part.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LostSurface {
     /// The share of the source's surface with no solid near it.
     pub surface_share: f64,
-    /// The longest side of the missing piece with the most surface, in source
-    /// millimetres.
+    /// The longest side of the largest missing region, in source millimetres.
     pub largest_region_mm: f64,
     /// The source's longest side, to compare the region with.
     pub source_longest_side_mm: f64,
@@ -148,14 +154,13 @@ impl SurfaceCells {
         let is_far = |index: usize| self.filled[index] && !near[index];
         let mut open = Vec::new();
         let mut seen = vec![false; near.len()];
-        // The largest piece's cells and its longest side in cells.
-        let (mut lost, mut largest) = (0usize, (0usize, 0usize));
+        let (mut lost, mut most, mut longest, mut longest_joined) = (0, 0, 0.0f64, 0.0f64);
         for start in 0..near.len() {
             if seen[start] || !is_far(start) {
                 continue;
             }
             let (mut low, mut high) = ([usize::MAX; 3], [0; 3]);
-            let mut count = 0;
+            let (mut joined, mut count) = (false, 0);
             seen[start] = true;
             open.push(start);
             while let Some(index) = open.pop() {
@@ -166,7 +171,9 @@ impl SurfaceCells {
                     high[axis] = high[axis].max(position[axis]);
                 }
                 for next in self.around(index) {
-                    if is_far(next) && !seen[next] {
+                    if !is_far(next) {
+                        joined |= self.filled[next];
+                    } else if !seen[next] {
                         seen[next] = true;
                         open.push(next);
                     }
@@ -181,25 +188,37 @@ impl SurfaceCells {
                 continue;
             }
             lost += count;
-            let length = (0..3).map(|axis| high[axis] - low[axis] + 1).max();
-            largest = largest.max((count, length.unwrap_or(0)));
+            most = most.max(count);
+            let cells = (0..3).map(|axis| high[axis] - low[axis] + 1).max();
+            let length = cells.unwrap_or(0) as f64 / CELLS;
+            longest = longest.max(length);
+            if joined {
+                longest_joined = longest_joined.max(length);
+            }
         }
         let surface = self.filled.iter().filter(|filled| **filled).count().max(1) as f64;
         let share = lost as f64 / surface;
-        if (largest.0 as f64) < PIECE_SHARE * surface && share < SURFACE_SHARE {
+        let incomplete = most as f64 >= PIECE_SHARE * surface || share >= SURFACE_SHARE;
+        if !incomplete && longest_joined < JOINED_SHARE && longest < SEPARATE_SHARE {
             return None;
         }
-        let length = largest.1 as f64 / CELLS;
         let extent = self.cell * CELLS;
         Some(LostSurface {
             surface_share: share,
-            largest_region_mm: length * extent,
+            largest_region_mm: longest * extent,
             source_longest_side_mm: extent,
-            message: format!(
-                "This solid is incomplete: about {:.0}% of the source's surface is missing, including a region {:.0}% as long as the whole source. Compare it with the source before printing.",
-                100.0 * share,
-                100.0 * length,
-            ),
+            message: if incomplete {
+                format!(
+                    "This solid is incomplete: about {:.0}% of the source's surface is missing, including a region {:.0}% as long as the whole source. Compare it with the source before printing.",
+                    100.0 * share,
+                    100.0 * longest,
+                )
+            } else {
+                format!(
+                    "A small part may be missing, up to {:.0}% as long as the whole source. Compare thin parts such as handles, legs and spokes with the source.",
+                    100.0 * longest,
+                )
+            },
         })
     }
 }

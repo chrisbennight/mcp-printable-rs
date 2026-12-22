@@ -515,8 +515,9 @@ therefore rebuilds it before writing it, with the same preparation as the
   0.1 mm. Finer
   detail is smoothed away; thin parts such as spokes and stems narrower than
   about two facets can break off and are then removed with the other pieces.
-  When a major part is missing, `solid_rebuild.lost` says how much: do not
-  print that object as complete, because the rest was enlarged to `size_mm`.
+  When `solid_rebuild.lost` says that the solid is incomplete, do not print
+  it as complete, because the rest was enlarged to `size_mm`; when it says
+  that a small part may be missing, compare thin parts with the photograph.
   To keep more of the parts that broke off, generate it again with
   `raw_surface: true` and the same seed, then run `scene` `prepare_print`,
   which keeps separate parts; those not touching the plate or the rest still

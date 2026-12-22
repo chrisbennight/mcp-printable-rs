@@ -163,7 +163,7 @@ pub struct PrintPrepReport {
     pub triangles: usize,
     /// Separate solids in the result, each printable on its own.
     pub shells: usize,
-    /// Present when a major part of the source is missing from the solid.
+    /// Present when part of the source is or may be missing from the solid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lost: Option<LostSurface>,
     pub volume_mm3: f64,
@@ -904,13 +904,15 @@ mod tests {
             ..request(1.0)
         };
         let (_, report) = prepare(beside([20.0; 3]), &options).unwrap();
-        assert!(report.lost.is_some());
-        // The second is a fifth of the whole's length but a thin sliver.
-        for debris in [[2.0; 3], [12.0, 1.5, 1.5]] {
-            let (_, report) = prepare(beside(debris), &options).unwrap();
-            assert_eq!(report.smaller_parts.unwrap().count, 1);
-            assert_eq!(report.lost, None);
-        }
+        let lost = report.lost.unwrap();
+        assert!(lost.message.starts_with("This solid is incomplete"));
+        // Long but thin, so it may be debris or a part.
+        let (_, report) = prepare(beside([12.0, 1.5, 1.5]), &options).unwrap();
+        let lost = report.lost.unwrap();
+        assert!(lost.message.starts_with("A small part may be missing"));
+        let (_, report) = prepare(beside([2.0; 3]), &options).unwrap();
+        assert_eq!(report.smaller_parts.unwrap().count, 1);
+        assert_eq!(report.lost, None);
     }
 
     #[test]
