@@ -391,6 +391,7 @@ async fn import_snapshots_project_bytes_and_uploads_once_on_a_current_thread_run
     )
     .unwrap();
     assert_eq!(intent.data["applicability"]["slice"], "unverified");
+    assert_eq!(result["slice_check"], json!({"status":"unverified"}));
     ws.write_artifact(
         "projects/import-fixture/part.gcode.3mf",
         b"replacement",
@@ -515,9 +516,11 @@ async fn delivery_links_reviewed_bytes_to_acceptance_and_later_observations() {
     .unwrap();
     ws.write_artifact("projects/p/part.gcode.3mf", b"fixture", false)
         .unwrap();
+    let warnings = json!({"state":"reported","truncated":false,
+        "items":[{"kind":"large_overhangs","plate":1,"message":"fixture"}]});
     let slice = provenance::store(&ws,Kind::Slice,"p",json!({
         "source_sha256":provenance::digest(b"model"),"settings":{"layer_height":0.2},
-        "design_evidence":{"status":"unverified"},
+        "design_evidence":{"status":"unverified"},"preflight":{"status":"blocked"},"native_warnings":warnings,
         "artifacts":{"model.gcode.3mf":{"sha256":provenance::digest(b"fixture"),"artifact":{"path":"projects/p/part.gcode.3mf","size_bytes":7}},
         "plate_1.gcode":{"sha256":provenance::digest(b"gcode"),"artifact":{"path":"projects/p/plate_1.gcode","size_bytes":5}}}})).unwrap();
     let review = provenance::store(
@@ -543,6 +546,10 @@ async fn delivery_links_reviewed_bytes_to_acceptance_and_later_observations() {
         .unwrap();
     validate("print", &staged);
     assert_eq!(staged["delivery_evidence"]["execution"], "not_observed");
+    // A blocked slice is reported, not refused.
+    let check = json!({"status":"blocked","native_warnings":warnings});
+    assert_eq!(imported["slice_check"], check);
+    assert_eq!(staged["print"]["project_source"]["slice_check"], check);
     let started = service
         .control(
             serde_json::from_value(json!({"action":"start","params":{"print_id":7}})).unwrap(),
@@ -615,6 +622,116 @@ async fn delivery_links_reviewed_bytes_to_acceptance_and_later_observations() {
             .contains("upload bytes do not match")
     );
     backend.verify().await;
+}
+
+/// Every import intent with the digest it names and the bytes it points at.
+fn import_intents(ws: &printable_workspace::Workspace) -> Vec<(String, String, Vec<u8>)> {
+    ws.list_artifacts(".printable/evidence/import_intent", 100)
+        .unwrap()
+        .iter()
+        .map(|file| {
+            let (_, bytes) = ws.read_artifact(&file.path).unwrap();
+            let intent: Value = serde_json::from_slice(&bytes).unwrap();
+            let retained = intent["data"]["retained_source"].as_str().unwrap();
+            (
+                retained.to_owned(),
+                intent["data"]["sha256"].as_str().unwrap().to_owned(),
+                ws.read_artifact(retained).unwrap().1,
+            )
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn repeated_imports_share_one_retained_copy_with_their_own_records() {
+    let backend = MockServer::start().await;
+    let ids = std::sync::atomic::AtomicU64::new(100);
+    Mock::given(method("POST"))
+        .and(path("/api/v1/library/files"))
+        .respond_with(move |_: &wiremock::Request| {
+            let id = ids.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            ResponseTemplate::new(200).set_body_json(
+                json!({"id": id, "filename": "part.gcode.3mf", "file_type": "gcode.3mf"}),
+            )
+        })
+        .mount(&backend)
+        .await;
+    let root = tempfile::tempdir().unwrap();
+    let ws = Arc::new(printable_workspace::Workspace::open(Some(root.path()), None).unwrap());
+    for project in ["p", "q"] {
+        crate::projects::dispatch(
+            &ws,
+            serde_json::from_value(
+                json!({"action":"create","params":{"project_id":project,"name":"Part"}}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    let same = vec![7u8; 300_000];
+    ws.write_artifact("projects/p/part.gcode.3mf", &same, false)
+        .unwrap();
+    ws.write_artifact("projects/q/copy.gcode.3mf", &same, false)
+        .unwrap();
+    ws.write_artifact("projects/p/other.gcode.3mf", b"other", false)
+        .unwrap();
+    let service = service(&backend);
+    let import = |project: &'static str, path: &'static str| {
+        let (service, ws) = (Arc::clone(&service), Arc::clone(&ws));
+        tokio::spawn(async move {
+            let request = json!({"action":"import","params":{"project_id":project,"path":path}});
+            service
+                .control(serde_json::from_value(request).unwrap(), &ws)
+                .await
+        })
+    };
+    let copies = || {
+        ws.list_artifacts(".printable/evidence/import_files", 100)
+            .unwrap()
+            .iter()
+            .map(|file| file.size_bytes)
+            .collect::<Vec<_>>()
+    };
+    let concurrent = (0..8)
+        .map(|n| {
+            import(
+                ["p", "q"][n % 2],
+                ["part.gcode.3mf", "copy.gcode.3mf"][n % 2],
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut receipts = std::collections::HashSet::new();
+    for result in concurrent {
+        let result = result.await.unwrap().unwrap();
+        receipts.insert(result["provenance"]["sha256"].to_string());
+    }
+    assert_eq!(receipts.len(), 8, "each import keeps its own receipt");
+    assert_eq!(import_intents(&ws).len(), 8);
+    assert_eq!(copies(), [300_000]);
+    import("p", "other.gcode.3mf").await.unwrap().unwrap();
+    assert_eq!(copies().len(), 2);
+
+    // A damaged stored copy is neither trusted nor allowed to stop an import.
+    let shared = import_intents(&ws)
+        .into_iter()
+        .find(|(_, sha256, _)| *sha256 == crate::provenance::digest(&same))
+        .unwrap()
+        .0;
+    std::fs::write(root.path().join(&shared), b"damaged").unwrap();
+    import("p", "part.gcode.3mf").await.unwrap().unwrap();
+    assert!(
+        import_intents(&ws)
+            .iter()
+            .any(|(path, _, bytes)| *path != shared && *bytes == same)
+    );
+
+    // An import whose bytes cannot be stored fails before it uploads them.
+    let uploads = backend.received_requests().await.unwrap().len();
+    let store = root.path().join(".printable/evidence/import_files");
+    std::fs::remove_dir_all(&store).unwrap();
+    std::fs::write(&store, b"not a directory").unwrap();
+    import("p", "part.gcode.3mf").await.unwrap().unwrap_err();
+    assert_eq!(backend.received_requests().await.unwrap().len(), uploads);
 }
 
 #[tokio::test]

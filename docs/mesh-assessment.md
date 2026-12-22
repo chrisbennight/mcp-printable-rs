@@ -98,6 +98,19 @@ The source is read in millimetres with Z up. The preparation:
    The detection resolution is max(0.2 mm, one grid step), where a grid step
    is about 1.7 edge lengths: at a coarse edge, a part closer to the plate
    than one grid step counts as resting on it.
+   In every mode, `lost` appears when a major part of the source has no solid
+   near it, whether it was removed or too thin to rebuild. It gives the
+   missing share of the surface, the longest side of the largest missing
+   region and a message; compare such a result with the source before
+   printing. A missing region counts when it was joined to the solid and is at
+   least 5% of the source's longest side, or when it is separate and at least
+   10%, or when a fifth of the surface is missing; smaller separate pieces are
+   taken for debris. When the region was joined and no `edge_length_mm` was
+   given, the rebuild runs once more at half the edge, and `finer_rebuild`
+   gives its time and whether it was `used`, was `no_better`, had `no_space`
+   in the workspace's storage budget, or `failed`, as when it needs more than
+   the geometry worker's memory limit. The first result is kept unless the
+   finer one is missing clearly less.
 4. Optionally cuts a flat base one grid step above the lowest point and adds a
    cylindrical plinth below it (`plinth_height_mm`, `plinth_diameter_mm`,
    `plinth_chamfer_mm`); a separate part lying wholly within the slice cut
@@ -289,7 +302,8 @@ such as a nut trap, cannot hide the bore. Sections with the same centre and
 radius, such as a bore on either side of a wider relief, are one hole, as in
 a CAD build. Each hole reports its fitted centre, its radius through the
 vertices, and `radius_range_mm`, the smallest and largest radius over its
-wall. A hole
+wall. It also reports
+[what passes through it](project-revisions.md#say-whether-a-hole-goes-through). A hole
 matches a declaration only when its centre is within the tolerance and its
 whole radius range lies within the tolerance of the declared radius, as for a
 diameter requirement. A hole that moved or changed size therefore fails rather

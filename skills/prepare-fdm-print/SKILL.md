@@ -88,7 +88,9 @@ read `would_remove`, the parts it would delete, rather than
 `floating_parts`, which is judged from the lowest part and can name the main
 part; set it when those parts are debris rather than intended parts, set
 `keep_cavities` only when inward-facing pieces are intended cavities, and lower `edge_length_mm` when the default would
-smooth away detail that matters. A refused result (`print_check_failed`) wrote
+smooth away detail that matters. If the report has `lost`, here or in a photo
+object's `solid_rebuild`, a major part is missing: say so and do not present the
+result as complete. A refused result (`print_check_failed`) wrote
 nothing; report its problems rather than slicing the original. Do not rebuild a
 valid CAD export: the rebuild rounds sharp edges and fitting surfaces.
 
@@ -376,7 +378,9 @@ Choose a work budget appropriate to the model.
 
 Retain the returned handle and inspect `slice_read.status` until terminal. After a
 lost response, inspect that same output directory instead of submitting again.
-Read native warnings and failures; an unknown outcome is not permission to replay.
+Read `native_warnings` and failures; an unknown outcome is not permission to replay.
+Tell the user about each warning before printing. Pass the slice's `provenance` as
+`evidence.slice` to `print.import` so `slice_check` repeats them there.
 Use the completed summary for package, plate and material identity, and retained
 `settings.json` for full resolved profile settings.
 

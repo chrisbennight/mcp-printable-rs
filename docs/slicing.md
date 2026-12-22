@@ -124,8 +124,22 @@ and retained slice provenance include `settings_substitutions`. In the
 `reported` state, `keys` lists the settings the engine replaced and
 `truncated` indicates that the key list is incomplete. The `unavailable` state
 reports an invalid or oversized native report. Older runs and engines may omit
-the field. The retained native result omits raw warning records, and a report
+the field. The retained native result omits raw warning text, and a report
 that exceeds the limit or cannot be parsed is replaced with a summary artifact.
+
+The same records include `native_warnings`: Orca's own warnings about the sliced
+model, such as an overhang without supports. In the `reported` state, `items`
+holds at most 32 different warnings and `truncated` says whether more were
+dropped. Each has a `kind`, a short `message` and, when Orca identifies it
+reliably, the `plate` number. Orca's text can contain object names and paths, so
+the message is Printable's own wording; `other` marks a warning it does not
+recognize. A warning does not fail or block a slice.
+
+An empty list does not prove the slice has no problem. Orca 2.5.1 collects
+warnings before it writes each plate's G-code, so one raised while writing the
+last plate, such as a move through a collision volume, is not in its report.
+Read `preflight` for collision findings.
+
 Static bounds do not establish suitable printing values.
 
 `catalog_identity` identifies the packaged engine and corresponding source.

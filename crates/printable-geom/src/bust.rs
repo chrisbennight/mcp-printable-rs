@@ -2040,6 +2040,18 @@ pub(crate) fn hollow_out(
         })
         .collect();
     drop(cavity);
+    // The cavity's facets cut corners by up to about one grid step, so one
+    // whose grid is coarser than the wall can come out through it.
+    if spacing > hollow.wall_mm / 2.0
+        && drained
+            .iter()
+            .any(|pocket| !pocket.difference(&solid).is_empty())
+    {
+        return Err(GeometryError::InvalidOptions(format!(
+            "the cavity would break through the {} mm wall, because the triangle limit makes it too coarse; raise max_triangles or thicken the wall",
+            hollow.wall_mm
+        )));
+    }
     let cavity_volume_mm3 = drained.iter().map(Manifold::volume).sum();
     let mut parts = vec![solid];
     parts.extend(drained);
@@ -4522,6 +4534,20 @@ mod tests {
             prepare_bust(&hollow),
             Err(GeometryError::InvalidOptions(_))
         ));
+    }
+
+    #[test]
+    fn a_cavity_too_coarse_for_the_wall_is_refused() {
+        // A slot one millimetre wide, which a coarse grid passes over.
+        let slot = Manifold::cube(1.0, 30.0, 20.0, false).translate(20.0, 5.0, 25.0);
+        let block = Manifold::cube(40.0, 40.0, 40.0, false).difference(&slot);
+        let hollow = Hollow {
+            wall_mm: 2.0,
+            drain_diameter_mm: 3.0,
+        };
+        assert!(hollow_out(block.clone(), hollow, 100_000).is_ok());
+        let refused = hollow_out(block, hollow, 2_000).unwrap_err();
+        assert!(refused.to_string().contains("break through"), "{refused}");
     }
 
     #[test]

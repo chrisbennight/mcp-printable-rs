@@ -35,7 +35,7 @@ Call `project` with `action: "revise"` and these parameters:
     },
     "requirements": {
       "mounts": {"kind": "hole_pattern", "centers_mm": [[-12,-8],[-12,8],[12,-8],[12,8]],
-                 "radius_mm": 2, "tolerance_mm": 0.05},
+                 "radius_mm": 2, "tolerance_mm": 0.05, "through": true},
       "envelope": {"kind": "build_envelope", "size_mm": [80,40,20]},
       "fit": {"kind": "physical_test", "description": "Check fastener fit on a prototype"}
     },
@@ -80,9 +80,28 @@ their recorded paths and verified against their digests.
 | --- | --- |
 | `dimensions` | Compare native X/Y/Z bounds with the declared size and tolerance. |
 | `build_envelope` | Compare those bounds with the declared axis-aligned envelope; does not choose a printer or optimize orientation. |
-| `hole_pattern` | Match distinct complete vertical cylindrical inner walls to declared XY positions and radii. External bosses do not count. This is not a thread, through-hole, clearance, or fastener-fit test. |
+| `hole_pattern` | Match distinct complete vertical cylindrical inner walls to declared XY positions and radii. External bosses do not count. Add `through` to [check that the holes go through](#say-whether-a-hole-goes-through). This is not a thread, clearance, or fastener-fit test. |
 | `clearance` | Retained as `unmeasured`; use assembly analysis for actual clearance evidence. |
 | `physical_test` | Remains `physical_test_required`. |
+
+### Say whether a hole goes through
+
+By default `hole_pattern` checks position and radius only. A blind hole, a
+shallow dimple or a hole blocked by a web inside it also passes, and the result
+says `"depth": "not_checked"`. Requirements stored without `through` keep this
+meaning.
+
+Add `"through": true` to require a straight pin of the declared radius, less
+the tolerance, to pass along each hole's axis through the whole part. Material
+anywhere on that path fails it, including another wall or component beyond the
+hole. A counterbore does not go through; the bore below it does. In the
+measurement, `through_radius_mm` is the largest pin that passes, up to the
+hole's radius.
+
+How deep a hole is cannot be checked.
+
+In a CAD build, a bore whose wall was drilled in several pieces and also has an
+opening in its side is sometimes not recognised. The requirement then fails.
 
 A failed requirement makes the assessment `failed`. Missing measurements or
 physical tests make it `incomplete`. `passed` means only that every declared
