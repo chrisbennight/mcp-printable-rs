@@ -1293,7 +1293,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let binary = root.path().join("layout-child");
-        std::fs::write(&binary,b"#!/usr/bin/python3\nimport os,pathlib,time\npathlib.Path(__file__).with_name('layout-started').write_text(str(os.getpid()))\ntime.sleep(60)\n").unwrap();
+        std::fs::write(&binary,b"#!/usr/bin/python3\nimport os,pathlib,time\nstarting=pathlib.Path(__file__).with_name('layout-starting')\nstarting.write_text(str(os.getpid()))\nstarting.rename(starting.with_name('layout-started'))\ntime.sleep(60)\n").unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut worker = super::super::tests::fixture(root.path(), false);
         Arc::get_mut(&mut worker).unwrap().geometry_worker_bin = Some(binary);
