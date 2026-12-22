@@ -4229,7 +4229,7 @@ mod tests {
             let mut bust = request(0.5, limit);
             bust.body = body(BodyKind::Shoulders, None);
             bust.hollow = Some(Hollow {
-                wall_mm: 2.0,
+                wall_mm: 4.0,
                 drain_diameter_mm: 3.0,
             });
             let (mesh, _) = prepare_bust(&bust).unwrap();
