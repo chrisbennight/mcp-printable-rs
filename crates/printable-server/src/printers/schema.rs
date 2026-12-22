@@ -78,6 +78,13 @@ struct ProjectSource {
     project_id: String,
     source: String,
     delivery: Option<crate::provenance::RecordRef>,
+    slice_check: Option<SliceCheck>,
+}
+#[derive(Serialize, JsonSchema)]
+struct SliceCheck {
+    /// The slice's `preflight` status, or `unverified` without slice evidence.
+    status: String,
+    native_warnings: Option<crate::slicing::native_warnings::NativeWarnings>,
 }
 #[derive(Serialize, JsonSchema)]
 struct PrintStatus {
@@ -109,6 +116,7 @@ struct LibraryStatus {
     library_file: LibraryFile,
     provenance: Option<crate::provenance::RecordRef>,
     local_sha256: Option<String>,
+    slice_check: Option<SliceCheck>,
     backend_digest_verification: Option<String>,
     project_id: Option<String>,
     source: Option<String>,

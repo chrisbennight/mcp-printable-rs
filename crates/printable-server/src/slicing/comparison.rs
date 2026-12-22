@@ -431,7 +431,7 @@ fn load(
     };
     let report = json!({"selection":item,"identity":summary,"source":source,"settings":data["settings"],
         "request":data["request"],"engine":data["engine"],"source_layout":data["source_layout"],"final_layout":data["final_layout"],
-        "preflight":data["preflight"],"outputs":data["artifacts"],"reviews":reviews,"native_estimates":native_estimates,
+        "preflight":data["preflight"],"native_warnings":data["native_warnings"],"outputs":data["artifacts"],"reviews":reviews,"native_estimates":native_estimates,
         "settings_scope":"resolved_global_inputs; native per-object settings may override them",
         "conditions_scope":"caller_declared_assumptions; not physical verification"});
     Ok(Loaded {

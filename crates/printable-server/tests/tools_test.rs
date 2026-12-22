@@ -10829,6 +10829,55 @@ async fn scene_prepare_print_rebuilds_a_mesh_and_reports_what_changed() {
     assert_eq!(error.code(), "validation");
 }
 
+#[tokio::test]
+async fn scene_prepare_print_retries_a_lost_part_with_finer_facets() {
+    let temp = tempfile::tempdir().unwrap();
+    let ws = workspace(Some(temp.path()));
+    // Two blocks joined by a link too thin for the default facet size.
+    let mut link = cube_stl_at(1.0, [0.0; 3]);
+    for triangle in link[84..].chunks_exact_mut(50) {
+        for vertex in triangle[12..48].chunks_exact_mut(12) {
+            for (value, (size, low)) in
+                vertex
+                    .chunks_exact_mut(4)
+                    .zip([(60.0f32, 15.0f32), (0.45, 6.86), (0.45, 6.86)])
+            {
+                let unit = f32::from_le_bytes(value.try_into().unwrap());
+                value.copy_from_slice(&(low + size * unit).to_le_bytes());
+            }
+        }
+    }
+    let source = joined_stl(&[
+        cube_stl_at(20.0, [0.0; 3]),
+        cube_stl_at(15.0, [70.0, 0.0, 0.0]),
+        link,
+    ]);
+    ws.write_artifact("parts/raw.stl", &source, false).unwrap();
+    let prepare = printable_server::tools::workflows::resolve(
+        "scene",
+        json!({"action": "prepare_print", "params": {
+            "source_path": "parts/raw.stl", "path": "parts/ready.stl",
+        }}),
+    )
+    .unwrap();
+    let result = dispatch(
+        &ws,
+        &uploads(),
+        &client("127.0.0.1", 9),
+        &settings("127.0.0.1", 9),
+        prepare.name,
+        prepare.arguments,
+    )
+    .await
+    .unwrap();
+    let report = &result["preparation"];
+    assert_eq!(report["finer_rebuild"]["outcome"], "used", "{result}");
+    assert_eq!(report["shells"], 1);
+    assert!(report.get("lost").is_none(), "{report}");
+    let (_, written) = ws.read_generated_bytes("parts/ready.stl").unwrap();
+    assert_eq!(result["artifact"]["size_bytes"], written.len());
+}
+
 /// A stand-in object generator that writes a 20 mm block with its top open.
 const OPEN_BLOCK_RUNTIME: &str = r#"
 import json, struct, sys

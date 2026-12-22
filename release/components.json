@@ -147,7 +147,7 @@
     },
     {
       "name": "Manifold",
-      "version": "3.5.2",
+      "version": "3.5.5",
       "roles": [
         "server",
         "cad",
@@ -155,23 +155,23 @@
         "recon"
       ],
       "license": "Apache-2.0",
-      "source_url": "https://github.com/elalish/manifold/archive/11235e6b8ebea2dbed8aec4285685aafd3d95667.tar.gz",
-      "source_commit": "11235e6b8ebea2dbed8aec4285685aafd3d95667",
-      "declared_ref": "v3.5.2",
+      "source_url": "https://github.com/elalish/manifold/archive/32271a1a999ce721ffaf5ab10e9746ceeb696547.tar.gz",
+      "source_commit": "32271a1a999ce721ffaf5ab10e9746ceeb696547",
+      "declared_ref": "v3.5.5",
       "recipe_paths": [
         "Cargo.lock",
         "crates/printable-geom/Cargo.toml",
         "Dockerfile"
       ],
-      "binding_source_url": "https://static.crates.io/crates/manifold-csg-sys/manifold-csg-sys-3.5.104.crate",
-      "binding_source_sha256": "9e64dddec38e7f930b9a311adc289519aa2ad864c823082f9de3428d6fac6cb5",
+      "binding_source_url": "https://static.crates.io/crates/manifold-csg-sys/manifold-csg-sys-3.5.106.crate",
+      "binding_source_sha256": "618f8490ed92c759f14256b6fb58b33b74828a348318057196d083c8ef65ea9c",
       "binding_recipe_paths": [
         "build.rs",
         "build/fetch.rs",
         "build/patch.rs"
       ],
       "notice_urls": [
-        "https://github.com/elalish/manifold/blob/11235e6b8ebea2dbed8aec4285685aafd3d95667/LICENSE"
+        "https://github.com/elalish/manifold/blob/32271a1a999ce721ffaf5ab10e9746ceeb696547/LICENSE"
       ],
       "description": "Declared input of the locked Rust binding. The tag resolution is a source locator, not evidence of the commit compiled into an image. The binding archive defines optional carry-patch handling."
     },
@@ -192,8 +192,8 @@
         "crates/printable-geom/Cargo.toml",
         "Dockerfile"
       ],
-      "upstream_recipe_url": "https://github.com/elalish/manifold/blob/11235e6b8ebea2dbed8aec4285685aafd3d95667/cmake/manifoldDeps.cmake",
-      "patch_url": "https://github.com/elalish/manifold/blob/11235e6b8ebea2dbed8aec4285685aafd3d95667/cmake/patches/0001-clipper2-no-iostream.patch",
+      "upstream_recipe_url": "https://github.com/elalish/manifold/blob/32271a1a999ce721ffaf5ab10e9746ceeb696547/cmake/manifoldDeps.cmake",
+      "patch_url": "https://github.com/elalish/manifold/blob/32271a1a999ce721ffaf5ab10e9746ceeb696547/cmake/patches/0001-clipper2-no-iostream.patch",
       "notice_urls": [
         "https://github.com/AngusJohnson/Clipper2/blob/46f639177fe418f9689e8ddb74f08a870c71f5b4/LICENSE"
       ],
