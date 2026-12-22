@@ -1,7 +1,7 @@
 use super::{PrintRequest, PrinterService, validate_id};
 use crate::{error::ToolError, projects, provenance};
 use bambuddy_api::{BambuddyApi, jobs::StageJob};
-use printable_workspace::Workspace;
+use printable_workspace::{Workspace, WsError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -181,18 +181,11 @@ impl PrinterService {
                     &params.evidence,
                 )?;
                 let import_id = crate::upload::random_hex_id()?;
-                let retained_path =
-                    format!(".printable/evidence/import_files/{import_id}.gcode.3mf");
                 let retain_workspace = std::sync::Arc::clone(workspace);
-                let retain_path = retained_path.clone();
-                let source = tokio::task::spawn_blocking(move || {
-                    retain_workspace.commit_reserved_generated_artifact_bounded(
-                        &retain_path,
-                        source.path(),
-                        false,
-                        1024 * 1024 * 1024,
-                    )?;
-                    Ok::<_, ToolError>(source)
+                let (sha256, attempt) = (source_sha256.clone(), import_id.clone());
+                let (source, retained_path) = tokio::task::spawn_blocking(move || {
+                    let path = retain(&retain_workspace, source.path(), &sha256, &attempt)?;
+                    Ok::<_, ToolError>((source, path))
                 })
                 .await
                 .map_err(|_| std::io::Error::other("print source retention task failed"))??;
@@ -376,6 +369,45 @@ impl PrinterService {
             _ => Err(invalid("printer control does not use the queue workflow")),
         }
     }
+}
+
+/// Keep the imported bytes and return where they are. Identical imports share
+/// one copy named by its digest; each import's intent still records its own
+/// attempt. A stored copy that no longer matches its name is left alone, and
+/// this attempt keeps its own.
+fn retain(
+    workspace: &Workspace,
+    source: &std::path::Path,
+    sha256: &str,
+    attempt: &str,
+) -> Result<String, ToolError> {
+    let stored = |name: &str| format!(".printable/evidence/import_files/{name}.gcode.3mf");
+    let commit = |path: &str| {
+        workspace.commit_reserved_generated_artifact_bounded(
+            path,
+            source,
+            false,
+            1024 * 1024 * 1024,
+        )
+    };
+    let shared = stored(sha256);
+    // Look before copying, so a repeated import needs no room for a copy.
+    let held = match projects::families::file_hash(workspace, &shared) {
+        Err(ToolError::Workspace(WsError::NotFound(_))) => match commit(&shared) {
+            Ok(_) => return Ok(shared),
+            // Another import stored the same bytes first.
+            Err(WsError::AlreadyExists(_)) => projects::families::file_hash(workspace, &shared)?,
+            Err(error) => return Err(error.into()),
+        },
+        held => held?,
+    };
+    if held == sha256 {
+        return Ok(shared);
+    }
+    tracing::warn!(path = shared, "stored print file does not match its digest");
+    let own = stored(attempt);
+    commit(&own)?;
+    Ok(own)
 }
 
 fn invalid(message: &str) -> ToolError {

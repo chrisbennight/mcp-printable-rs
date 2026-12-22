@@ -28,7 +28,8 @@ they do not certify a physical part or independently attest to a printer backend
    before upload. Import without these optional references remains available
    and reports unverified links.
 5. Import retains the exact uploaded bytes, local digest, intent, and successful
-   receipt. Its `provenance` reference points to the receipt, which links the
+   receipt. Repeated imports of identical bytes share one retained copy, while
+   each import keeps its own intent and receipt. Its `provenance` reference points to the receipt, which links the
    intent and earlier evidence. `backend_digest_verification: "unverified"`
    means Printable cannot confirm the bytes stored or executed by Bambuddy.
 6. For library files imported with a retained receipt, `print.stage` and
