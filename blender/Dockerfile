@@ -2,7 +2,7 @@
 
 ARG SOURCE_REVISION=unknown
 
-FROM debian:trixie-slim@sha256:3a39a0592364683e6bab97937b72cad5a8fa6dcbbee90edb3bb48c7f8e94f258 AS fetch
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS fetch
 
 ARG BLENDER_VERSION=5.2.0
 ARG BLENDER_SHA256=96f6c181a30f4950607839dc84d42a354b250d8a0231b098b59b7bc69c351c48
@@ -48,7 +48,7 @@ RUN curl --fail --location --proto '=https' --tlsv1.2 \
        --output /tmp/virtualgl.deb "${VIRTUALGL_URL}" \
     && echo "${VIRTUALGL_SHA256}  /tmp/virtualgl.deb" | sha256sum --check --strict
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 COPY --from=fetch /tmp/virtualgl.deb /tmp/virtualgl.deb
 
