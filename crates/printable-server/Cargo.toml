@@ -34,6 +34,8 @@ rmcp = { version = "3.13", default-features = false, features = ["server", "tran
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 # Reads Retry-After dates from embedding and re-ranking services.
 httpdate = "1"
+# Reads the print start times Bambuddy reports.
+chrono = { version = "0.4.45", default-features = false }
 serde = { version = "1", features = ["derive"] }
 # preserve_order keeps response object keys in declared/insertion order for
 # stable wire output; schemars is rmcp's (same major) for #[derive(JsonSchema)].
