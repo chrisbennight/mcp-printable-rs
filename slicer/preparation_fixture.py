@@ -1,6 +1,7 @@
 """Software-only native slicing fixtures. These profiles must never be printed."""
 
 import json
+import math
 from pathlib import Path
 import re
 import shutil
@@ -198,6 +199,86 @@ def object_material_assignments(gcode, objects):
         assert materials == {obj["material"]}, ("native object material assignment changed", obj, materials)
         assignments[str(obj["object"])] = sorted(materials)
     return assignments
+
+
+# A round post painted like a head: which filament each named part is given.
+PAINTED_PARTS = {"skin": 1, "hair": 2, "lips": 3, "eyes": 4, "iris": 5, "base": 6}
+POST_RADIUS_MM, POST_TOP_MM, POST_PLINTH_MM = 20.0, 50.0, 5.0
+
+
+def painted_part(turn_mm, height_mm, margin_mm=0.0):
+    """The part at a place on the post, by distance around it from the front and
+    height on it, or None within `margin_mm` of a border between parts."""
+    def ring(centre, radius):
+        gap = math.hypot(abs(turn_mm) - centre[0], height_mm - centre[1]) - radius
+        return None if abs(gap) < margin_mm else gap < 0
+
+    if height_mm < 0:
+        return "base" if height_mm < -margin_mm else None
+    if abs(height_mm - 36) < margin_mm or height_mm < margin_mm:
+        return None
+    if height_mm > 36:
+        return "hair"
+    for part, centre, radius in (("iris", (9, 26), 2.5), ("eyes", (9, 26), 5.5), ("lips", (0, 12), 5)):
+        inside = ring(centre, radius)
+        if inside is None:
+            return None
+        if inside:
+            return part
+    return "skin"
+
+
+def painted_post_request():
+    """What the geometry worker needs to build the post, open below, on a plinth."""
+    around, rows = 126, 60
+    vertices, labels = [], []
+    for row in range(rows):
+        height = row * 38 / 43 if row < 44 else 38 + 12 * math.sin((row - 43) / 17 * math.pi / 2)
+        radius = POST_RADIUS_MM * math.sqrt(max(0, 1 - (max(0, height - 38) / 12) ** 2))
+        for step in range(around):
+            turn = 2 * math.pi * step / around - math.pi
+            vertices.append([radius * math.sin(turn), height, radius * math.cos(turn)])
+            labels.append(PAINTED_PARTS[painted_part(POST_RADIUS_MM * turn, height)])
+    vertices.append([0.0, POST_TOP_MM, 0.0])
+    labels.append(PAINTED_PARTS["hair"])
+    triangles = []
+    for row in range(rows):
+        for step in range(around):
+            a, b = (row * around + at % around for at in (step, step + 1))
+            if row == rows - 1:
+                triangles.append([a, b, len(vertices) - 1])
+            else:
+                triangles.extend(([a, b, b + around], [a, b + around, a + around]))
+    return {"vertices": vertices, "triangles": triangles, "height_mm": POST_TOP_MM + POST_PLINTH_MM,
+            "edge_length_mm": 0.5, "max_triangles": 200000,
+            "plinth": {"height_mm": POST_PLINTH_MM, "diameter_mm": 50.0},
+            "parts": {"vertices": labels, "base": PAINTED_PARTS["base"]}}
+
+
+def verify_painted_post(gcode, scale):
+    """Every outer wall more than 1 mm from a border must be in its part's
+    filament, and the whole print must use exactly the requested filaments."""
+    paths, _ = linear_deposition_paths(gcode)
+    used = {path["material"] + 1 for path in paths}
+    walls = [path for path in paths if path["feature"] == "Outer wall"]
+    foot = [path["to_mm"] for path in walls if path["to_mm"][2] < POST_PLINTH_MM / 2]
+    assert foot, "the painted post has no walls"
+    middle = [(min(point[axis] for point in foot) + max(point[axis] for point in foot)) / 2 for axis in (0, 1)]
+    counts = {part: {} for part in PAINTED_PARTS}
+    for path in walls:
+        steps = max(1, math.ceil(math.dist(path["from_mm"], path["to_mm"]) / 0.5))
+        for step in range(steps):
+            x, y, z = (a + (b - a) * (step + 0.5) / steps for a, b in zip(path["from_mm"], path["to_mm"]))
+            # The post's front faces -y on the plate.
+            turn = math.atan2(x - middle[0], middle[1] - y)
+            part = painted_part(POST_RADIUS_MM * turn, (z - POST_PLINTH_MM) / scale + POST_TOP_MM * (1 - 1 / scale), 1.0)
+            if part is not None:
+                filament = path["material"] + 1
+                counts[part][filament] = counts[part].get(filament, 0) + 1
+    print("NATIVE_PAINTED_PARTS", json.dumps({"filaments": sorted(used), "outer_wall_samples": counts}), flush=True)
+    assert used == set(PAINTED_PARTS.values()), ("the print does not use exactly the requested filaments", used)
+    for part, filament in PAINTED_PARTS.items():
+        assert set(counts[part]) == {filament}, (f"the {part} is not printed in filament {filament}", counts[part])
 
 
 def tower_paths(gcode):

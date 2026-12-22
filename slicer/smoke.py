@@ -18,7 +18,7 @@ import zipfile
 
 from PIL import Image
 from capture_fixture import COLORS, create_banded_fixture, create_fixture, verify_bed_surface, verify_camera_replay, verify_capture
-from preparation_fixture import create_software_profiles, extruded_fixture, linear_deposition_paths, object_material_assignments, tower_paths
+from preparation_fixture import POST_RADIUS_MM, create_software_profiles, extruded_fixture, linear_deposition_paths, object_material_assignments, painted_post_request, tower_paths, verify_painted_post
 
 ENGINE_SOURCE_REVISION = "6320f7282263ac81d5a133c47e77e08191b409a2"
 
@@ -506,6 +506,34 @@ with tempfile.TemporaryDirectory() as directory:
                 "source_layout_state": state["source_layout"]["state"], "final_layout_state": state["final_layout"]["state"],
                 "preflight_status": state["preflight"]["status"], "physical_result": "not_observed"}), flush=True)
             return measured
+
+        # A bust painted by part, sliced with a filament for each part.
+        (project / "painted-post.json").write_text(json.dumps(painted_post_request()))
+        built = subprocess.run(["/usr/local/bin/printable-geometry-worker", "--bust",
+                                str(project / "painted-post.json"), str(project / "painted-post.stl")],
+                               capture_output=True, text=True)
+        assert built.returncode == 0, (built.stdout, built.stderr)
+        print("NATIVE_PAINTED_SOURCE", built.stdout.strip(), flush=True)
+        with zipfile.ZipFile(project / "painted-post.3mf") as package:
+            points = [[float(vertex.get(axis)) for axis in "xz"] for vertex in
+                      ET.fromstring(package.read("3D/3dmodel.model")).iterfind(".//{*}vertex")]
+        across = [x for x, z in points if 10 < z < 30]
+        handle = {"project_id": "native-slice", "output_dir": "painted-post"}
+        state = request("prepare", {**handle, "source": "painted-post.3mf",
+            "build_plate": "Textured PEI Plate", "printer": {"name": software_profiles["printer"]},
+            "process": {"name": software_profiles["process"], "overrides": {"enable_prime_tower": "0"}},
+            "filaments": [{"name": software_profiles["pla"], "colour": colour} for colour in
+                          ("#D9A98C", "#40291A", "#B85454", "#F2F2F2", "#335273", "#595961")],
+            "auto_arrange": True, "timeout_seconds": 300})
+        deadline = time.monotonic() + 360
+        while state["status"] == "running" and time.monotonic() < deadline:
+            time.sleep(0.5)
+            state = request("status", handle)
+        assert state["status"] == "completed", state
+        toolpath, = (name for name in state["artifacts"] if name.endswith(".gcode"))
+        verify_painted_post((project / "painted-post" / toolpath).read_text(),
+                            (max(across) - min(across)) / (2 * POST_RADIUS_MM))
+        handles.append(handle)
 
         baseline_towers = material_trial("material-baseline")
         selected = next(item for item in inspected["instances"] if item["build_index"] == 0)
