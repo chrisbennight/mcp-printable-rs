@@ -21,8 +21,42 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # A commit is published once. The record's full commit tag is assigned last, so
+  # a commit that has it is complete.
+  find:
+    name: Look for a published image set
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      packages: read
+    outputs:
+      published: ${{ steps.image.outputs.published }}
+    steps:
+      # GitHub ignores case when its conditions compare a branch name, so check the exact name.
+      - name: Require the main branch
+        run: test "$GITHUB_REF" = refs/heads/main
+      - name: Look for the commit tag
+        id: image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/mcp-printable-release:sha-$GITHUB_SHA"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          if docker buildx imagetools inspect "$image" 2> inspect.err; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$(<inspect.err)" != "ERROR: $image: not found" ]]; then
+            cat inspect.err >&2
+            exit 1
+          fi
+
+  # The checks also run when the lookup is skipped or fails, because a skipped
+  # required check would count as passed on a pull request.
   verify:
     name: Source checks
+    needs: find
+    if: ${{ !cancelled() && needs.find.outputs.published != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -88,6 +122,8 @@ jobs:
 
   workflow:
     name: Workflow validation
+    needs: find
+    if: ${{ !cancelled() && needs.find.outputs.published != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -121,6 +157,8 @@ jobs:
 
   fuzz:
     name: Confined-source fuzz smoke
+    needs: find
+    if: ${{ !cancelled() && needs.find.outputs.published != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -152,6 +190,8 @@ jobs:
 
   containers:
     name: Container integration (software graphics)
+    needs: find
+    if: ${{ !cancelled() && needs.find.outputs.published != 'true' }}
     outputs:
       images: ${{ steps.scope.outputs.images }}
       publish: ${{ steps.scope.outputs.publish }}
@@ -352,19 +392,18 @@ jobs:
           retention-days: 2
 
   publish:
-    needs: [verify, workflow, fuzz, containers]
+    needs: [find, verify, workflow, fuzz, containers]
     if: github.ref == 'refs/heads/main' && needs.containers.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      reference: ${{ steps.record.outputs.reference }}
     permissions:
       contents: read
       packages: write
       id-token: write
       attestations: write
     steps:
-      # GitHub ignores case when its conditions compare a branch name, so check the exact name.
-      - name: Require the main branch
-        run: test "$GITHUB_REF" = refs/heads/main
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: true
@@ -377,20 +416,13 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # A commit is published once: a repeated run keeps the image set that already has the tag.
-      - name: Look for an image set of this commit
-        id: existing
-        run: python3 scripts/publish_images.py find "$GITHUB_SHA" release-image.txt
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        if: steps.existing.outputs.digest == ''
         with:
           name: tested-images
           path: target/release
       - name: Load tested images
-        if: steps.existing.outputs.digest == ''
         run: zstd -dc target/release/images.tar.zst | docker load
       - uses: ./.github/actions/setup-release-scanner
-        if: steps.existing.outputs.digest == ''
       - name: Install the pinned attestation verifier
         env:
           GH_TOKEN: ${{ github.token }}
@@ -410,41 +442,34 @@ jobs:
           printf '%s\n' "${RUNNER_TEMP}/gh_${GH_VERSION}_linux_amd64/bin" >> "$GITHUB_PATH"
       - name: Scan and push tested component images
         id: components
-        if: steps.existing.outputs.digest == ''
         run: python3 scripts/publish_images.py push "$GITHUB_SHA" target/release/image-ids.json
       - uses: ./.github/actions/attest-runtime
-        if: steps.existing.outputs.digest == ''
         with:
           role: server
           name: ${{ steps.components.outputs.server_name }}
           digest: ${{ steps.components.outputs.server_digest }}
       - uses: ./.github/actions/attest-runtime
-        if: steps.existing.outputs.digest == ''
         with:
           role: blender
           name: ${{ steps.components.outputs.blender_name }}
           digest: ${{ steps.components.outputs.blender_digest }}
       - uses: ./.github/actions/attest-runtime
-        if: steps.existing.outputs.digest == ''
         with:
           role: cad
           name: ${{ steps.components.outputs.cad_name }}
           digest: ${{ steps.components.outputs.cad_digest }}
       - uses: ./.github/actions/attest-runtime
-        if: steps.existing.outputs.digest == ''
         with:
           role: slicer
           name: ${{ steps.components.outputs.slicer_name }}
           digest: ${{ steps.components.outputs.slicer_digest }}
       - uses: ./.github/actions/attest-runtime
-        if: steps.existing.outputs.digest == ''
         with:
           role: recon
           name: ${{ steps.components.outputs.recon_name }}
           digest: ${{ steps.components.outputs.recon_digest }}
       - name: Verify attestations and publish the release record
         id: record
-        if: steps.existing.outputs.digest == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/publish_images.py record-release "$GITHUB_SHA" target/release/evidence/candidate.json
@@ -452,11 +477,11 @@ jobs:
         id: record_provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-name: ${{ steps.existing.outputs.name || steps.record.outputs.name }}
-          subject-digest: ${{ steps.existing.outputs.digest || steps.record.outputs.digest }}
+          subject-name: ${{ steps.record.outputs.name }}
+          subject-digest: ${{ steps.record.outputs.digest }}
           push-to-registry: true
           create-storage-record: false
-      - name: Verify the published evidence and add the full commit tags
+      - name: Verify the published evidence
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/publish_images.py complete "$GITHUB_SHA" release-image.txt
@@ -466,6 +491,7 @@ jobs:
         with:
           name: release-security-scans
           path: target/release/evidence/scans/*.json
+          overwrite: true
           if-no-files-found: ignore
           retention-days: 2
       - name: Retain candidate evidence for diagnosis
@@ -474,12 +500,14 @@ jobs:
         with:
           name: release-candidate-evidence
           path: target/release/evidence
+          overwrite: true
           if-no-files-found: ignore
           retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-image
           path: release-image.txt
+          overwrite: true
           if-no-files-found: error
       # Deployment updaters find a release by this artifact and by the job name "publish".
       - name: Retain the publication record
@@ -490,12 +518,12 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  advance:
-    name: Advance the update tag
+  tag:
+    name: Name the finished release
     needs: publish
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # One run at a time, so that no other run moves the tag between reading and pushing it.
+    # One run at a time, so that no other run moves the update tag between reading and pushing it.
     concurrency:
       group: printable-image-publication
       queue: max
@@ -508,13 +536,14 @@ jobs:
         with:
           persist-credentials: true
           fetch-depth: 0
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: release-image
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Advance the update tag unless it names a newer release
-        run: python3 scripts/publish_images.py advance "$GITHUB_SHA" release-image.txt
+      - name: Advance the update tag and assign the full commit tags
+        env:
+          REFERENCE: ${{ needs.publish.outputs.reference }}
+        run: |
+          printf '%s\n' "$REFERENCE" > release-image.txt
+          python3 scripts/publish_images.py tag "$GITHUB_SHA" release-image.txt

@@ -1,7 +1,8 @@
 # Continuous integration
 
 The [CI workflow](../.github/workflows/ci.yml) runs on pull requests and pushes
-to `main`. Manual CI runs are available for diagnostics but do not publish.
+to `main`, and can be started by hand. A manual run on `main` also publishes the
+commit's images if they are not published yet; on any other branch it only tests.
 All jobs use GitHub-hosted Linux/amd64 runners; no GPU or private network is needed.
 
 Jobs retain their check names and select work from the Git merge-base diff on a

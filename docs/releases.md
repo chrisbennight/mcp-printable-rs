@@ -12,9 +12,10 @@ required.
 
 A manual run on `main` publishes the newest commit in the same way, for example
 after a failed publication. A manual run on any other branch only tests. Runs for
-one commit take turns, and a commit whose image set is already published keeps
-it: the repeated run builds no new set, adds any missing full commit tag and
-writes a new publication record.
+one commit take turns. A commit is finished once its image-set record has the
+`sha-<full commit>` tag, which is assigned last and never moves. A new run for a
+finished commit ends early without building. An unfinished commit can be repaired
+by re-running the failed jobs or by a new run.
 
 The container job saves the images it tested. The publication job loads those
 images and checks their IDs, source revision and runtime configuration. It scans
@@ -44,7 +45,8 @@ vulnerability policy continues to apply to every remaining match.
 Server, Blender, CAD, slicer and photo reconstruction images receive
 `sha-<first 12 characters of the commit>` tags in GHCR. After the whole set is
 published and verified, each also receives a `sha-<full commit>` tag on the same
-digest, so a component with that tag belongs to a complete set.
+digest. A run that fails while assigning these tags can leave some of them behind;
+they are final once the record has its own full commit tag.
 The publisher checks that downloaded images match the tested image IDs, then
 publishes the image-set record with their registry digests. The `release-image`
 Actions artifact contains the record's immutable reference. Failed publication
@@ -60,7 +62,7 @@ commit a release was built from.
 The record also has a `main` tag for update discovery. Each successful
 publication whose commit is the tagged commit or a descendant of it advances the
 tag, even when newer commits have merged since. Any other publication, such as a
-rerun of an older commit, leaves the tag where it is. The `advance` job that moves
+rerun of an older commit, leaves the tag where it is. The `tag` job that moves
 the tag runs one at a time, so two builds cannot move it at once. Deployment repositories must pin a
 digest, such as `main@sha256:...`; moving the discovery tag does not update an
 installed digest.

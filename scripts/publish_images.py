@@ -120,45 +120,40 @@ def tag_revision(tag):
     return revision
 
 
-def find_release(revision, identity):
-    """Return the published image set of a commit, or None when it has none."""
-    if not re.fullmatch(r"[0-9a-f]{40}", revision):
-        raise ValueError("source revision must be a full Git commit")
-    repository = identity.repository("pair")
-    full_tag = repository + ":sha-" + revision
-    published = tag_revision(full_tag)
-    if published is None:
-        return None
-    if published != revision:
-        raise ValueError(full_tag + " was built from another commit")
-    digest = subprocess.check_output(["scripts/registry-manifest-digest", full_tag], text=True).strip()
-    reference = repository + ":sha-" + revision[:12] + "@" + digest
-    if identity.reference_pattern("pair").fullmatch(reference) is None:
-        raise ValueError("registry returned an invalid release-record digest")
-    return reference
+def registry_digest(reference):
+    return subprocess.check_output(["scripts/registry-manifest-digest", reference], text=True).strip()
 
 
-def write_reference(reference):
-    """Hand the image-set reference to the following workflow steps."""
-    Path("release-image.txt").write_text(reference + "\n")
-    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
-        output.write("name=" + reference.split(":sha-", 1)[0] + "\n")
-        output.write("digest=" + reference.split("@", 1)[1] + "\n")
+def require_unpublished(revision, identity):
+    """Stop a re-run whose commit another run has published in the meantime."""
+    if tag_revision(identity.repository("pair") + ":sha-" + revision) is not None:
+        raise ValueError("another run already published this commit; its image set stays")
 
 
-def tag_components(revision, labels, identity):
-    """Give each image of a published set the full commit tag, and never move that tag."""
+def assign_tag(repository, revision, digest):
+    tag = repository + ":sha-" + revision
+    subprocess.run(["docker", "buildx", "imagetools", "create", "--prefer-index=false",
+                    "--tag", tag, repository + "@" + digest], check=True)
+    if registry_digest(tag) != digest:
+        raise ValueError(tag + " does not name the published image")
+    print(f"IMAGE={tag}@{digest}")
+
+
+def tag_release(revision, reference, labels, identity):
+    """Assign the full commit tags of a verified image set, the record's tag last.
+
+    The record's tag marks the commit as finished and never moves. Until it
+    exists, a repeated run replaces the component tags of a run that failed.
+    """
+    repository, digest = identity.repository("pair"), reference.split("@", 1)[1]
+    if tag_revision(repository + ":sha-" + revision) is not None:
+        if registry_digest(repository + ":sha-" + revision) != digest:
+            raise ValueError("another run already published this commit; its image set stays")
+        return
+    publish_update_tag(revision, reference, identity)
     for role in ROLES:
-        digest = labels["org.printable." + role + ".digest"]
-        repository = identity.repository(role)
-        tag = repository + ":sha-" + revision
-        if tag_revision(tag) is None:
-            subprocess.run(["docker", "buildx", "imagetools", "create", "--prefer-index=false",
-                            "--tag", tag, repository + "@" + digest], check=True)
-        named = subprocess.check_output(["scripts/registry-manifest-digest", tag], text=True).strip()
-        if named != digest:
-            raise ValueError(tag + " does not name the image in the release record")
-        print(f"COMPONENT_IMAGE={tag}@{digest}")
+        assign_tag(identity.repository(role), revision, labels["org.printable." + role + ".digest"])
+    assign_tag(repository, revision, digest)
 
 
 def is_ancestor(older, newer):
@@ -192,8 +187,7 @@ def publish_update_tag(revision, reference, identity):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("record", "scan", "push", "find", "record-release",
-                                               "complete", "advance"))
+    parser.add_argument("operation", choices=("record", "scan", "push", "record-release", "complete", "tag"))
     parser.add_argument("revision")
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--evidence-directory", type=Path, default=Path("target/release/evidence"))
@@ -209,6 +203,7 @@ def main():
             raise ValueError("local images differ from the tested image IDs")
         scan_images(args.revision, images, args.evidence_directory / "scans")
     elif args.operation == "push":
+        require_unpublished(args.revision, ReleaseIdentity.from_environment())
         candidate = publish_images(args.revision, json.loads(args.manifest.read_text()), args.evidence_directory)
         with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
             for role, reference in candidate["images"].items():
@@ -225,25 +220,23 @@ def main():
             verify_attestation(reference, args.revision, identity)
             verify_attestation(reference, args.revision, identity, "https://spdx.dev/Document/v2.3")
         reference = publish(candidate, identity, args.evidence_directory)
-        write_reference(reference)
-    elif args.operation == "find":
-        reference = find_release(args.revision, ReleaseIdentity.from_environment())
-        if reference is not None:
-            print("ALREADY_PUBLISHED=" + reference)
-            write_reference(reference)
+        Path("release-image.txt").write_text(reference + "\n")
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+            output.write("reference=" + reference + "\n")
+            output.write("name=" + reference.split(":sha-", 1)[0] + "\n")
+            output.write("digest=" + reference.split("@", 1)[1] + "\n")
     else:
         reference = args.manifest.read_text().strip()
         identity = ReleaseIdentity.from_environment()
         if identity.reference_pattern("pair").fullmatch(reference) is None:
             raise ValueError("release record has an unexpected reference")
         subprocess.run(["docker", "pull", "--platform", "linux/amd64", reference], check=True)
-        if args.operation == "advance":
-            publish_update_tag(args.revision, reference, identity)
+        document = json.loads(subprocess.check_output(["docker", "image", "inspect", reference], text=True))[0]
+        if args.operation == "tag":
+            tag_release(args.revision, reference, document["Config"]["Labels"], identity)
             return
         verify_attestation(reference, args.revision, identity)
-        document = json.loads(subprocess.check_output(["docker", "image", "inspect", reference], text=True))[0]
         record = publication_record(os.environ, identity, reference, document)
-        tag_components(args.revision, document["Config"]["Labels"], identity)
         Path("printable-publication.json").write_text(json.dumps(record) + "\n")
 
 

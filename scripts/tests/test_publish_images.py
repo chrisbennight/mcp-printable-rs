@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from publish_images import (find_release, publish_images, tag_components, tested_images, publish_update_tag,
+from publish_images import (publish_images, publish_update_tag, require_unpublished, tag_release, tested_images,
                             verify_attestation)
 from release_identity import ReleaseIdentity
 from release_record import ROLES
@@ -192,39 +192,18 @@ class PublishImagesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 finish("0" * 40, middle)
 
-    def test_a_published_commit_is_found_and_a_new_one_is_not(self):
+    def test_full_commit_tags_complete_a_release_and_the_record_tag_never_moves(self):
         revision, identity = "a" * 40, ReleaseIdentity()
-        repository = identity.repository("pair")
-        digest = "sha256:" + "f" * 64
-
-        def find(built_from=None, error=None):
-            def run(arguments, **kwargs):
-                self.assertIn(repository + ":sha-" + revision, arguments)
-                if built_from is None:
-                    return subprocess.CompletedProcess(arguments, 1, "", error)
-                labels = {"org.opencontainers.image.revision": built_from}
-                return subprocess.CompletedProcess(arguments, 0, json.dumps({"config": {"Labels": labels}}), "")
-            with patch("publish_images.subprocess.run", side_effect=run), \
-                    patch("publish_images.subprocess.check_output", return_value=digest + "\n"):
-                return find_release(revision, identity)
-
-        self.assertEqual(find(built_from=revision), repository + ":sha-" + "a" * 12 + "@" + digest)
-        self.assertIsNone(find(error=f"ERROR: {repository}:sha-{revision}: not found\n"))
-        with self.assertRaises(ValueError):
-            find(built_from="b" * 40)
-        with self.assertRaises(ValueError):
-            find(error="ERROR: failed to authorize: 403 Forbidden")
-
-    def test_components_get_the_full_commit_tag_once(self):
-        revision, identity = "a" * 40, ReleaseIdentity()
-        digests = {role: "sha256:" + str(index) * 64 for index, role in enumerate(ROLES)}
-        labels = {"org.printable." + role + ".digest": digest for role, digest in digests.items()}
-        tags = {identity.repository(role) + ":sha-" + revision: digest for role, digest in digests.items()}
+        record = identity.repository("pair")
+        record_tag = record + ":sha-" + revision
         registry, created = {}, []
+        failing = None
 
         def run(arguments, **kwargs):
             if arguments[3] == "create":
                 source, tag = arguments[-1], arguments[arguments.index("--tag") + 1]
+                if tag == failing:
+                    raise subprocess.CalledProcessError(1, arguments)
                 registry[tag] = source.split("@")[1]
                 created.append(tag)
                 return subprocess.CompletedProcess(arguments, 0)
@@ -233,17 +212,47 @@ class PublishImagesTests(unittest.TestCase):
             image = {"config": {"Labels": {"org.opencontainers.image.revision": revision}}}
             return subprocess.CompletedProcess(arguments, 0, json.dumps(image), "")
 
+        def release(build):
+            digests = {role: "sha256:" + format(build * 16 + index, "064x") for index, role in enumerate(ROLES)}
+            labels = {"org.printable." + role + ".digest": digest for role, digest in digests.items()}
+            digest = "sha256:" + format(build, "064x")
+            tags = {identity.repository(role) + ":sha-" + revision: value for role, value in digests.items()}
+            return (revision, record + ":sha-" + revision[:12] + "@" + digest, labels, identity), tags | {record_tag: digest}
+
+        first, _ = release(1)
+        second, second_tags = release(2)
         with patch("publish_images.subprocess.run", side_effect=run), \
+                patch("publish_images.publish_update_tag") as update, \
                 patch("publish_images.subprocess.check_output", side_effect=lambda command, **_: registry[command[1]]):
-            tag_components(revision, labels, identity)
-            self.assertEqual(registry, tags)
+            # A run that fails before the record's tag leaves the commit unfinished.
+            failing = record_tag
+            with self.assertRaises(subprocess.CalledProcessError):
+                tag_release(*first)
+            self.assertNotIn(record_tag, registry)
+            require_unpublished(revision, identity)
+
+            # A new run with newly built images completes it, with the record's tag last.
+            failing = None
             created.clear()
-            tag_components(revision, labels, identity)
+            tag_release(*second)
+            self.assertEqual(registry, second_tags)
+            self.assertEqual(created[-1], record_tag)
+
+            # Repeating the finished step changes nothing, and the earlier run cannot replace the set.
+            created.clear()
+            update.reset_mock()
+            tag_release(*second)
+            with self.assertRaisesRegex(ValueError, "already published"):
+                tag_release(*first)
+            with self.assertRaisesRegex(ValueError, "already published"):
+                require_unpublished(revision, identity)
             self.assertEqual(created, [])
-            registry[next(iter(tags))] = "sha256:" + "f" * 64
-            with self.assertRaises(ValueError):
-                tag_components(revision, labels, identity)
-            self.assertEqual(created, [])
+            update.assert_not_called()
+
+    def test_an_unreadable_registry_is_not_an_unpublished_commit(self):
+        denied = subprocess.CompletedProcess([], 1, "", "ERROR: failed to authorize: 403 Forbidden")
+        with patch("publish_images.subprocess.run", return_value=denied), self.assertRaises(ValueError):
+            require_unpublished("a" * 40, ReleaseIdentity())
 
     def test_scan_failure_prevents_all_pushes(self):
         with TemporaryDirectory() as directory, \

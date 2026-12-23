@@ -35,27 +35,22 @@ class ReleaseRecordTests(unittest.TestCase):
             with self.subTest(reference=wrong_reference, image=wrong_image), self.assertRaises(ValueError):
                 publication_record(environment, self.identity, wrong_reference, wrong_image)
 
-    def test_short_and_full_tags_must_name_the_same_image(self):
+    def test_the_record_is_pushed_without_the_full_commit_tag(self):
         digest = "sha256:" + "b" * 64
-        full_tag = self.identity.repository("pair") + ":sha-" + "a" * 40
+        repository = self.identity.repository("pair")
         labels = {"org.opencontainers.image.revision": "a" * 40}
         for role, reference in self.record["images"].items():
             image, image_digest = reference.split("@")
             labels |= {f"org.printable.{role}.image": image, f"org.printable.{role}.digest": image_digest}
-        for full_digest in (digest, "sha256:" + "c" * 64):
-            def output(arguments, **kwargs):
-                if arguments[0] == "docker":
-                    return json.dumps([{"Config": {"Labels": labels}}])
-                return full_digest if arguments[1] == full_tag else digest
-            with self.subTest(full_digest=full_digest), TemporaryDirectory() as directory, \
-                    patch("release_record.subprocess.run") as run, \
-                    patch("release_record.subprocess.check_output", side_effect=output):
-                if full_digest == digest:
-                    self.assertTrue(publish(self.record, self.identity, Path(directory)).endswith("@" + digest))
-                    self.assertIn(full_tag, run.call_args_list[0].args[0])
-                else:
-                    with self.assertRaises(ValueError):
-                        publish(self.record, self.identity, Path(directory))
+
+        def output(arguments, **kwargs):
+            return json.dumps([{"Config": {"Labels": labels}}]) if arguments[0] == "docker" else digest
+
+        with TemporaryDirectory() as directory, patch("release_record.subprocess.run") as run, \
+                patch("release_record.subprocess.check_output", side_effect=output):
+            self.assertTrue(publish(self.record, self.identity, Path(directory)).endswith("@" + digest))
+        self.assertIn(repository + ":sha-" + "a" * 12, run.call_args_list[0].args[0])
+        self.assertNotIn(repository + ":sha-" + "a" * 40, run.call_args_list[0].args[0])
 
     def test_matching_images(self):
         self.assertEqual(validate(self.record, self.identity), self.record)
