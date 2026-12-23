@@ -138,12 +138,6 @@ impl ReconWorker {
                     "TRELLIS.2 needs configured persistent model and scratch directories",
                 )
             })?;
-        if self.config.device == "cpu" {
-            return Err(reconstruction_error(
-                "unavailable",
-                "TRELLIS.2 requires a CUDA GPU",
-            ));
-        }
         let snapshot = self
             .workspace
             .snapshot_artifact_bounded(&request.image, MAX_IMAGE_BYTES)?;

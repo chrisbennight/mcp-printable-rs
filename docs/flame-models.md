@@ -142,8 +142,11 @@ Pass it after `compose.yaml`. Compose merges volumes from an override file by
 container path, so the server keeps its shared workspace mount:
 
 ```sh
-docker compose --env-file .dev/compose.env -f compose.yaml -f compose.flame.yaml up -d --wait --wait-timeout 600
+echo COMPOSE_FILE=compose.yaml:compose.flame.yaml >> .dev/compose.env
+docker compose --env-file .dev/compose.env up -d --wait --wait-timeout 600
 ```
+
+With an NVIDIA GPU, use `compose.yaml:compose.gpu.yaml:compose.flame.yaml`.
 
 The converted files must be readable by the container user.
 
@@ -863,65 +866,40 @@ Each release publishes the worker as
 `ghcr.io/chrisbennight/mcp-printable-recon:sha-<commit>`, and the image-set
 record names it in its `org.printable.recon.image` and
 `org.printable.recon.digest` labels. The published image is the build CI
-tests: it carries PyTorch built for CUDA 13.0 and uses the GPU the container
-is given, or the processor without one. To use it, replace `build` in the
-service below with that pinned image reference; drop the GPU reservation to
-run on the processor.
+tests: it carries PyTorch built for CUDA 13.0, and runs on the processor in an
+installation without a GPU.
 
-To build the worker from a source checkout instead, add the service in your
-own Compose override, next to the FLAME model mount:
+[Add the photograph worker](installation.md#add-the-photograph-worker) to the
+installation, then mount the checkpoints in your own Compose override, next to
+the FLAME model mount:
 
 ```yaml
 services:
   recon-worker:
-    build:
-      context: .
-      target: recon-runtime
-    image: printable-recon:local
-    platform: linux/amd64
-    user: "10001:10001"
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    pids_limit: 512
-    mem_limit: 8g
-    restart: unless-stopped
-    networks: [control]
-    tmpfs:
+    tmpfs: !override
       - /tmp:rw,size=2g,uid=10001,gid=10001,mode=1770
     volumes:
-      - workspace:/workspace
       - ./recon-checkpoints:/models/recon:ro
-    environment:
-      PRINTABLE_WORKSPACE_ROOT: /workspace
-    depends_on:
-      workspace-init:
-        condition: service_completed_successfully
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              device_ids: ["${PRINTABLE_GPU_DEVICE:-0}"]
-              capabilities: [gpu]
   server:
     volumes:
       - ./flame-models:/models/flame:ro
     environment:
       PRINTABLE_FLAME_MODEL_DIR: /models/flame
-      PRINTABLE_RECON_ENDPOINT: http://recon-worker:8004
 ```
 
+`!override` replaces the installation's smaller `/tmp`; it needs Compose 2.24.4
+or newer. To build the worker from a source checkout instead of using the
+published image, set `PRINTABLE_RECON_IMAGE=printable-recon:local` and run:
+
 ```sh
-docker compose --env-file .dev/compose.env -f compose.yaml -f compose.flame.yaml build recon-worker
-docker compose --env-file .dev/compose.env -f compose.yaml -f compose.flame.yaml up -d --wait --wait-timeout 600
+docker build --target recon-runtime -t printable-recon:local .
 ```
 
 The image installs PyTorch built for CUDA 13.0, which needs NVIDIA driver 580
 or newer. Pass
 `--build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu` to build a
-smaller CPU-only image instead. The worker uses the GPU when one is visible and the CPU
-otherwise; `PRINTABLE_RECON_DEVICE` forces one or the other. It runs one
+smaller CPU-only image instead. The installation sets `PRINTABLE_RECON_DEVICE`
+to `cpu`, or to `cuda` with [`compose.gpu.yaml`](../compose.gpu.yaml). The worker runs one
 photograph job at a time, reconstruction, depth estimation or object
 generation, and stops a
 reconstruction that exceeds `PRINTABLE_RECON_TIMEOUT_SECONDS` (default 300). `status` reports whether the

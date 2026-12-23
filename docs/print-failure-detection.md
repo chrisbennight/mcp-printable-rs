@@ -7,24 +7,18 @@ it in Bambuddy; Printable requires no additional API settings for detection.
 The image is pinned by digest and retains Obico's
 [AGPL-3.0 license](https://github.com/TheSpaghettiDetective/obico-server/blob/release/LICENSE).
 
-After the regular installation, start the service with NVIDIA access:
-
-```sh
-docker compose --env-file .dev/compose.env -f compose.yaml -f compose.obico-gpu.yaml --profile obico up -d --wait obico-ml
-```
-
-The upstream image includes GPU and CPU runtimes and attempts GPU inference
-first. To run that same image on CPU, omit the GPU override:
+After the regular installation, start the service:
 
 ```sh
 docker compose --env-file .dev/compose.env --profile obico up -d --wait obico-ml
 ```
 
-Docker needs NVIDIA support to start a service with a GPU reservation. If that
-is unavailable, use the CPU command. Check `obico-ml` logs for the backend that
-actually loaded; a healthy API alone does not establish GPU execution. The
-service has a separate memory limit and shares the selected GPU with Blender
-when the override is used.
+The upstream image includes GPU and CPU runtimes and attempts GPU inference
+first. It gets the GPU when the installation
+[uses one](installation.md#use-an-nvidia-gpu), and otherwise runs on the
+processor. Check `obico-ml` logs for the backend that actually loaded; a healthy
+API alone does not establish GPU execution. The service has a separate memory
+limit and shares the selected GPU with Blender.
 
 The service has no published port. Its internal network is named
 `printable-printers`; `PRINTABLE_OBICO_NETWORK` can select another name. Attach

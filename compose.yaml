@@ -1,3 +1,5 @@
+# Runs without an NVIDIA GPU. To use one, add compose.gpu.yaml; see
+# docs/installation.md.
 name: printable
 
 x-runtime: &runtime
@@ -23,13 +25,6 @@ x-blender: &blender
   depends_on:
     workspace-init:
       condition: service_completed_successfully
-  deploy:
-    resources:
-      reservations:
-        devices:
-          - driver: nvidia
-            device_ids: ["${PRINTABLE_GPU_DEVICE:-0}"]
-            capabilities: [gpu]
 
 services:
   obico-ml:
@@ -79,18 +74,19 @@ services:
     <<: *blender
     environment:
       PRINTABLE_BLENDER_MODE: ui
-      PRINTABLE_BLENDER_UI_BACKEND: egl
+      PRINTABLE_BLENDER_UI_BACKEND: software
       PRINTABLE_BLENDER_ROLE: live
-      PRINTABLE_BLENDER_RENDER_DEVICE: OPTIX
-      NVIDIA_DRIVER_CAPABILITIES: compute,utility,graphics,display
+      PRINTABLE_BLENDER_RENDER_DEVICE: CPU
+      # Passed through only when set; unset keeps each scene's sample count.
+      PRINTABLE_BLENDER_EEVEE_SAMPLES:
 
   render-worker:
     <<: *blender
     environment:
       PRINTABLE_BLENDER_MODE: background
       PRINTABLE_BLENDER_ROLE: render_worker
-      PRINTABLE_BLENDER_RENDER_DEVICE: OPTIX
-      NVIDIA_DRIVER_CAPABILITIES: compute,utility,graphics,display
+      PRINTABLE_BLENDER_RENDER_DEVICE: CPU
+      PRINTABLE_BLENDER_EEVEE_SAMPLES:
 
   cad-worker:
     <<: *runtime
@@ -116,6 +112,53 @@ services:
     environment:
       PRINTABLE_WORKSPACE_ROOT: /workspace
       PRINTABLE_SLICER_LISTEN: 0.0.0.0:8003
+    depends_on:
+      workspace-init:
+        condition: service_completed_successfully
+
+  # Optional photograph worker, in the photo profile. Its model and scratch
+  # volumes must be backed by disk, not tmpfs.
+  recon-worker:
+    profiles: [photo]
+    image: ${PRINTABLE_RECON_IMAGE:-}
+    platform: linux/amd64
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 512
+    mem_limit: ${PRINTABLE_RECON_MEMORY:-24g}
+    memswap_limit: ${PRINTABLE_RECON_MEMORY:-24g}
+    cpus: ${PRINTABLE_RECON_CPUS:-8}
+    restart: unless-stopped
+    tmpfs:
+      - /tmp:rw,size=256m,uid=10001,gid=10001,mode=1770
+    volumes:
+      - workspace:/workspace
+      - trellis-models:/models/trellis2
+      - trellis-scratch:/scratch/trellis2
+      - compile-cache:/cache/compile
+      - geometry-models:/models/geometry
+    networks: [control, model-downloads]
+    environment:
+      PRINTABLE_WORKSPACE_ROOT: /workspace
+      PRINTABLE_RECON_DEVICE: cpu
+      PRINTABLE_RECON_PHOTO_QUEUE_DEPTH: ${PRINTABLE_RECON_PHOTO_QUEUE_DEPTH:-8}
+      PRINTABLE_RECON_TRELLIS_CACHE: /models/trellis2
+      PRINTABLE_RECON_TRELLIS_SCRATCH: /scratch/trellis2
+      # Photograph analysis (photo.analyze and photo.relief from a photograph)
+      # downloads its pinned models here on first use.
+      PRINTABLE_RECON_GEOMETRY_CACHE: ${PRINTABLE_RECON_GEOMETRY_CACHE-/models/geometry}
+      # Kernels compiled at run time are loaded from here; /tmp does not allow
+      # executable files.
+      TRITON_CACHE_DIR: /cache/compile/triton
+      PRINTABLE_RECON_TRELLIS_VRAM_MIB: ${PRINTABLE_RECON_TRELLIS_VRAM_MIB:-4096}
+      PRINTABLE_RECON_TRELLIS_TIMEOUT_SECONDS: ${PRINTABLE_RECON_TRELLIS_TIMEOUT_SECONDS:-21600}
+      PRINTABLE_RECON_TRELLIS_PREPARATION_TIMEOUT_SECONDS: ${PRINTABLE_RECON_TRELLIS_PREPARATION_TIMEOUT_SECONDS:-86400}
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://huggingface.co}
+      HF_HUB_DISABLE_XET: ${HF_HUB_DISABLE_XET:-1}
+      HF_HUB_DOWNLOAD_TIMEOUT: ${HF_HUB_DOWNLOAD_TIMEOUT:-300}
+      HF_HUB_ETAG_TIMEOUT: ${HF_HUB_ETAG_TIMEOUT:-1800}
     depends_on:
       workspace-init:
         condition: service_completed_successfully
@@ -146,6 +189,7 @@ services:
       PRINTABLE_RENDER_WORKER_HOST: render-worker
       PRINTABLE_CAD_ENDPOINT: http://cad-worker:8001
       PRINTABLE_SLICER_ENDPOINT: http://slicer-worker:8003
+      PRINTABLE_RECON_ENDPOINT: ${PRINTABLE_RECON_IMAGE:+http://recon-worker:8004}
     depends_on:
       blender:
         condition: service_healthy
@@ -160,12 +204,17 @@ networks:
   control:
     internal: true
   frontend: {}
+  model-downloads: {}
   printers:
     name: ${PRINTABLE_OBICO_NETWORK:-printable-printers}
     internal: true
 
 volumes:
   workspace: {}
+  trellis-models: {}
+  trellis-scratch: {}
+  compile-cache: {}
+  geometry-models: {}
 
 secrets:
   mcp_bearer:

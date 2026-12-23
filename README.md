@@ -12,12 +12,15 @@ The tutorial produces STL, PNG, BLEND, and MP4 files you can download and inspec
 
 ## Get started
 
-Run Printable on a self-hosted **Linux/amd64 machine with an NVIDIA GPU**.
+Run Printable on a self-hosted **Linux/amd64 machine**. An NVIDIA GPU is
+optional: CAD, modeling and slicing work without one, rendering is slower, and
+generating objects from photographs is unavailable. See
+[what works without a GPU](docs/installation.md#what-works-without-a-gpu).
 You supply a client that supports authenticated streamable HTTP MCP: the
 connection that lets your assistant call the modeling and printing tools.
 No particular model provider or gateway is required by the server.
 
-Follow [installation](docs/installation.md) for the matching images, protected
+Follow [installation](docs/installation.md) for the published images, protected
 credential, and Compose services. Then run from the repository root:
 
 ```sh
