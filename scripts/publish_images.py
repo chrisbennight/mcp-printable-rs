@@ -193,7 +193,7 @@ def main():
         if identity.reference_pattern("pair").fullmatch(reference) is None:
             raise ValueError("release record has an unexpected reference")
         verify_attestation(reference, args.revision, identity)
-        document, _ = inspect_image(reference)
+        document = json.loads(subprocess.check_output(["docker", "image", "inspect", reference], text=True))[0]
         record = publication_record(os.environ, identity, reference, document)
         publish_update_tag(args.revision, reference, identity)
         Path("release-image.txt").write_text(reference + "\n")
