@@ -29,12 +29,34 @@ def validate(candidate, identity):
     return candidate
 
 
+def publication_record(environment, identity, reference, document):
+    """Describe the published release for deployment updaters, bound to this run attempt."""
+    revision = environment["GITHUB_SHA"]
+    repository = identity.repository("pair")
+    tag, _, digest = reference.partition("@")
+    if (not re.fullmatch(r"[0-9a-f]{40}", revision) or tag != repository + ":sha-" + revision[:12]
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+            or identity.source != "https://github.com/" + environment["GITHUB_REPOSITORY"]
+            or (document["Os"], document["Architecture"]) != ("linux", "amd64")
+            or document["Config"]["Labels"].get("org.opencontainers.image.revision") != revision):
+        raise ValueError("published record does not match its source, repository or platform")
+    return {
+        "schema_version": 1, "source_repository": environment["GITHUB_REPOSITORY"],
+        "source_commit": revision, "source_ref": environment["GITHUB_REF"],
+        "workflow": ".github/workflows/ci.yml",
+        "run_id": int(environment["GITHUB_RUN_ID"]), "run_attempt": int(environment["GITHUB_RUN_ATTEMPT"]),
+        "images": [{"repository": repository, "tag": "sha-" + revision, "digest": digest,
+                    "platforms": ["linux/amd64"]}],
+    }
+
+
 def publish(candidate, identity, evidence_directory=None):
     validate(candidate, identity)
     if evidence_directory is None:
         raise ValueError("a release record requires its SBOM and scan evidence")
     revision = candidate["revision"]
     tag = identity.repository("pair") + ":sha-" + revision[:12]
+    full_tag = identity.repository("pair") + ":sha-" + revision
     command = ["docker", "buildx", "build", "--platform", "linux/amd64",
                "--provenance=false", "--push", "--file", "release/Dockerfile",
                "--build-arg", "SOURCE_REVISION=" + revision]
@@ -48,10 +70,13 @@ def publish(candidate, identity, evidence_directory=None):
         shutil.copyfile("release/Dockerfile", context / "Dockerfile")
         shutil.copytree(evidence_directory, context / "evidence")
         command[command.index("--file") + 1] = str(context / "Dockerfile")
-        subprocess.run(command + ["--tag", tag, str(context)], check=True)
-    result = subprocess.check_output(["scripts/registry-manifest-digest", tag], text=True).strip()
+        subprocess.run(command + ["--tag", tag, "--tag", full_tag, str(context)], check=True)
+    result, full_result = (subprocess.check_output(["scripts/registry-manifest-digest", name], text=True).strip()
+                           for name in (tag, full_tag))
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", result):
         raise ValueError("registry returned an invalid release-record digest")
+    if full_result != result:
+        raise ValueError("release-record tags do not name the same image")
     reference = tag + "@" + result
     subprocess.run(["docker", "pull", "--platform", "linux/amd64", reference], check=True)
     document = json.loads(subprocess.check_output(["docker", "image", "inspect", reference], text=True))[0]
