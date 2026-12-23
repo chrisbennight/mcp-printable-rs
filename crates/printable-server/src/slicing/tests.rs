@@ -1,6 +1,23 @@
 use super::*;
 use crate::projects::{CreateParams, ProjectRequest};
-use std::os::unix::fs::PermissionsExt;
+use std::io::Write as _;
+
+/// Write a stand-in program that a test runs straight away. Another process
+/// writes it, because Linux refuses to run a file that is open for writing. If
+/// this process wrote it, a program that another test starts at the same moment
+/// could briefly hold a copy of the open file.
+pub(super) fn write_program(path: &Path, script: impl AsRef<[u8]>) {
+    let mut writer = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = writer.stdin.take().unwrap();
+    input.write_all(script.as_ref()).unwrap();
+    drop(input);
+    assert!(writer.wait().unwrap().success());
+}
 
 pub(super) fn fixture(root: &Path, delay: bool) -> Arc<SliceWorker> {
     let workspace = Arc::new(Workspace::open(Some(root), None).unwrap());
@@ -65,8 +82,7 @@ pub(super) fn fixture(root: &Path, delay: bool) -> Arc<SliceWorker> {
             root.join("slicer-argv.json").to_str().unwrap()
         )
     };
-    std::fs::write(&binary, script).unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_program(&binary, script);
     Arc::new(SliceWorker::new(
         workspace,
         Profiles::load(&profiles).unwrap(),
@@ -153,7 +169,7 @@ async fn successful_native_exit_retains_collision_findings_and_output_identities
         ("Metadata/plate_1.gcode", gcode),
     ]);
     std::fs::write(directory.path().join("fixture.3mf"), package).unwrap();
-    std::fs::write(
+    write_program(
         &worker.binary,
         r#"#!/usr/bin/python3
 import pathlib,shutil,sys
@@ -167,8 +183,7 @@ shutil.copyfile(root/'fixture.gcode',output/'plate_1.gcode')
  {"class":"slicing_warning_non_critical","plate_id":1,"text":"It seems object /private/staging/a.stl has large overhangs. Please re-orient the object or enable support generation."}],
  "sliced_plates":[{"id":1,"warning_message":"It seems object /private/staging/a.stl has large overhangs. Please re-orient the object or enable support generation."}]}''')
 "#,
-    )
-    .unwrap();
+    );
     let mut request = params();
     request.clearance.initial_position = Some(preflight::InitialPosition {
         position_mm: [0.; 3],
@@ -311,11 +326,10 @@ async fn readiness_verifies_the_native_interface_profiles_and_busy_state() {
     use crate::worker_health::CapabilityState;
     let directory = tempfile::tempdir().unwrap();
     let worker = fixture(directory.path(), false);
-    std::fs::write(
+    write_program(
         &worker.binary,
         "#!/bin/sh\nprintf 'OrcaSlicer-2.5.4:\\n--slice --export-3mf\\n'\n",
-    )
-    .unwrap();
+    );
     let startup = worker.probe_engine().await;
     assert_eq!(startup.state, CapabilityState::Ready);
     assert_eq!(startup.profile_counts.unwrap().printer, 1);
@@ -327,7 +341,7 @@ async fn readiness_verifies_the_native_interface_profiles_and_busy_state() {
         "#!/bin/sh\nprintf 'different interface\\n'\n",
         "#!/bin/sh\nprintf 'OrcaSlicer-2.5.41:\\n--slice --export-3mf\\n'\n",
     ] {
-        std::fs::write(&worker.binary, script).unwrap();
+        write_program(&worker.binary, script);
         assert_eq!(
             worker.probe_engine().await.state,
             CapabilityState::Incompatible
@@ -483,7 +497,7 @@ async fn native_refusals_and_crashes_are_reported_plainly() {
     ] {
         let directory = tempfile::tempdir().unwrap();
         let worker = fixture(directory.path(), false);
-        std::fs::write(&worker.binary, script).unwrap();
+        write_program(&worker.binary, script);
         worker.prepare(params()).await.unwrap();
         let state = terminal(&worker).await;
         assert_eq!(state["status"], "failed");
@@ -716,8 +730,7 @@ fn fake_preview(root: &Path, delay: f64) -> Vec<u8> {
         png = base64::engine::general_purpose::STANDARD.encode(&png),
     );
     let binary = root.join("fake-slicer");
-    std::fs::write(&binary, script).unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_program(&binary, script);
     png
 }
 
