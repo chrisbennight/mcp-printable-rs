@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Start the photograph worker without checkpoints, a depth model or an object
-# model and check that it is healthy, reports itself not ready, and names every
-# missing file.
+# Start the photograph worker as compose.yaml does without a GPU, but without
+# checkpoints, a depth model or an object model. Check that it is healthy,
+# reports itself not ready, names every missing file, and refuses an object at once.
 set -euo pipefail
 image="${1:?usage: smoke-recon-worker <image>}"
 name="printable-recon-smoke-$$"
@@ -12,6 +12,7 @@ docker run --detach --name "$name" --network none --read-only --cap-drop ALL \
   --tmpfs /tmp:rw,size=256m,uid=10001,gid=10001,mode=1770 \
   --tmpfs /workspace:rw,size=64m,uid=10001,gid=10001,mode=0770 \
   --env PRINTABLE_WORKSPACE_ROOT=/workspace \
+  --env PRINTABLE_RECON_DEVICE=cpu \
   "$image" >/dev/null
 for _ in $(seq 1 30); do
   if docker exec "$name" /usr/local/bin/printable-recon-worker --healthcheck >/dev/null 2>&1; then
@@ -27,6 +28,11 @@ body="$(head -n 1 <<<"$readiness")"
 for file in mica.tar SMIRK_em1.pt deca_model.tar uv_face_eye_mask.png manifest.json pipeline.json; do
   grep -q "$file" <<<"$body" || { echo "readiness does not name $file: $body" >&2; exit 1; }
 done
+refusal="$(docker exec "$name" curl --silent --show-error --max-time 5 \
+  --header 'Content-Type: application/json' \
+  --data '{"image":"photo.jpg","mesh_path":"object.stl","model":"pixal3d"}' \
+  http://127.0.0.1:8004/object)"
+grep -q "needs an NVIDIA GPU" <<<"$refusal" || { echo "an object was not refused without a GPU: $refusal" >&2; exit 1; }
 # The image carries its own MediaPipe models, so readiness never names them.
 if grep -q -e "landmarker" -e "segmenter" <<<"$body"; then
   echo "the image lacks a bundled MediaPipe model: $body" >&2

@@ -957,14 +957,14 @@ mod tests {
         ("photo_read", 847, 0),
         ("library", 1_583, 0),
         ("library_read", 1_335, 0),
-        ("artifact", 4_068, 0),
+        ("artifact", 4_138, 0),
         ("artifact_read", 2_273, 0),
     ];
     /// Characters in one tool's description.
     const DESCRIPTION_BUDGET: usize = 600;
     /// Bytes of every advertised tool entry together: names, descriptions,
     /// annotations and schemas.
-    const CATALOG_BUDGET: usize = 205_990;
+    const CATALOG_BUDGET: usize = 206_060;
 
     #[test]
     fn advertised_contracts_stay_within_their_size_budgets() {

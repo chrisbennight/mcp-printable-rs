@@ -11,7 +11,7 @@ generated: Pixal3D's colour stages are never run, because a single-colour
 print does not need them and skipping them saves time and memory.
 
 The action runs in the optional photograph worker, the same service that
-estimates depth and reconstructs FLAME heads, on its GPU. The `object` action
+estimates depth and reconstructs FLAME heads, but needs a GPU. The `object` action
 runs while the worker reports a usable Pixal3D model or a configured
 [TRELLIS.2 runtime](#trellis2). A request for a model the worker has not
 reported ready, including the default `pixal3d` on a worker with only
@@ -268,11 +268,10 @@ worker also reuses byte-identical DINOv3 and BiRefNet files from an existing
 `PRINTABLE_RECON_OBJECT_MODEL` mount, copying and verifying them into its cache.
 It never downloads Python code at run time.
 
-[compose.photo.yaml](../compose.photo.yaml) is an optional overlay for the
-standard installation. Set `PRINTABLE_RECON_IMAGE` to the matching immutable
-reconstruction image from the same release record as the other services, then
-use `docker compose -f compose.yaml -f compose.photo.yaml up -d`. The overlay
-provides disk-backed named volumes (including the photograph analysis model
+[Add the photograph worker](installation.md#add-the-photograph-worker) to the
+standard installation, using the immutable reconstruction image from the same
+release record as the other services. It
+has disk-backed named volumes (including the photograph analysis model
 cache, which enables `photo.analyze` and `photo.relief`), download egress,
 8 CPUs and a 24 GiB memory
 limit with no additional swap; set `PRINTABLE_RECON_MEMORY` (for example `32g`)
@@ -483,11 +482,10 @@ services:
       - ./pixal3d:/models/pixal3d:ro
 ```
 
-Object generation needs a CUDA GPU: give the worker container one, as the
-GPU reservation in [Run the worker](flame-models.md#run-the-worker) does;
-the published image carries PyTorch built for CUDA 13.0. When the worker's device is `auto` and no GPU is visible, a request fails
-with `unavailable` rather than running for hours on the processor; setting
-`PRINTABLE_RECON_DEVICE` to `cpu` forces the processor.
+Object generation needs an NVIDIA GPU; [give the installation
+one](installation.md#use-an-nvidia-gpu). A worker configured for the processor
+(`PRINTABLE_RECON_DEVICE=cpu`) refuses every object request at once with
+`unavailable`, and `status` lists the limit under `gpu.limits`.
 
 The worker writes the STL to its temporary directory before committing it to
 the workspace, so give `/tmp` room for the largest mesh you expect. Each

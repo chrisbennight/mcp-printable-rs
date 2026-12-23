@@ -200,9 +200,13 @@ struct StatParams {
 struct WriteParams {
     /// Destination path under the workspace.
     path: String,
-    /// Artifact bytes, base64-encoded. Decoded size capped at 1 MiB; stream
-    /// larger artifacts with `write_begin`/`write_chunk`/`write_commit`.
-    data_base64: String,
+    /// File content as plain text, such as a script. Give this or `data_base64`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    /// File content as base64, for binary files. At most 1 MiB decoded; send
+    /// larger files with `upload_begin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    data_base64: Option<String>,
     /// Replace an existing artifact at `path` (default: refuse).
     #[serde(default)]
     overwrite: bool,
@@ -1901,7 +1905,7 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "printable_workspace_write",
-        description: "Atomically write a small supported base64 artifact (up to 1 MiB decoded); stream larger artifacts with write_begin/write_chunk/write_commit. The .printable namespace is reserved for internal service state.",
+        description: "Atomically write a small supported artifact from text or base64 (up to 1 MiB decoded); stream larger artifacts with write_begin/write_chunk/write_commit. The .printable namespace is reserved for internal service state.",
         schema: schema_of::<WriteParams>,
         annotations: write_annotations,
     },
@@ -6283,7 +6287,18 @@ async fn write_artifact(workspace: Arc<Workspace>, p: WriteParams) -> Result<Val
     // the whole base64 body per in-flight request, so bounding it keeps a burst
     // of concurrent writes from retaining an unbounded aggregate; larger
     // artifacts stream through write_begin/write_chunk/write_commit.
-    let bytes = decode_bounded(&p.data_base64)?;
+    let bytes = match (p.text, p.data_base64) {
+        (Some(text), None) if text.len() > CHUNK_MAX_DECODED => {
+            return Err(ToolError::PayloadTooLarge(CHUNK_MAX_DECODED));
+        }
+        (Some(text), None) => text.into_bytes(),
+        (None, Some(data_base64)) => decode_bounded(&data_base64)?,
+        _ => {
+            return Err(ToolError::Validation(
+                "give exactly one of text or data_base64".into(),
+            ));
+        }
+    };
     // Write + fsync off the async workers.
     let meta = blocking(move || {
         workspace
@@ -6310,6 +6325,53 @@ fn decode_bounded(data_base64: &str) -> Result<Vec<u8>, ToolError> {
         return Err(ToolError::PayloadTooLarge(CHUNK_MAX_DECODED));
     }
     Ok(bytes)
+}
+
+/// What this installation cannot do, or does slowly, because a service runs
+/// without a GPU. `limits` covers only the services reported as `processor`;
+/// one that has not answered, or picks its device itself, is `unknown`.
+fn gpu_report(blender: Option<&str>, photo: Option<Option<&str>>) -> Value {
+    let place = |device: Option<&str>, gpu: &str, cpu: &str| match device {
+        Some(device) if device.eq_ignore_ascii_case(gpu) => "gpu",
+        Some(device) if device.eq_ignore_ascii_case(cpu) => "processor",
+        _ => "unknown",
+    };
+    let blender = place(blender, "OPTIX", "CPU");
+    let photo = photo.map_or("not_configured", |device| place(device, "cuda", "cpu"));
+    let mut limits = Vec::new();
+    let mut limit = |feature: &str, state: &str, reason: &str| {
+        limits.push(json!({"feature": feature, "state": state, "reason": reason}));
+    };
+    if blender == "processor" {
+        limit(
+            "EEVEE renders and native viewport captures",
+            "slow",
+            "graphics are drawn in software; time grows with image size and sample count",
+        );
+        limit(
+            "CYCLES renders",
+            "slow",
+            "rays are traced on the processor; use a smaller image or fewer samples",
+        );
+    }
+    if photo == "processor" {
+        limit(
+            "photo.object",
+            "unavailable",
+            "Pixal3D and TRELLIS.2 need an NVIDIA GPU",
+        );
+        limit(
+            "MoGe-3 models in photo.analyze and photo.relief",
+            "unavailable",
+            "MoGe-3 needs an NVIDIA GPU; the default models run on the processor",
+        );
+        limit(
+            "photo.depth, and normals in photo.analyze and photo.relief",
+            "slow",
+            "Marigold V2 takes minutes; for depth alone use photo.analyze",
+        );
+    }
+    json!({"blender": blender, "photograph_worker": photo, "limits": limits})
 }
 
 /// Probe capabilities without waiting behind active Blender work. A downed
@@ -6381,6 +6443,11 @@ async fn status(
         blender_json["compatibility_warning"] = json!(warning);
     }
 
+    let photo_device = settings.recon.as_ref().map(|recon| recon.device());
+    let gpu = gpu_report(
+        blender_json["render_device"].as_str(),
+        photo_device.as_ref().map(|device| device.as_deref()),
+    );
     let openscad = scad.binary();
     let ws = workspace.status();
     let render_jobs = match jobs {
@@ -6408,6 +6475,7 @@ async fn status(
             "path": "/mcp",
         },
         "blender": blender_json,
+        "gpu": gpu,
         "openscad": {
             "available": openscad.is_some(),
             "binary": openscad.map(|p| p.display().to_string()),

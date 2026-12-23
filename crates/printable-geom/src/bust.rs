@@ -10,7 +10,7 @@
 //! optional plinth is added below, and the result can be hollowed with drain
 //! holes through the base.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use manifold_csg::{Manifold, MeshGL64, MeshGL64Options};
 use parry3d_f64::mass_properties::details::trimesh_signed_volume_and_center_of_mass;
@@ -70,10 +70,22 @@ const NECK_EXTENSION_SHARE: f64 = 0.15;
 const SHOULDER_HEIGHT_SHARE: f64 = 0.35;
 const SHOULDER_WIDTH_SHARE: f64 = 1.6;
 const SHOULDER_DEPTH_SHARE: f64 = 0.9;
-/// The shoulders' top edge is this share of their height above their base,
-/// and their top is the neck's section reduced to this share of its size.
-const SHOULDER_LINE_SHARE: f64 = 0.6;
+/// The shoulders reach their full size this share of their height above their
+/// base, and must hold the neck's section reduced to this share of its size.
+const SHOULDER_LINE_SHARE: f64 = 0.4;
 const SHOULDER_TOP_SHARE: f64 = 0.9;
+/// Most rows of facets on the slope from the neck to the shoulders, and
+/// directions around the neck in which its outline is measured.
+const SHOULDER_ROWS: u32 = 32;
+const OUTLINE_DIRECTIONS: usize = 3600;
+/// Averages around the neck's outline reach this many directions to each side.
+const WIDENING_WINDOW: usize = 150;
+const EVEN_WINDOW: usize = 30;
+/// Shoulders are built this far below the base before it is cut.
+const BASE_ALLOWANCE_MM: f64 = 1.0;
+/// Points of the neck's outline closer together than this share of the
+/// stretched band's height share a column of facets on the shoulders.
+const SHARED_COLUMN_SHARE: f64 = 0.5;
 /// Unsized shoulders are at least this share of the neck's span across, which
 /// holds any section of that span reduced to their top's share.
 const SHOULDER_NECK_SHARE: f64 = 1.3;
@@ -170,7 +182,7 @@ pub struct BustRequest {
 pub enum BodyKind {
     /// The neck continued down along its own direction.
     ExtendedNeck,
-    /// A block of chest and shoulders below the neck.
+    /// A chest and shoulders below the neck.
     Shoulders,
 }
 
@@ -827,7 +839,10 @@ fn prepare_at(request: &BustRequest, minimum_edge: f64) -> Result<Prepared, Geom
     }
     let (solid, hollow) = match request.hollow {
         Some(hollow) => {
-            let budget = request.max_triangles.saturating_sub(solid.num_tri());
+            // A cavity always gets half its share. A bust that is then over the
+            // limit is tried again with a coarser outside.
+            let spare = request.max_triangles.saturating_sub(solid.num_tri());
+            let budget = spare.max((request.max_triangles - surface_limit) / 2);
             let (solid, report) = hollow_out(solid, hollow, budget)?;
             (solid, Some(report))
         }
@@ -973,8 +988,7 @@ fn join_parts(
 /// tall, down to the build plate, so the body begins with the neck's own
 /// surface and no join. An extended neck follows the neck's lean as far as
 /// the bust still stands on its foot, or on the plinth that will be added;
-/// shoulders are centred under the neck's base, with the neck inside them
-/// straight.
+/// shoulders replace the band and are centred under the neck's base.
 fn add_body(
     head: Manifold,
     body: Body,
@@ -1009,6 +1023,8 @@ fn add_body(
     // the band: each side's map is affine and the two meet at the band's top,
     // so the surface stays closed and never crosses itself.
     let split = split_at_height(&mesh_from(&head), band);
+    let outlines = [band, 2.0 * band].map(|z| outline_radii(&head.slice_at_z(z), base));
+    let (mut width_mm, mut depth_mm) = (None, None);
     drop(head);
     let stretched = |lean: [f64; 2]| {
         let mut mesh = split.clone();
@@ -1025,7 +1041,45 @@ fn add_body(
         mesh
     };
     let mesh = match body.kind {
-        BodyKind::Shoulders => stretched([0.0; 2]),
+        BodyKind::Shoulders => {
+            let span = |axis: usize| {
+                let values = section.iter().flatten().map(|point| point[axis]);
+                values.clone().fold(f64::NEG_INFINITY, f64::max)
+                    - values.fold(f64::INFINITY, f64::min)
+            };
+            // Unsized, the shoulders are shares of the head, and always wide
+            // enough to hold the neck.
+            let width = body
+                .width_mm
+                .unwrap_or((SHOULDER_WIDTH_SHARE * size[0]).max(SHOULDER_NECK_SHARE * span(0)));
+            let depth = body
+                .depth_mm
+                .unwrap_or((SHOULDER_DEPTH_SHARE * size[1]).max(SHOULDER_NECK_SHARE * span(1)));
+            // Shoulders that cannot contain most of the neck would narrow
+            // below it, so they are refused.
+            let inside = |point: &[f64; 2]| {
+                ((point[0] - base[0]) / (width / 2.0)).hypot((point[1] - base[1]) / (depth / 2.0))
+                    * SHOULDER_TOP_SHARE
+                    <= 1.0
+            };
+            if !section.iter().flatten().all(inside) {
+                return Err(GeometryError::InvalidOptions(format!(
+                    "shoulders {width:.1} by {depth:.1} mm cannot hold the neck, which is {:.1} by {:.1} mm across; make them wider and deeper",
+                    span(0),
+                    span(1)
+                )));
+            }
+            (width_mm, depth_mm) = (Some(width), Some(depth));
+            let joint = (band + height, SHOULDER_LINE_SHARE * height);
+            shoulders(
+                &stretched([0.0; 2]),
+                base,
+                [width, depth],
+                joint,
+                (&outlines, band),
+                edge,
+            )
+        }
         // The lean moves the foot back while the head's weight stays where it
         // is, so the neck takes the most lean that leaves the bust standing
         // firmly, or the steadiest if none does.
@@ -1055,74 +1109,11 @@ fn add_body(
         .flatten()
         .map(|&index| u64::from(index))
         .collect();
-    let neck = Manifold::from_mesh_f64(&flat, 3, &indices)
-        .map_err(|error| GeometryError::Kernel(format!("stretching the neck failed: {error}")))?;
-    let (solid, width, depth) = match body.kind {
-        BodyKind::ExtendedNeck => (neck, None, None),
-        BodyKind::Shoulders => {
-            let span = |axis: usize| {
-                let values = section.iter().flatten().map(|point| point[axis]);
-                values.clone().fold(f64::NEG_INFINITY, f64::max)
-                    - values.fold(f64::INFINITY, f64::min)
-            };
-            // Unsized, the shoulders are shares of the head, and always wide
-            // enough to hold the neck.
-            let width = body
-                .width_mm
-                .unwrap_or((SHOULDER_WIDTH_SHARE * size[0]).max(SHOULDER_NECK_SHARE * span(0)));
-            let depth = body
-                .depth_mm
-                .unwrap_or((SHOULDER_DEPTH_SHARE * size[1]).max(SHOULDER_NECK_SHARE * span(1)));
-            let centre = base;
-            let segments = circle_segments(width.max(depth) / 2.0);
-            let ring = |z: f64| {
-                (0..segments).map(move |index| {
-                    let angle = std::f64::consts::TAU * f64::from(index) / f64::from(segments);
-                    [
-                        centre[0] + width / 2.0 * angle.cos(),
-                        centre[1] + depth / 2.0 * angle.sin(),
-                        z,
-                    ]
-                })
-            };
-            // The block's top is the neck's section, a little smaller and a
-            // band below the head, but no more than a quarter of the block's
-            // height, so that it lies inside the stretched neck, above the
-            // plate, and its sides cross the neck's rather than meeting them.
-            let top = height - band.min(0.25 * height);
-            let crown: Vec<[f64; 3]> = section
-                .iter()
-                .flatten()
-                .map(|point| {
-                    [
-                        base[0] + SHOULDER_TOP_SHARE * (point[0] - base[0]),
-                        base[1] + SHOULDER_TOP_SHARE * (point[1] - base[1]),
-                        top,
-                    ]
-                })
-                .collect();
-            // Shoulders that cannot contain that top would be wider at the
-            // top than their stated size, so they are refused.
-            let inside = |point: &[f64; 3]| {
-                ((point[0] - centre[0]) / (width / 2.0)).powi(2)
-                    + ((point[1] - centre[1]) / (depth / 2.0)).powi(2)
-                    <= 1.0
-            };
-            if !crown.iter().all(inside) {
-                return Err(GeometryError::InvalidOptions(format!(
-                    "shoulders {width:.1} by {depth:.1} mm cannot hold the neck, which is {:.1} by {:.1} mm across; make them wider and deeper",
-                    span(0),
-                    span(1)
-                )));
-            }
-            let points: Vec<[f64; 3]> = crown
-                .into_iter()
-                .chain(ring(SHOULDER_LINE_SHARE * height))
-                .chain(ring(0.0))
-                .collect();
-            let block = Manifold::hull_pts(&points);
-            (neck.union(&block), Some(width), Some(depth))
-        }
+    let solid = Manifold::from_mesh_f64(&flat, 3, &indices)
+        .map_err(|error| GeometryError::Kernel(format!("adding the body failed: {error}")))?;
+    let solid = match body.kind {
+        BodyKind::ExtendedNeck => solid,
+        BodyKind::Shoulders => solid.trim_by_plane([0.0, 0.0, 1.0], 0.0),
     };
     solid
         .status()
@@ -1132,11 +1123,194 @@ fn add_body(
         BodyReport {
             kind: body.kind,
             height_mm: height,
-            width_mm: width,
-            depth_mm: depth,
+            width_mm,
+            depth_mm,
             lean_degrees: neck_lean[0].hypot(neck_lean[1]).atan().to_degrees(),
         },
     ))
+}
+
+/// Replace what `bust` has below `joint` with shoulders `size` across. The
+/// neck's outline at the joint is carried down in rows, each point moving
+/// away from the neck's `centre` along its own direction: down to `line` it
+/// curves from the neck's own radius and slope to an ellipse, and below that
+/// it falls straight. `outlines` are the neck's radii at the joint and
+/// `apart` above it. The surface ends a little below z = 0, closed by a fan
+/// that may fold, for the caller to cut away.
+fn shoulders(
+    bust: &TriangleMesh,
+    centre: [f64; 2],
+    size: [f64; 2],
+    (joint, line): (f64, f64),
+    (outlines, apart): (&[Vec<f64>; 2], f64),
+    edge: f64,
+) -> TriangleMesh {
+    let drop = joint - line;
+    let reach = size[0].max(size[1]) / 2.0;
+    // Rows are no closer together than two of the head's own facets.
+    let rows = ((drop.hypot(reach) / (2.0 * edge)).ceil() as u32).clamp(1, SHOULDER_ROWS);
+    // The neck's widening just above the joint, averaged around it.
+    let [neck, above] = outlines
+        .each_ref()
+        .map(|radii| averaged(radii, WIDENING_WINDOW));
+    let widening: Vec<f64> = neck
+        .iter()
+        .zip(&above)
+        .map(|(a, b)| (a - b) / apart)
+        .collect();
+    let even = averaged(&outlines[0], EVEN_WINDOW);
+    let mut vertices = bust.vertices.clone();
+    let mut triangles: Vec<[u32; 3]> = bust
+        .triangles
+        .iter()
+        .filter(|triangle| {
+            triangle
+                .iter()
+                .all(|&index| vertices[index as usize][2] >= joint)
+        })
+        .copied()
+        .collect();
+    let edges: HashSet<(u32, u32)> = triangles
+        .iter()
+        .flat_map(|&[a, b, c]| [(a, b), (b, c), (c, a)])
+        .collect();
+    let rim: BTreeMap<u32, u32> = edges
+        .iter()
+        .filter(|(a, b)| !edges.contains(&(*b, *a)))
+        .map(|&(a, b)| (b, a))
+        .collect();
+    // Points of the rim closer together than this share a column, as the
+    // needles between them could not be told apart in an STL.
+    let nearest = SHARED_COLUMN_SHARE * apart;
+    let mut leaders: HashMap<u32, u32> = HashMap::new();
+    for &first in rim.keys() {
+        let (mut point, mut leader) = (first, first);
+        while !leaders.contains_key(&point) {
+            let gap = |to: u32| norm(sub(vertices[point as usize], vertices[to as usize]));
+            if gap(leader) >= nearest {
+                leader = if gap(first) < nearest { first } else { point };
+            }
+            leaders.insert(point, leader);
+            point = rim.get(&point).copied().unwrap_or(first);
+        }
+    }
+    let middle = vertices.len() as u32;
+    vertices.push([centre[0], centre[1], -BASE_ALLOWANCE_MM]);
+    let mut add_column = |[x, y]: [f64; 2]| {
+        let column = vertices.len() as u32;
+        let turn = (y.atan2(x) / std::f64::consts::TAU).rem_euclid(1.0) * OUTLINE_DIRECTIONS as f64;
+        let at = |radii: &[f64]| {
+            let (before, share) = (turn as usize, turn.fract());
+            let next = radii[(before + 1) % OUTLINE_DIRECTIONS];
+            (1.0 - share) * radii[before % OUTLINE_DIRECTIONS] + share * next
+        };
+        // Facets at the joint are uneven; the first rows leave that behind.
+        let even = at(&even);
+        let from = x.hypot(y);
+        let to = from / (2.0 * x / size[0]).hypot(2.0 * y / size[1]);
+        // The curve never turns back on its way out, and leans inward no
+        // more than a neck may.
+        let steepest = MAX_LEAN_DEGREES.to_radians().tan();
+        let widening = at(&widening)
+            .min(3.0 * (to - from).max(0.0) / drop)
+            .max(-steepest);
+        for row in 1..=rows + 1 {
+            let share = (f64::from(row) / f64::from(rows)).min(1.0);
+            let from = from + (even - from) * (4.0 * share).min(1.0);
+            let radius = from
+                + (to - from) * share * share * (3.0 - 2.0 * share)
+                + widening * drop * share * (1.0 - share) * (1.0 - share);
+            let z = if row > rows {
+                -BASE_ALLOWANCE_MM
+            } else {
+                joint - share * drop
+            };
+            let scale = radius / x.hypot(y);
+            vertices.push([centre[0] + scale * x, centre[1] + scale * y, z]);
+        }
+        column
+    };
+    let columns: HashMap<u32, ([f64; 2], u32)> = rim
+        .keys()
+        .filter(|&point| leaders[point] == *point)
+        .map(|&start| {
+            let [x, y, _] = bust.vertices[start as usize];
+            let from = [x - centre[0], y - centre[1]];
+            (start, (from, add_column(from)))
+        })
+        .collect();
+    for (a, b) in rim {
+        let [(from, left), (to, right)] = [a, b].map(|point| columns[&leaders[&point]]);
+        triangles.push([a, b, right]);
+        if left == right {
+            continue;
+        }
+        // Extra columns straight ahead, behind and to the sides give the
+        // ellipse its full width and depth however far apart the rest are.
+        let mut stops: Vec<f64> = (0..2)
+            .filter(|&axis| from[axis] * to[axis] < 0.0)
+            .map(|axis| from[axis] / (from[axis] - to[axis]))
+            .collect();
+        stops.sort_by(f64::total_cmp);
+        let mut columns: Vec<u32> = stops
+            .iter()
+            .map(|share| {
+                add_column([0, 1].map(|axis| from[axis] + share * (to[axis] - from[axis])))
+            })
+            .collect();
+        columns.insert(0, left);
+        columns.push(right);
+        for pair in columns.windows(2) {
+            let [left, right] = [pair[0], pair[1]];
+            triangles.push([a, right, left]);
+            for row in 0..rows {
+                let [left, right] = [left + row, right + row];
+                triangles.push([left, right, right + 1]);
+                triangles.push([left, right + 1, left + 1]);
+            }
+            triangles.push([left + rows, right + rows, middle]);
+        }
+    }
+    TriangleMesh {
+        vertices,
+        triangles,
+    }
+}
+
+/// The mean of each value and `window` neighbours to each side, around a circle.
+fn averaged(values: &[f64], window: usize) -> Vec<f64> {
+    let count = values.len();
+    (0..count)
+        .map(|index| {
+            let around = index + count - window..=index + count + window;
+            around.map(|at| values[at % count]).sum::<f64>() / (2 * window + 1) as f64
+        })
+        .collect()
+}
+
+/// The distance from `centre` to the outermost outline of a cross-section in
+/// each of evenly spaced directions.
+fn outline_radii(section: &[Vec<[f64; 2]>], centre: [f64; 2]) -> Vec<f64> {
+    let edges = section
+        .iter()
+        .flat_map(|ring| ring.iter().zip(ring.iter().cycle().skip(1)));
+    let mut radii = vec![0.0_f64; OUTLINE_DIRECTIONS];
+    let step = std::f64::consts::TAU / OUTLINE_DIRECTIONS as f64;
+    for (a, b) in edges {
+        let [a, b] = [a, b].map(|point| [point[0] - centre[0], point[1] - centre[1]]);
+        let cross = a[0] * b[1] - b[0] * a[1];
+        let sweep = cross.atan2(a[0] * b[0] + a[1] * b[1]);
+        let from = a[1].atan2(a[0]) + sweep.min(0.0);
+        for index in (from / step).ceil() as i64..=((from + sweep.abs()) / step).floor() as i64 {
+            let (sin, cos) = (index as f64 * step).sin_cos();
+            let across = cos * (b[1] - a[1]) - sin * (b[0] - a[0]);
+            if across != 0.0 {
+                let radius = &mut radii[index.rem_euclid(OUTLINE_DIRECTIONS as i64) as usize];
+                *radius = radius.max(cross / across);
+            }
+        }
+    }
+    radii
 }
 
 /// The tangent of the angle by which a bust standing on z = 0 can be tilted
@@ -4005,6 +4179,75 @@ mod tests {
             })
             .fold(f64::INFINITY, f64::min);
         reach.atan2(z).to_degrees()
+    }
+
+    #[test]
+    fn shoulders_curve_out_of_the_neck_without_a_ledge() {
+        let mut bust = request(1.0, 1_000_000);
+        bust.body = body(BodyKind::Shoulders, Some(20.0));
+        let (mesh, report) = prepare_bust(&bust).unwrap();
+        assert!(validated(&mesh).solid_geometry);
+        let width_mm = report.body.unwrap().width_mm.unwrap();
+        let solid = Manifold::from_mesh_f64(
+            &mesh.vertices.concat(),
+            3,
+            &mesh
+                .triangles
+                .concat()
+                .iter()
+                .map(|&at| at.into())
+                .collect::<Vec<u64>>(),
+        )
+        .unwrap();
+        let widths: Vec<f64> = (0..24)
+            .map(|z| {
+                let section = solid.slice_at_z(f64::from(z) + 0.5);
+                let values = section.iter().flatten().map(|point| point[0]);
+                values.clone().fold(f64::NEG_INFINITY, f64::max)
+                    - values.fold(f64::INFINITY, f64::min)
+            })
+            .collect();
+        assert!((widths[0] - width_mm).abs() < 0.1, "{widths:?}");
+        // The slope changes gradually from each millimetre to the next.
+        for three in widths.windows(3) {
+            let turn = three[0] - 2.0 * three[1] + three[2];
+            assert!(turn.abs() < 0.8, "{turn}: {widths:?}");
+        }
+    }
+
+    #[test]
+    fn shoulders_have_their_stated_size_whatever_the_facets() {
+        for (edge, width, depth) in [(5.0, 150.0, 30.0), (2.0, 30.0, 150.0)] {
+            let mut bust = request(edge, 1_000_000);
+            bust.body = body(BodyKind::Shoulders, Some(20.0)).map(|body| Body {
+                width_mm: Some(width),
+                depth_mm: Some(depth),
+                ..body
+            });
+            let (mesh, _) = prepare_bust(&bust).unwrap();
+            for (axis, stated) in [width, depth].into_iter().enumerate() {
+                let foot = mesh.vertices.iter().filter(|vertex| vertex[2] < 1e-6);
+                let values = foot.map(|vertex| vertex[axis]);
+                let across = values.clone().fold(f64::NEG_INFINITY, f64::max)
+                    - values.fold(f64::INFINITY, f64::min);
+                assert!((across - stated).abs() < 0.01, "{across} not {stated}");
+            }
+        }
+    }
+
+    #[test]
+    fn shoulders_leave_triangles_for_a_cavity() {
+        for limit in [10_000, 20_000] {
+            let mut bust = request(0.5, limit);
+            bust.body = body(BodyKind::Shoulders, None);
+            bust.hollow = Some(Hollow {
+                wall_mm: 4.0,
+                drain_diameter_mm: 3.0,
+            });
+            let (mesh, _) = prepare_bust(&bust).unwrap();
+            assert!(validated(&mesh).solid_geometry);
+            assert!(mesh.triangles.len() <= limit);
+        }
     }
 
     #[test]

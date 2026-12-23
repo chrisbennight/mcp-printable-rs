@@ -5,7 +5,7 @@ Automated CI and an agent running the tutorial are useful regression evidence,
 but neither substitutes for this trial.
 
 Ask a person who has not worked on Printable to use the README and installation
-guide on a clean supported Linux/amd64 NVIDIA host. Let them identify confusing
+guide on a clean Linux/amd64 host, with or without an NVIDIA GPU. Let them identify confusing
 steps before providing maintainer help. Record the exact source revision or
 image pair, GPU/driver, host resources, Docker/Compose versions, client, and
 time spent. Exclude credentials and unrelated personal information.

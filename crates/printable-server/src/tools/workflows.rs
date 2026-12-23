@@ -700,8 +700,9 @@ pub fn refuse_unserved(
             "depth.ready",
         ),
         (_, "object") => (
-            "the photograph worker has no object generator ready",
-            "object.ready",
+            "the photograph worker has no object generator ready, which needs an NVIDIA GPU and \
+             model files",
+            "object.ready and gpu.limits",
         ),
         (_, "analyze" | "relief" | "compare") => (
             "the photograph worker has no photograph geometry models ready",
@@ -1694,6 +1695,8 @@ mod tests {
                 "{action}"
             );
         }
+        let object = refuse_unserved(PHOTO, cold, &json!({"action": "object"})).unwrap_err();
+        assert!(object.to_string().contains("NVIDIA GPU"), "{object}");
         let from_photograph = json!({"action": "relief", "params": {"image": "coin.jpg"}});
         let analyze = refuse_unserved(PHOTO, cold, &from_photograph).unwrap_err();
         assert!(analyze.to_string().contains("analyze.ready"), "{analyze}");
