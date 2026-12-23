@@ -13,14 +13,14 @@ ARG CERTIFI_SHA256=e9b54de76e530bb6cf0ccd036787103acb58fd42ba930ea8bf948ddbaa2f6
 ARG DOCUTILS_WHEEL_URL=https://files.pythonhosted.org/packages/47/c2/147f3302953496a8cd6e4ae53f51b8d1633e684f3bf2f298507a7e9cf5eb/docutils-0.23.2-py3-none-any.whl
 ARG DOCUTILS_SHA256=6a1fd7a2f948c0f79c004e7667a1e33a7bd201c3eacdcdede797bf5d5ac23d57
 # VirtualGL 3.1.5.
-ARG VIRTUALGL_URL=https://api.github.com/repos/VirtualGL/virtualgl/releases/assets/514703793
+ARG VIRTUALGL_URL=https://github.com/VirtualGL/virtualgl/releases/download/3.1.5/virtualgl_3.1.5_amd64.deb
 ARG VIRTUALGL_SHA256=df3f7788ce41b182a47c0d298e5cd6d2d63579522cb41825970b7726e825485e
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
     && rm -rf /var/lib/apt/lists/* \
     && curl --fail --location --proto '=https' --tlsv1.2 \
-       --retry 3 --retry-all-errors --connect-timeout 15 --max-time 600 --retry-max-time 1200 \
+       --retry 8 --retry-all-errors --connect-timeout 15 --max-time 600 --retry-max-time 1200 \
        --output /tmp/blender.tar.xz \
        "https://download.blender.org/release/Blender5.2/blender-${BLENDER_VERSION}-linux-x64.tar.xz" \
     && echo "${BLENDER_SHA256}  /tmp/blender.tar.xz" | sha256sum --check --strict \
@@ -28,15 +28,15 @@ RUN apt-get update \
     && tar --extract --xz --file /tmp/blender.tar.xz \
        --directory /opt/blender --strip-components=1 \
     && curl --fail --location --proto '=https' --tlsv1.2 \
-       --retry 3 --retry-all-errors --connect-timeout 15 --max-time 120 --retry-max-time 300 \
+       --retry 8 --retry-all-errors --connect-timeout 15 --max-time 120 --retry-max-time 600 \
        --output /tmp/urllib3-2.8.0-py3-none-any.whl "${URLLIB3_WHEEL_URL}" \
     && echo "${URLLIB3_SHA256}  /tmp/urllib3-2.8.0-py3-none-any.whl" | sha256sum --check --strict \
     && curl --fail --location --proto '=https' --tlsv1.2 \
-       --retry 3 --retry-all-errors --connect-timeout 15 --max-time 120 --retry-max-time 300 \
+       --retry 8 --retry-all-errors --connect-timeout 15 --max-time 120 --retry-max-time 600 \
        --output /tmp/certifi-2026.10.23-py3-none-any.whl "${CERTIFI_WHEEL_URL}" \
     && echo "${CERTIFI_SHA256}  /tmp/certifi-2026.10.23-py3-none-any.whl" | sha256sum --check --strict \
     && curl --fail --location --proto '=https' --tlsv1.2 \
-       --retry 3 --retry-all-errors --connect-timeout 15 --max-time 120 --retry-max-time 300 \
+       --retry 8 --retry-all-errors --connect-timeout 15 --max-time 120 --retry-max-time 600 \
        --output /tmp/docutils-0.23.2-py3-none-any.whl "${DOCUTILS_WHEEL_URL}" \
     && echo "${DOCUTILS_SHA256}  /tmp/docutils-0.23.2-py3-none-any.whl" | sha256sum --check --strict \
     && /opt/blender/5.2/python/bin/python3.13 -m pip install \
@@ -50,8 +50,7 @@ RUN apt-get update \
        /opt/blender/5.2/python/lib/python3.13/site-packages/setuptools*
 
 RUN curl --fail --location --proto '=https' --tlsv1.2 \
-       --retry 3 --retry-all-errors --connect-timeout 15 --max-time 120 --retry-max-time 300 \
-       --header 'Accept: application/octet-stream' \
+       --retry 8 --retry-all-errors --connect-timeout 15 --max-time 120 --retry-max-time 600 \
        --output /tmp/virtualgl.deb "${VIRTUALGL_URL}" \
     && echo "${VIRTUALGL_SHA256}  /tmp/virtualgl.deb" | sha256sum --check --strict
 

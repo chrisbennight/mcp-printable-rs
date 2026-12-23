@@ -61,9 +61,13 @@ Publication uses the workflow's built-in `GITHUB_TOKEN` with `packages: write`.
 Test jobs have read-only repository permissions. Public package access is a
 registry setting; preserve it when adding packages.
 
-Public GitHub release downloads use the release-asset API with
-`Accept: application/octet-stream`. When updating a tool, update its asset ID,
-version annotation and pinned checksum together.
+Image builds download pinned GitHub release files from their direct release
+addresses, which do not count against GitHub's hourly limit for anonymous API
+requests. When updating one, update its address, version annotation and pinned
+checksum together. Tools that the workflows install on the runner use the
+release-asset API with the workflow token and
+`Accept: application/octet-stream`; for those, update the asset ID, version
+annotation and checksum together.
 
 ## SBOMs and attestations
 

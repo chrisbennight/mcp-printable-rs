@@ -14,22 +14,22 @@ WORKDIR /app
 RUN apt-get update \
  && apt-get install -y --no-install-recommends cmake g++ git curl xz-utils \
  && rm -rf /var/lib/apt/lists/*
-# cargo-auditable 0.7.7, pinned by release asset ID and checksum.
-RUN curl --fail --location --proto '=https' --tlsv1.2 --retry 3 \
-      --header 'Accept: application/octet-stream' \
+# cargo-auditable 0.7.7, pinned by release tag and checksum.
+RUN curl --fail --location --proto '=https' --tlsv1.2 \
+      --retry 8 --retry-all-errors --connect-timeout 15 --max-time 120 --retry-max-time 600 \
       --output /tmp/cargo-auditable.tar.xz \
-      https://api.github.com/repos/rust-secure-code/cargo-auditable/releases/assets/605646432 \
+      https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.7/cargo-auditable-x86_64-unknown-linux-gnu.tar.xz \
  && echo '4c8d3b08c3c34e9f2333367224dbbfb4aab68067698b43de59fe19aded3416dd  /tmp/cargo-auditable.tar.xz' | sha256sum --check --strict \
  && tar -xJf /tmp/cargo-auditable.tar.xz --strip-components=1 -C /usr/local/bin \
       cargo-auditable-x86_64-unknown-linux-gnu/cargo-auditable \
  && rm /tmp/cargo-auditable.tar.xz
 # cargo-chef reduces the workspace manifests to a recipe, so dependencies
 # compile in their own layer and stay reusable while only workspace sources
-# change. Version 0.1.78 is pinned by release asset ID and checksum.
-RUN curl --fail --location --proto '=https' --tlsv1.2 --retry 3 \
-      --header 'Accept: application/octet-stream' \
+# change. Version 0.1.78 is pinned by release tag and checksum.
+RUN curl --fail --location --proto '=https' --tlsv1.2 \
+      --retry 8 --retry-all-errors --connect-timeout 15 --max-time 120 --retry-max-time 600 \
       --output /tmp/cargo-chef.tar.xz \
-      https://api.github.com/repos/LukeMathWalker/cargo-chef/releases/assets/511166776 \
+      https://github.com/LukeMathWalker/cargo-chef/releases/download/v0.1.78/cargo-chef-x86_64-unknown-linux-gnu.tar.xz \
  && echo '70ef940ef90d04d122f0176fdb8d6c39069191b484a1eaa29b327370c2e1c3c0  /tmp/cargo-chef.tar.xz' | sha256sum --check --strict \
  && tar -xJf /tmp/cargo-chef.tar.xz --strip-components=1 -C /usr/local/bin \
       cargo-chef-x86_64-unknown-linux-gnu/cargo-chef \
@@ -105,9 +105,9 @@ RUN apt-get update && apt-get upgrade -y \
 # Extracted modes depend on the AppImage runtime embedded in each build, so the
 # bundle is made readable and traversable for the unprivileged worker explicitly.
 # OrcaSlicer local-2.5.4-9464172.
-RUN curl --fail --location --proto '=https' --tlsv1.2 --retry 3 \
-      --header 'Accept: application/octet-stream' \
-      --output /tmp/orca.AppImage https://api.github.com/repos/chrisbennight/OrcaSlicer/releases/assets/924295819 \
+RUN curl --fail --location --proto '=https' --tlsv1.2 \
+      --retry 8 --retry-all-errors --connect-timeout 15 --max-time 600 --retry-max-time 1200 \
+      --output /tmp/orca.AppImage https://github.com/chrisbennight/OrcaSlicer/releases/download/local-2.5.4-9464172/OrcaSlicer_Linux_AppImage_Ubuntu2404_local-2.5.4-9464172.AppImage \
  && echo '907d9f2163b550dd2525581046acf4712def13542245c5068ea731ca68eb7eda  /tmp/orca.AppImage' | sha256sum --check --strict \
  && chmod 0755 /tmp/orca.AppImage && cd /opt && /tmp/orca.AppImage --appimage-extract >/dev/null \
  && mv squashfs-root orca && rm /tmp/orca.AppImage \
@@ -121,7 +121,8 @@ RUN ln -s ../python/lib/libpython3.12.so.1.0 /opt/orca/lib/orca-runtime/libpytho
 # Orca loads its bundled OPC caches. The worker resolves overrides against the
 # JSON presets from the same source revision in a separate directory.
 RUN orca_source=9464172e6d7798cf6c7a141387b192884994584a \
- && curl --fail --location --proto '=https' --tlsv1.2 --retry 3 \
+ && curl --fail --location --proto '=https' --tlsv1.2 \
+      --retry 8 --retry-all-errors --connect-timeout 15 --max-time 600 --retry-max-time 1200 \
       --output /tmp/orca-source.tar.gz "https://github.com/chrisbennight/OrcaSlicer/archive/${orca_source}.tar.gz" \
  && echo '456838aa80ab38fe722bede8f4dd6577f75c311f7204e37ce98ad5b081622357  /tmp/orca-source.tar.gz' | sha256sum --check --strict \
  && install -d /opt/orca-worker-profiles \
@@ -190,7 +191,9 @@ RUN apt-get update && apt-get upgrade -y \
  && python3 -m venv /opt/build
 COPY recon/requirements.txt /tmp/recon-requirements.txt
 RUN /opt/build/bin/pip install --no-cache-dir --no-deps "$(grep '^numpy==' /tmp/recon-requirements.txt)"
-RUN curl --fail --location --output /tmp/opencv.tar.gz "${OPENCV_SOURCE_URL}" \
+RUN curl --fail --location \
+      --retry 8 --retry-all-errors --connect-timeout 15 --max-time 600 --retry-max-time 1200 \
+      --output /tmp/opencv.tar.gz "${OPENCV_SOURCE_URL}" \
  && echo "${OPENCV_SOURCE_SHA256}  /tmp/opencv.tar.gz" | sha256sum --check \
  && mkdir /tmp/opencv \
  && tar -xzf /tmp/opencv.tar.gz -C /tmp/opencv --strip-components=1 \
@@ -218,10 +221,14 @@ RUN apt-get update && apt-get upgrade -y \
 RUN /opt/recon/bin/pip install --no-cache-dir --index-url "${TORCH_INDEX_URL}" torch==2.14.1 torchvision==0.29.1
 COPY recon/requirements.txt /opt/printable/recon/requirements.txt
 RUN /opt/recon/bin/pip install --no-cache-dir --no-deps -r /opt/printable/recon/requirements.txt
-RUN curl --fail --location --output /opt/printable/recon/face_landmarker.task \
+RUN curl --fail --location \
+      --retry 8 --retry-all-errors --connect-timeout 15 --max-time 120 --retry-max-time 600 \
+      --output /opt/printable/recon/face_landmarker.task \
       https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task \
  && echo '64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff  /opt/printable/recon/face_landmarker.task' | sha256sum --check \
- && curl --fail --location --output /opt/printable/recon/selfie_multiclass_256x256.tflite \
+ && curl --fail --location \
+      --retry 8 --retry-all-errors --connect-timeout 15 --max-time 120 --retry-max-time 600 \
+      --output /opt/printable/recon/selfie_multiclass_256x256.tflite \
       https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite \
  && echo 'c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0  /opt/printable/recon/selfie_multiclass_256x256.tflite' | sha256sum --check
 # BiRefNet's network definition (MIT), for background removal, pinned to a
@@ -229,10 +236,14 @@ RUN curl --fail --location --output /opt/printable/recon/face_landmarker.task \
 # code; its weights are operator-supplied.
 ARG BIREFNET_REVISION=e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4
 RUN mkdir -p /opt/printable/recon/vendor/birefnet \
- && curl --fail --location --output /opt/printable/recon/vendor/birefnet/birefnet.py \
+ && curl --fail --location \
+      --retry 8 --retry-all-errors --connect-timeout 15 --max-time 120 --retry-max-time 600 \
+      --output /opt/printable/recon/vendor/birefnet/birefnet.py \
       "https://huggingface.co/ZhengPeng7/BiRefNet/resolve/${BIREFNET_REVISION}/birefnet.py" \
  && echo '208771ae626f653d64128fbf2d6ac9f8e645c5cc5e286258a73ec3322bbfe5ef  /opt/printable/recon/vendor/birefnet/birefnet.py' | sha256sum --check \
- && curl --fail --location --output /opt/printable/recon/vendor/birefnet/BiRefNet_config.py \
+ && curl --fail --location \
+      --retry 8 --retry-all-errors --connect-timeout 15 --max-time 120 --retry-max-time 600 \
+      --output /opt/printable/recon/vendor/birefnet/BiRefNet_config.py \
       "https://huggingface.co/ZhengPeng7/BiRefNet/resolve/${BIREFNET_REVISION}/BiRefNet_config.py" \
  && echo 'e7b8c2a74f6cea6a59553d517f71d47f2c1d90e670a13416af17c25fe2f3dc52  /opt/printable/recon/vendor/birefnet/BiRefNet_config.py' | sha256sum --check \
  && touch /opt/printable/recon/vendor/birefnet/__init__.py
