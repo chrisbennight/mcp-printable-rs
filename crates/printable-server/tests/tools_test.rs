@@ -1868,6 +1868,74 @@ async fn workspace_write_refuses_overwrite_and_bad_base64() {
 }
 
 #[tokio::test]
+async fn write_stores_text_exactly_and_needs_one_content_form() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ws = workspace(Some(tmp.path()));
+    let up = uploads();
+    let blender = client("127.0.0.1", 9);
+    let cfg = settings("127.0.0.1", 9);
+    let write = |arguments| {
+        dispatch(
+            &ws,
+            &up,
+            &blender,
+            &cfg,
+            "printable_workspace_write",
+            arguments,
+        )
+    };
+
+    let script = "width = 33.25  # Ø ≥ 5 mm\r\n\tname = \"a\\\\b\"\n";
+    let written = write(json!({"path": "part.py", "text": script}))
+        .await
+        .expect("text write");
+    assert_eq!(written["size_bytes"], json!(script.len()));
+    assert_eq!(
+        std::fs::read(tmp.path().join("part.py")).expect("stored script"),
+        script.as_bytes()
+    );
+
+    for arguments in [
+        json!({"path": "none.py"}),
+        json!({"path": "none.py", "text": "a", "data_base64": b64(b"a")}),
+    ] {
+        let err = write(arguments).await.expect_err("one content form");
+        assert_eq!(
+            err.to_string(),
+            "invalid arguments: give exactly one of text or data_base64"
+        );
+    }
+    assert!(!tmp.path().join("none.py").exists());
+
+    // The limit counts bytes, not characters.
+    write(json!({"path": "cap.py", "text": "a".repeat(CHUNK_MAX_DECODED)}))
+        .await
+        .expect("text at the limit");
+    let over = "é".repeat(CHUNK_MAX_DECODED / 2 + 1);
+    // Text and base64 meet the same limits. The last case needs a full workspace.
+    for (path, content, code) in [
+        ("over.py", over.as_str(), "payload_too_large"),
+        ("../escape.py", "a", "path_escapes"),
+        (".printable/jobs/x.json", "a", "reserved_path"),
+        ("part.exe", "a", "unsupported_type"),
+        ("part.py", "a", "already_exists"),
+        ("full.py", "a", "storage_budget_exceeded"),
+    ] {
+        if code == "storage_budget_exceeded" {
+            ws.configure_storage_budget(Some(1)).expect("tiny budget");
+        }
+        for arguments in [
+            json!({"path": path, "text": content}),
+            json!({"path": path, "data_base64": b64(content.as_bytes())}),
+        ] {
+            let err = write(arguments).await.expect_err(path);
+            assert_eq!(err.code(), code, "{path}: {err}");
+        }
+    }
+    assert!(!tmp.path().join("full.py").exists());
+}
+
+#[tokio::test]
 async fn single_shot_write_caps_at_one_chunk() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let ws = workspace(Some(tmp.path()));
