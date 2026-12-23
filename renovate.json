@@ -23,7 +23,7 @@
         "!python",
         "!nvidia/cuda"
       ],
-      "automerge": true
+      "automerge": false
     }
   ],
   "customManagers": [

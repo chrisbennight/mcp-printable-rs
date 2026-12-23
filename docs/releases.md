@@ -1,14 +1,21 @@
 # Releases
 
-The [CI workflow](../.github/workflows/ci.yml) runs on pull requests and pushes
-to `main`. All jobs run on GitHub-hosted Linux/amd64 runners without a GPU.
+The [CI workflow](../.github/workflows/ci.yml) runs on pull requests, on pushes
+to `main` and when started by hand. All jobs run on GitHub-hosted Linux/amd64 runners without a GPU.
 
 ## Publication
 
 After a push to `main`, successful source, workflow, fuzz and container checks
 allow the publication job to run in the same workflow. Pull requests cannot
-publish. No manual dispatch, private runner, approval status or external
-release coordinator is required.
+publish. No private runner, approval status or external release coordinator is
+required.
+
+A manual run on `main` publishes the newest commit in the same way, for example
+after a failed publication. A manual run on any other branch only tests. Runs for
+one commit take turns. A commit is finished once its image-set record has the
+`sha-<full commit>` tag, which is assigned last and never moves. A new run for a
+finished commit ends early without building. An unfinished commit can be repaired
+by re-running the failed jobs or by a new run.
 
 The container job saves the images it tested. The publication job loads those
 images and checks their IDs, source revision and runtime configuration. It scans
@@ -36,7 +43,10 @@ versions. Grype retains the corrected matches and their VEX reason under
 vulnerability policy continues to apply to every remaining match.
 
 Server, Blender, CAD, slicer and photo reconstruction images receive
-`sha-<commit>` tags in GHCR.
+`sha-<first 12 characters of the commit>` tags in GHCR. After the whole set is
+published and verified, each also receives a `sha-<full commit>` tag on the same
+digest. A run that fails while assigning these tags can leave some of them behind;
+they are final once the record has its own full commit tag.
 The publisher checks that downloaded images match the tested image IDs, then
 publishes the image-set record with their registry digests. The `release-image`
 Actions artifact contains the record's immutable reference. Failed publication
@@ -45,15 +55,15 @@ record, not an arbitrary component tag.
 
 The image-set record also has a `sha-<full commit>` tag on the same digest. The
 `printable-publication-<run>-<attempt>` Actions artifact, uploaded by the
-`publish` job, holds a JSON file that binds that tag and digest to the source
+`tag` job after it has assigned the tags, holds a JSON file that binds that tag and digest to the source
 commit, workflow run and attempt. Deployment updaters use it to confirm which
 commit a release was built from.
 
 The record also has a `main` tag for update discovery. Each successful
 publication whose commit is the tagged commit or a descendant of it advances the
 tag, even when newer commits have merged since. Any other publication, such as a
-rerun of an older commit, leaves the tag where it is. Publications run one at a
-time, so two builds cannot move it at once. Deployment repositories must pin a
+rerun of an older commit, leaves the tag where it is. The `tag` job that moves
+the tag runs one at a time, so two builds cannot move it at once. Deployment repositories must pin a
 digest, such as `main@sha256:...`; moving the discovery tag does not update an
 installed digest.
 
@@ -71,7 +81,7 @@ annotation and checksum together.
 
 ## SBOMs and attestations
 
-On a main-branch push, the container job runs pinned Syft against each tested
+On a run for `main`, the container job runs pinned Syft against each tested
 image ID and retains its unmodified SPDX 2.3 document. Pull requests validate
 the component supplement without generating SBOMs. Rust executables carry cargo-auditable dependency
 metadata. The [component supplement](../release/components.json) records declared

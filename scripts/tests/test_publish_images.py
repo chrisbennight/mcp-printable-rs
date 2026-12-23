@@ -6,7 +6,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from publish_images import publish_images, tested_images, publish_update_tag, verify_attestation
+from publish_images import (publish_images, publish_update_tag, require_unpublished, tag_release, tested_images,
+                            verify_attestation)
 from release_identity import ReleaseIdentity
 from release_record import ROLES
 from release_security import ScanEvaluation
@@ -190,6 +191,76 @@ class PublishImagesTests(unittest.TestCase):
                 finish(older, middle, error="ERROR: failed to authorize: 403 Forbidden")
             with self.assertRaises(ValueError):
                 finish("0" * 40, middle)
+
+    def test_full_commit_tags_complete_a_release_and_the_record_tag_never_moves(self):
+        revision, identity = "a" * 40, ReleaseIdentity()
+        record = identity.repository("pair")
+        record_tag = record + ":sha-" + revision
+        registry, created = {}, []
+        failing = None
+
+        def run(arguments, **kwargs):
+            if arguments[3] == "create":
+                source, tag = arguments[-1], arguments[arguments.index("--tag") + 1]
+                if tag == failing:
+                    raise subprocess.CalledProcessError(1, arguments)
+                registry[tag] = source.split("@")[1]
+                created.append(tag)
+                return subprocess.CompletedProcess(arguments, 0)
+            if arguments[4] not in registry:
+                return subprocess.CompletedProcess(arguments, 1, "", f"ERROR: {arguments[4]}: not found\n")
+            image = {"config": {"Labels": {"org.opencontainers.image.revision": revision}}}
+            return subprocess.CompletedProcess(arguments, 0, json.dumps(image), "")
+
+        def release(build):
+            digests = {role: "sha256:" + format(build * 16 + index, "064x") for index, role in enumerate(ROLES)}
+            labels = {"org.printable." + role + ".digest": digest for role, digest in digests.items()}
+            digest = "sha256:" + format(build, "064x")
+            tags = {identity.repository(role) + ":sha-" + revision: value for role, value in digests.items()}
+            return (revision, record + ":sha-" + revision[:12] + "@" + digest, labels, identity), tags | {record_tag: digest}
+
+        first, _ = release(1)
+        second, second_tags = release(2)
+        short_tag = record + ":sha-" + revision[:12]
+        with patch("publish_images.subprocess.run", side_effect=run), \
+                patch("publish_images.publish_update_tag") as update, \
+                patch("publish_images.subprocess.check_output", side_effect=lambda command, **_: registry[command[1]]):
+            # A run that fails before the record's tag leaves the commit unfinished.
+            failing = record_tag
+            registry[short_tag] = first[1].split("@")[1]
+            with self.assertRaises(subprocess.CalledProcessError):
+                tag_release(*first)
+            self.assertNotIn(record_tag, registry)
+            require_unpublished(revision, identity)
+
+            # Once a new run has pushed its own record, the first run can no longer finish the commit.
+            failing = None
+            created.clear()
+            registry[short_tag] = second[1].split("@")[1]
+            with self.assertRaisesRegex(ValueError, "replaced"):
+                tag_release(*first)
+            self.assertEqual(created, [])
+
+            # The new run completes it, with the record's tag last.
+            tag_release(*second)
+            self.assertEqual(registry, second_tags | {short_tag: second_tags[record_tag]})
+            self.assertEqual(created[-1], record_tag)
+
+            # Repeating the finished step changes nothing, and the earlier run cannot replace the set.
+            created.clear()
+            update.reset_mock()
+            tag_release(*second)
+            with self.assertRaisesRegex(ValueError, "already published"):
+                tag_release(*first)
+            with self.assertRaisesRegex(ValueError, "already published"):
+                require_unpublished(revision, identity)
+            self.assertEqual(created, [])
+            update.assert_not_called()
+
+    def test_an_unreadable_registry_is_not_an_unpublished_commit(self):
+        denied = subprocess.CompletedProcess([], 1, "", "ERROR: failed to authorize: 403 Forbidden")
+        with patch("publish_images.subprocess.run", return_value=denied), self.assertRaises(ValueError):
+            require_unpublished("a" * 40, ReleaseIdentity())
 
     def test_scan_failure_prevents_all_pushes(self):
         with TemporaryDirectory() as directory, \
