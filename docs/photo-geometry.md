@@ -73,8 +73,8 @@ as more scenes are measured.
 ## Enable the models
 
 Set `PRINTABLE_RECON_GEOMETRY_CACHE` in the photograph worker's environment to
-a persistent directory writable by uid 10001. The photograph overlay,
-[`compose.photo.yaml`](../compose.photo.yaml), already sets it to
+a persistent directory writable by uid 10001. The installation's
+[photograph worker](installation.md#add-the-photograph-worker) already sets it to
 `/models/geometry` on the disk-backed `geometry-models` volume, so analysis is
 enabled there and downloads each model the first time it is used. The
 default shallow-subject GPU route downloads about 7.2 GiB; asking for Marigold

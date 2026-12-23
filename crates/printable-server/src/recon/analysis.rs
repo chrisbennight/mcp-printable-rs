@@ -470,6 +470,7 @@ print(json.dumps({'result': {'manifest': {'width': 2, 'height': 2, 'settings': r
 
     fn fixture() -> (tempfile::TempDir, Arc<ReconWorker>) {
         let (root, mut worker) = super::super::tests::worker(Duration::from_secs(60));
+        worker.config.device = "cpu".into();
         super::super::geometry::tests::configured(root.path(), &mut worker);
         std::fs::write(
             &worker.config.geometry.as_ref().unwrap().analyze_script,

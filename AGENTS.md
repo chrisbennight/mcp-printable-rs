@@ -1,7 +1,9 @@
 # Working on Printable
 
 The maintained repository is https://github.com/chrisbennight/mcp-printable-rs.
-The supported installation is self-hosted Linux/amd64 with NVIDIA. Keep the
+The supported installation is self-hosted Linux/amd64. An NVIDIA GPU is
+optional: `compose.yaml` runs without one and `compose.gpu.yaml` adds it. State
+plainly, in `status` and the docs, which features need a GPU. Keep the
 repository free of private deployment details. The source repository is public;
 package visibility is a separate decision requiring explicit authorization.
 

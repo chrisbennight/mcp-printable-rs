@@ -826,7 +826,7 @@ impl ReconWorker {
         let capabilities = Readiness {
             reconstruct: present(&reconstruct),
             depth: present(&depth),
-            object: present(&object),
+            object: self.config.device != "cpu" && present(&object),
             trellis2: self.config.device != "cpu"
                 && self
                     .config
@@ -834,6 +834,7 @@ impl ReconWorker {
                     .as_ref()
                     .is_some_and(|config| config.available()),
             trellis2_preparation: preparation,
+            device: Some(self.config.device.clone()),
             // Without its workspace the worker cannot reach its job records,
             // even if it opened the history earlier.
             photo_jobs: if workspace_ready {
@@ -908,6 +909,19 @@ impl ReconWorker {
         self.workspace.validate_public_mutation_path(path)?;
         if !overwrite && self.workspace.stat_artifact(path).is_ok() {
             return Err(printable_workspace::WsError::AlreadyExists(path.to_owned()).into());
+        }
+        Ok(())
+    }
+
+    /// Refuse to generate an object on a worker configured for the
+    /// processor: TRELLIS.2 cannot run there and Pixal3D is too slow to offer.
+    fn require_object_gpu(&self) -> Result<(), ToolError> {
+        if self.config.device == "cpu" {
+            return Err(reconstruction_error(
+                "unavailable",
+                "object generation needs an NVIDIA GPU, and this photograph worker is \
+                 configured to run on the processor",
+            ));
         }
         Ok(())
     }
@@ -1059,6 +1073,7 @@ impl ReconWorker {
         control: Option<&JobControl>,
     ) -> Result<Value, ToolError> {
         request.validate()?;
+        self.require_object_gpu()?;
         self.check_destination(&request.mesh_path, request.overwrite)?;
         if request.model == ObjectModel::Trellis2 {
             return self.generate_trellis(request, control).await;
@@ -1852,7 +1867,7 @@ print(json.dumps({"result": result}))
                 checkpoints: runtime.clone(),
                 landmarker: runtime.join("face_landmarker.task"),
                 segmenter: runtime.join("segmenter.tflite"),
-                device: "cpu".into(),
+                device: "auto".into(),
                 timeout,
                 depth_script: runtime.join("estimate_depth.py"),
                 depth_model: runtime.join("marigold"),
@@ -1892,7 +1907,7 @@ print(json.dumps({"result": result}))
         assert_eq!(result["depth"]["artifact"]["path"], "relief/depth.png");
         assert_eq!(result["normals"]["artifact"]["path"], "relief/normals.png");
         assert_eq!(result["max_side"], DEPTH_DEFAULT_MAX_SIDE);
-        assert_eq!(result["device"], "cpu");
+        assert_eq!(result["device"], "auto");
         assert!(root.path().join("workspace/relief/depth.png").is_file());
         assert!(root.path().join("workspace/relief/normals.png").is_file());
         let digest = file_digest(&root.path().join("workspace/face.jpg")).unwrap();
@@ -1916,6 +1931,39 @@ print(json.dumps({"result": result}))
         overwrite.max_side = Some(2048);
         let result = worker.estimate_depth(overwrite).await.unwrap();
         assert_eq!(result["max_side"], 2048);
+    }
+
+    #[tokio::test]
+    async fn a_worker_without_a_gpu_refuses_objects_before_starting_anything() {
+        let (root, mut worker) = worker(Duration::from_secs(60));
+        worker.config.device = "cpu".into();
+        let marker = root.path().join("started");
+        std::fs::write(
+            &worker.config.object_script,
+            format!("open({marker:?}, 'w').close()\nprint('{{\"missing\": []}}')\n"),
+        )
+        .unwrap();
+        let worker = Arc::new(worker);
+        for model in [ObjectModel::Pixal3d, ObjectModel::Trellis2] {
+            let request = ObjectRequest {
+                model,
+                ..object_request("side.png")
+            };
+            for error in [
+                worker.generate_object(request.clone()).await.unwrap_err(),
+                worker.submit_object(request).unwrap_err(),
+            ] {
+                assert_eq!(error.code(), "unavailable", "{model:?}");
+                let message = worker_message(&error);
+                assert!(message.contains("NVIDIA GPU"), "{model:?}: {message}");
+            }
+        }
+        assert!(!marker.exists(), "object generation started a process");
+        let (_, answer) = worker.readiness().await;
+        assert_eq!(answer["capabilities"]["object"], false, "{answer}");
+        assert_eq!(answer["capabilities"]["device"], "cpu", "{answer}");
+        // Depth is slow on the processor but finishes, so it stays available.
+        assert_eq!(answer["capabilities"]["depth"], true, "{answer}");
     }
 
     #[tokio::test]
@@ -1985,7 +2033,7 @@ print(json.dumps({"result": result}))
         assert!(ready);
         assert_eq!(
             answer["capabilities"],
-            json!({"reconstruct": true, "depth": true, "object": true, "trellis2": false, "trellis2_preparation": null, "photo_jobs": "empty", "geometry": null})
+            json!({"reconstruct": true, "depth": true, "object": true, "trellis2": false, "trellis2_preparation": null, "device": "auto", "photo_jobs": "empty", "geometry": null})
         );
         // A depth check that cannot run withholds depth alone.
         let mut broken = worker.config.clone();
@@ -1997,7 +2045,7 @@ print(json.dumps({"result": result}))
         // cannot read it and must not call it empty.
         assert_eq!(
             answer["capabilities"],
-            json!({"reconstruct": true, "depth": false, "object": true, "trellis2": false, "trellis2_preparation": null, "photo_jobs": "unreadable", "geometry": null})
+            json!({"reconstruct": true, "depth": false, "object": true, "trellis2": false, "trellis2_preparation": null, "device": "auto", "photo_jobs": "unreadable", "geometry": null})
         );
         assert!(answer["missing"]["depth"]["error"].is_string());
         // Without any job's files the worker is not ready and says why.
@@ -2167,7 +2215,7 @@ print(json.dumps({"result": result}))
         assert_eq!(result["artifact"]["path"], "objects/figure.stl");
         assert_eq!(result["resolution"], OBJECT_DEFAULT_RESOLUTION);
         assert_eq!(result["seed"], 42);
-        assert_eq!(result["device"], "cpu");
+        assert_eq!(result["device"], "auto");
         // Options the request leaves out are left to the runtime's defaults.
         assert_eq!(result["options"], json!({}));
         assert!(root.path().join("workspace/objects/figure.stl").is_file());
@@ -2577,7 +2625,7 @@ print(json.dumps({"result": result}))
             .await
             .unwrap();
         assert_eq!(result["images"], 2);
-        assert_eq!(result["device"], "cpu");
+        assert_eq!(result["device"], "auto");
         assert_eq!(result["displacement"]["artifact"]["path"], "detail/map.png");
         assert!(root.path().join("workspace/detail/map.png").is_file());
         // The digests identify the bytes the runtime was given.
@@ -2970,6 +3018,10 @@ pub struct Readiness {
     /// model byte again before use.
     #[serde(default)]
     pub trellis2_preparation: Option<PreparationStatus>,
+    /// Where the worker is configured to run models: `cuda`, `cpu` or
+    /// `auto`; absent until it answers.
+    #[serde(default)]
+    pub device: Option<String>,
     /// Whether retained photograph jobs can be inspected; they remain
     /// queryable even if model mounts change. Required: an answer without it
     /// is unreadable, not a sign that no worker is configured.
@@ -3047,6 +3099,11 @@ impl ReconClient {
         ready.object || ready.trellis2
     }
 
+    /// Where the worker last reported it runs models.
+    pub fn device(&self) -> Option<String> {
+        self.ready.borrow().device.clone()
+    }
+
     pub fn object_models(&self) -> Vec<ObjectModel> {
         let ready = self.ready.borrow();
         let mut models = Vec::new();
@@ -3119,6 +3176,7 @@ impl ReconClient {
                     |_| Readiness::unanswered(),
                     |answer| Readiness {
                         photo_jobs: answer.capabilities.photo_jobs,
+                        device: answer.capabilities.device,
                         ..Readiness::unanswered()
                     },
                 )
