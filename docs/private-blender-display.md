@@ -6,8 +6,8 @@ the default remains `background` until production cutover. The supervisor
 creates the display before starting Blender and keeps it through Blender
 watchdog restarts.
 
-`PRINTABLE_BLENDER_UI_BACKEND=software` uses Xvfb's software graphics for CPU
-integration checks. `egl` redirects graphics to EGL device `egl0` through
+`PRINTABLE_BLENDER_UI_BACKEND=software` uses Xvfb's software graphics, for
+installations without a GPU. `egl` redirects graphics to EGL device `egl0` through
 VirtualGL. Production GPU validation requires NVIDIA as the actual graphics
 vendor; a software result cannot satisfy that gate. The deployed GPU allocation
 must expose compute, utility, graphics, and display driver capabilities.

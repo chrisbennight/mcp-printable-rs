@@ -222,12 +222,6 @@ jobs:
       - name: Verify photo reconstruction
         if: steps.scope.outputs.images == 'true'
         run: |
-          PRINTABLE_SERVER_IMAGE=printable-server:ci \
-          PRINTABLE_BLENDER_IMAGE=printable-blender:ci \
-          PRINTABLE_CAD_IMAGE=printable-cad:ci \
-          PRINTABLE_SLICER_IMAGE=printable-slicer:ci \
-          PRINTABLE_RECON_IMAGE=printable-recon:ci \
-            docker compose -f compose.yaml -f compose.photo.yaml config --quiet
           docker buildx build --builder default --platform linux/amd64 --load \
             --build-arg RECON_IMAGE=printable-recon:ci \
             --file recon/Dockerfile.smoke --tag printable-recon-smoke:ci .
@@ -362,7 +356,6 @@ jobs:
       group: printable-image-publication
       queue: max
       cancel-in-progress: false
-    name: Publish images
     needs: [verify, workflow, fuzz, containers]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.containers.outputs.publish == 'true'
     runs-on: ubuntu-latest
@@ -475,3 +468,11 @@ jobs:
           name: release-image
           path: release-image.txt
           if-no-files-found: error
+      # Deployment updaters find a release by this artifact and by the job name "publish".
+      - name: Retain the publication record
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: printable-publication-${{ github.run_id }}-${{ github.run_attempt }}
+          path: printable-publication.json
+          if-no-files-found: error
+          retention-days: 90

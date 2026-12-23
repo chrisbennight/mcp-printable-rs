@@ -1,7 +1,7 @@
 # Deployment
 
 Use the maintained [installation guide](docs/installation.md) to configure an
-independent Linux/amd64 NVIDIA host. It covers authenticated HTTP clients,
+independent Linux/amd64 host, with or without an NVIDIA GPU. It covers authenticated HTTP clients,
 workspace storage, container isolation, and reverse-proxy settings.
 
 For operation and delivery, see:

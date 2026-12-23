@@ -28,15 +28,14 @@ direct client. This code reads the credential file internally and never prints i
 
 ```sh
 PYTHONPATH=scripts python3 - <<'PY'
-import base64
 from pathlib import Path
 from printable_client import Client
 
-source = Path("examples/workflows/bracket.py").read_bytes()
+source = Path("examples/workflows/bracket.py").read_text(encoding="utf-8")
 with Client("http://127.0.0.1:8000/mcp", Path(".dev/mcp-bearer")) as client:
     client.call("artifact", {"action": "write", "params": {
         "path": "projects/bracket-tutorial/bracket.py",
-        "data_base64": base64.b64encode(source).decode("ascii")
+        "text": source
     }})
 PY
 python3 scripts/printable_client.py call cad_build examples/workflows/bracket-40.json
