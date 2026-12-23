@@ -4,9 +4,9 @@
 //! through. After the rebuild, a cell is lost when no cell next to it holds
 //! the solid's surface and it lies outside the solid, so surface buried in
 //! the solid is not counted. Lost cells that touch one another form a
-//! region. A region that touches surface the solid still has was part of the
-//! same object, such as a wheel whose spokes were too thin; one that does
-//! not was separate, as generator debris is.
+//! piece. One piece with enough surface to be a part of the object makes the
+//! solid incomplete; a long piece with little surface may be a thin part or
+//! debris, so it is only pointed out.
 
 use serde::{Deserialize, Serialize};
 
@@ -18,15 +18,19 @@ const CELLS: f64 = 128.0;
 /// out and the cells next to it another, which still leaves the outermost
 /// cells free to connect the outside.
 const MARGIN: usize = 3;
-/// A lost region joined to the kept solid matters when it is this share of
-/// the mesh's longest side.
-const JOINED_SHARE: f64 = 0.05;
-/// A separate lost piece is taken for debris below this share.
-const SEPARATE_SHARE: f64 = 0.1;
+/// A lost piece is a part of the object from this share of its surface: a
+/// compact part a tenth as long as the object has about 0.1 x 0.1 of it.
+const PIECE_SHARE: f64 = 0.01;
 /// Losing this much of the surface matters however small the pieces are.
 const SURFACE_SHARE: f64 = 0.2;
+/// A smaller lost piece is pointed out from this share of the longest side
+/// when it touches surface the solid still has.
+const JOINED_SHARE: f64 = 0.05;
+/// A smaller lost piece apart from the solid is pointed out from this share.
+const SEPARATE_SHARE: f64 = 0.1;
 
-/// A major part of the source that the solid does not have.
+/// Surface of the source that the solid does not have; `message` says whether
+/// the solid is incomplete or may lack a small part.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LostSurface {
     /// The share of the source's surface with no solid near it.
@@ -35,11 +39,6 @@ pub struct LostSurface {
     pub largest_region_mm: f64,
     /// The source's longest side, to compare the region with.
     pub source_longest_side_mm: f64,
-    /// Whether missing surface was joined to the kept solid, so that finer
-    /// facets may keep it.
-    pub finer_may_help: bool,
-    /// The facet edge used, in source millimetres.
-    pub source_edge_length_mm: f64,
     pub message: String,
 }
 
@@ -136,13 +135,8 @@ impl SurfaceCells {
     }
 
     /// What `solid`, in the same place and scale, lacks of this surface, when
-    /// it is more than debris. `edge` is the facet edge the solid was built
-    /// with.
-    pub(crate) fn lost_from(
-        &self,
-        solid: &manifold_csg::Manifold,
-        edge: f64,
-    ) -> Option<LostSurface> {
+    /// it is more than debris.
+    pub(crate) fn lost_from(&self, solid: &manifold_csg::Manifold) -> Option<LostSurface> {
         let (flat, properties, indices) = solid.to_mesh_f64();
         let mut near = vec![false; self.filled.len()];
         let kept = self.passed(indices.chunks_exact(3).map(|corners| {
@@ -160,7 +154,7 @@ impl SurfaceCells {
         let is_far = |index: usize| self.filled[index] && !near[index];
         let mut open = Vec::new();
         let mut seen = vec![false; near.len()];
-        let (mut lost, mut largest, mut largest_joined) = (0usize, 0.0f64, 0.0f64);
+        let (mut lost, mut most, mut longest, mut longest_joined) = (0, 0, 0.0f64, 0.0f64);
         for start in 0..near.len() {
             if seen[start] || !is_far(start) {
                 continue;
@@ -194,36 +188,37 @@ impl SurfaceCells {
                 continue;
             }
             lost += count;
+            most = most.max(count);
             let cells = (0..3).map(|axis| high[axis] - low[axis] + 1).max();
             let length = cells.unwrap_or(0) as f64 / CELLS;
-            largest = largest.max(length);
+            longest = longest.max(length);
             if joined {
-                largest_joined = largest_joined.max(length);
+                longest_joined = longest_joined.max(length);
             }
         }
-        let surface = self.filled.iter().filter(|filled| **filled).count();
-        let share = lost as f64 / surface.max(1) as f64;
-        if largest_joined < JOINED_SHARE && largest < SEPARATE_SHARE && share < SURFACE_SHARE {
+        let surface = self.filled.iter().filter(|filled| **filled).count().max(1) as f64;
+        let share = lost as f64 / surface;
+        let incomplete = most as f64 >= PIECE_SHARE * surface || share >= SURFACE_SHARE;
+        if !incomplete && longest_joined < JOINED_SHARE && longest < SEPARATE_SHARE {
             return None;
         }
-        let finer_may_help = largest_joined >= JOINED_SHARE;
         let extent = self.cell * CELLS;
         Some(LostSurface {
             surface_share: share,
-            largest_region_mm: largest * extent,
+            largest_region_mm: longest * extent,
             source_longest_side_mm: extent,
-            finer_may_help,
-            source_edge_length_mm: edge,
-            message: format!(
-                "This solid is incomplete: about {:.0}% of the source's surface is missing, including a region {:.0}% as long as the whole source. Compare it with the source before printing.{}",
-                100.0 * share,
-                100.0 * largest,
-                if finer_may_help {
-                    " A smaller edge_length_mm may keep more."
-                } else {
-                    ""
-                },
-            ),
+            message: if incomplete {
+                format!(
+                    "This solid is incomplete: about {:.0}% of the source's surface is missing, including a region {:.0}% as long as the whole source. Compare it with the source before printing.",
+                    100.0 * share,
+                    100.0 * longest,
+                )
+            } else {
+                format!(
+                    "A small part may be missing, up to {:.0}% as long as the whole source. Compare thin parts such as handles, legs and spokes with the source.",
+                    100.0 * longest,
+                )
+            },
         })
     }
 }

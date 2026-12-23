@@ -31,9 +31,6 @@ const DEFAULT_FDM_CHAMFER_MM: f64 = 0.5;
 const HOLLOW_WALL_MM: std::ops::RangeInclusive<f64> = 1.0..=20.0;
 const DRAIN_DIAMETER_MM: std::ops::RangeInclusive<f64> = 1.0..=10.0;
 const DEFAULT_DRAIN_DIAMETER_MM: f64 = 3.5;
-/// A finer rebuild has four times the triangles, so it replaces the first
-/// only when it misses at most this share of what the first missed.
-const FINER_KEPT_BELOW: f64 = 0.75;
 const EDGE_LENGTH_MM: std::ops::RangeInclusive<f64> = 0.05..=10.0;
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -188,84 +185,11 @@ pub(crate) fn strict_check(
     Ok(validation)
 }
 
-/// Prepare `source` as [`run_worker_once`] does. When the solid lacks a major
-/// part that was joined to it and the caller chose no facet size, prepare it
-/// once more with facets half as long, in a worker of its own so that running
-/// out of memory cannot cost the first result, and keep that solid if clearly
-/// less is missing and `workspace`, where the result is to be written, has
-/// room for it. `preparation.finer_rebuild` reports the attempt.
-pub(crate) fn run_worker(
-    workspace: &Workspace,
-    worker_bin: &Path,
-    memory_bytes: u64,
-    source: &Path,
-    (options, overhang_angle_degrees, subject): (PrintPrepOptions, f64, &str),
-    output: &Path,
-) -> Result<Prepared, ToolError> {
-    let prepare = |options, output: &Path| {
-        run_worker_once(
-            worker_bin,
-            memory_bytes,
-            source,
-            (options, overhang_angle_degrees, subject),
-            output,
-        )
-    };
-    let mut prepared = prepare(options, output)?;
-    let lost = &prepared.preparation["lost"];
-    let (Some(true), Some(share), Some(edge)) = (
-        lost["finer_may_help"].as_bool(),
-        lost["surface_share"].as_f64(),
-        lost["source_edge_length_mm"].as_f64(),
-    ) else {
-        return Ok(prepared);
-    };
-    if options.edge_length_mm.is_some() || options.target_triangles.is_some() {
-        return Ok(prepared);
-    }
-    let finer_output = output.with_extension("finer.stl");
-    let finer_options = PrintPrepOptions {
-        edge_length_mm: Some(edge / 2.0),
-        ..options
-    };
-    let started = std::time::Instant::now();
-    let finer = printable_geom::limit::apply_half(|| prepare(finer_options, &finer_output));
-    let seconds = started.elapsed().as_secs_f64();
-    let outcome = match finer {
-        Ok(finer) => {
-            let still_lost = finer.preparation["lost"]["surface_share"].as_f64();
-            let bytes = std::fs::metadata(&finer_output)?.len();
-            let fits = workspace.storage_usage().is_ok_and(|usage| {
-                usage
-                    .budget_bytes
-                    .is_none_or(|budget| usage.charged_bytes.saturating_add(bytes) <= budget)
-            });
-            if still_lost.unwrap_or(0.0) > FINER_KEPT_BELOW * share {
-                "no_better"
-            } else if !fits {
-                "no_space"
-            } else {
-                std::fs::rename(&finer_output, output)?;
-                prepared = finer;
-                "used"
-            }
-        }
-        Err(error) if error.code() == "cancelled" => return Err(error),
-        Err(_) => "failed",
-    };
-    prepared.preparation["finer_rebuild"] = json!({
-        "source_edge_length_mm": edge / 2.0,
-        "seconds": seconds,
-        "outcome": outcome,
-    });
-    Ok(prepared)
-}
-
 /// Prepare `source` in the geometry worker, writing the result to `output`
 /// only when it passes the strict check, which also runs in the worker so
 /// that the full mesh is decoded only within its address-space limit.
 /// Blocking; the caller's work limit stops it.
-fn run_worker_once(
+pub(crate) fn run_worker(
     worker_bin: &Path,
     memory_bytes: u64,
     source: &Path,
@@ -370,7 +294,6 @@ pub(super) async fn prepare_print(
             .tempdir()?;
         let output = staging.path().join("prepared.stl");
         let prepared = run_worker(
-            &workspace,
             &worker_bin,
             memory_bytes,
             snapshot.path(),
@@ -445,64 +368,5 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code(), "print_check_failed");
-    }
-
-    /// A stand-in worker whose first rebuild lacks a part; `finer` is what it
-    /// does when asked for facets half as long.
-    fn prepare_with(finer: &str, budget: Option<u64>) -> (Value, String) {
-        use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().unwrap();
-        let worker = root.path().join("worker");
-        std::fs::write(
-            &worker,
-            format!(
-                r#"#!/bin/sh
-lost() {{ printf '{{"report":{{"validation":{{}},"preparation":{{"lost":{{"finer_may_help":true,"surface_share":%s,"source_edge_length_mm":0.4}}}}}}}}' "$1"; }}
-while read -r line || [ -n "$line" ]; do request=$line; done < "$2"
-case $request in
-*'"edge_length_mm":0.2'*) printf finer > "$3"; {finer} ;;
-*) printf first > "$3"; lost 0.4 ;;
-esac
-"#
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let output = root.path().join("prepared.stl");
-        let files = root.path().join("workspace");
-        std::fs::create_dir(&files).unwrap();
-        let workspace = Workspace::open(Some(&files), None).unwrap();
-        workspace.configure_storage_budget(budget).unwrap();
-        let prepared = run_worker(
-            &workspace,
-            &worker,
-            1 << 30,
-            &root.path().join("source.stl"),
-            (PrintPrepOptions::default(), 45.0, "mesh"),
-            &output,
-        )
-        .unwrap();
-        (
-            prepared.preparation,
-            std::fs::read_to_string(output).unwrap(),
-        )
-    }
-
-    #[test]
-    fn a_finer_rebuild_replaces_the_first_only_when_it_keeps_clearly_more() {
-        for (finer, budget, outcome, written) in [
-            ("lost 0.1", None, "used", "finer"),
-            ("lost 0.35", None, "no_better", "first"),
-            // As when it runs out of memory.
-            ("kill -9 $$", None, "failed", "first"),
-            // Too big for the workspace, though the first may not be.
-            ("lost 0.1", Some(1), "no_space", "first"),
-        ] {
-            let (preparation, output) = prepare_with(finer, budget);
-            assert_eq!(preparation["finer_rebuild"]["outcome"], outcome);
-            assert!(preparation["finer_rebuild"]["seconds"].is_number());
-            assert_eq!(output, written);
-            assert!(preparation["lost"].is_object());
-        }
     }
 }

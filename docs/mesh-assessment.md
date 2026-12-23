@@ -98,19 +98,19 @@ The source is read in millimetres with Z up. The preparation:
    The detection resolution is max(0.2 mm, one grid step), where a grid step
    is about 1.7 edge lengths: at a coarse edge, a part closer to the plate
    than one grid step counts as resting on it.
-   In every mode, `lost` appears when a major part of the source has no solid
-   near it, whether it was removed or too thin to rebuild. It gives the
-   missing share of the surface, the longest side of the largest missing
-   region and a message; compare such a result with the source before
-   printing. A missing region counts when it was joined to the solid and is at
-   least 5% of the source's longest side, or when it is separate and at least
-   10%, or when a fifth of the surface is missing; smaller separate pieces are
-   taken for debris. When the region was joined and no `edge_length_mm` was
-   given, the rebuild runs once more at half the edge, and `finer_rebuild`
-   gives its time and whether it was `used`, was `no_better`, had `no_space`
-   in the workspace's storage budget, or `failed`, as when it needs more than
-   the geometry worker's memory limit. The first result is kept unless the
-   finer one is missing clearly less.
+   In every mode, `lost` appears when part of the source has no solid near
+   it, whether it was removed or too thin to rebuild. It gives the missing
+   share of the surface, the longest side of the largest missing region and a
+   message; compare such a result with the source before printing. The message
+   starts "This solid is incomplete" when one missing region has at least 1%
+   of the source's surface, about that of a compact part a tenth as long as
+   the whole, or when a fifth of the surface is missing. It starts "A small
+   part may be missing" when a missing region is smaller but at least 5% of
+   the source's longest side and joined to the solid, or at least 10% and
+   separate: this can be a thin handle, leg or spoke, or only debris. A smaller
+   `edge_length_mm` can keep thin parts of a light mesh; generated surfaces of
+   about a million triangles usually need more than the geometry worker's
+   default memory limit for it.
 4. Optionally cuts a flat base one grid step above the lowest point and adds a
    cylindrical plinth below it (`plinth_height_mm`, `plinth_diameter_mm`,
    `plinth_chamfer_mm`); a separate part lying wholly within the slice cut

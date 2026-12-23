@@ -513,14 +513,13 @@ therefore rebuilds it before writing it, with the same preparation as the
   0.1 mm. Finer
   detail is smoothed away; thin parts such as spokes and stems narrower than
   about two facets can break off and are then removed with the other pieces.
-  When a major part that was joined to the rest is missing, the rebuild is
-  tried once more at half the facet size unless `target_triangles` was given,
-  and
-  `solid_rebuild.finer_rebuild` reports its time and outcome. If a major part
-  is still missing, `solid_rebuild.lost` says how much: do not print that
-  object as complete, because the rest was enlarged to `size_mm`. Generate it
-  again with `raw_surface: true` and the same seed, then run `scene`
-  `prepare_print` with a smaller `edge_length_mm`.
+  When `solid_rebuild.lost` says that the solid is incomplete, do not print
+  it as complete, because the rest was enlarged to `size_mm`; when it says
+  that a small part may be missing, compare thin parts with the photograph.
+  To keep more of the parts that broke off, generate it again with
+  `raw_surface: true` and the same seed, then run `scene` `prepare_print`,
+  which keeps separate parts; those not touching the plate or the rest still
+  need joining or support.
 - Only the largest part of the rebuilt solid, the one enclosing the most
   volume, is kept, since a photograph shows one subject and separate pieces
   are generator debris; `solid_rebuild.smaller_parts` counts those removed.
@@ -528,8 +527,7 @@ therefore rebuilds it before writing it, with the same preparation as the
   photograph a small subject gets fewer facets for its size: in the chess
   photograph measured in the [rebuild evidence](../evidence/photo-object-rebuild.md),
   the kept piece ended with facets 1.2 mm long after rescaling. Crop the
-  photograph to the subject, or set a smaller `edge_length_mm` with
-  `raw_surface: true` and `scene` `prepare_print`, for more detail.
+  photograph to the subject for more detail.
   The result is then scaled again so that its longest side is
   `size_mm`, centred on the origin and standing on Z = 0, since the generator
   sized the surface with the removed pieces included. `solid_rebuild.size_mm`
