@@ -576,7 +576,6 @@ fn validate_native(native: &Value, params: &CaptureParams) -> Result<(), ToolErr
 mod tests {
     use super::*;
     use base64::Engine;
-    use std::os::unix::fs::PermissionsExt;
 
     fn request() -> CaptureParams {
         serde_json::from_value(
@@ -632,8 +631,7 @@ pathlib.Path('capture.png').write_bytes(b'incomplete PNG' if behavior == 'bad-pn
 "#.replace("__ROOT__", &serde_json::to_string(root.to_str().unwrap()).unwrap())
             .replace("__BEHAVIOR__", &serde_json::to_string(behavior).unwrap())
             .replace("__PNG__", &serde_json::to_string(&png).unwrap());
-        std::fs::write(&worker.binary, script).unwrap();
-        std::fs::set_permissions(&worker.binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        super::super::tests::write_program(&worker.binary, script);
         worker
     }
 
@@ -888,9 +886,10 @@ pathlib.Path('capture.png').write_bytes(b'incomplete PNG' if behavior == 'bad-pn
         let root = tempfile::tempdir().unwrap();
         let worker = fixture(root.path(), "slow");
         let mut params = request();
-        params.timeout_seconds = 1;
+        // Long enough for the stand-in program to start on a busy machine.
+        params.timeout_seconds = 5;
         let error = worker.capture(params).await.unwrap_err();
-        assert!(error.to_string().contains("processing deadline"));
+        assert!(error.to_string().contains("processing deadline"), "{error}");
         let pid: i32 = std::fs::read_to_string(root.path().join("capture-started"))
             .unwrap()
             .parse()

@@ -1290,11 +1290,9 @@ mod tests {
     #[tokio::test]
     async fn public_cancellation_stops_inspection_without_publishing_and_releases_admission() {
         use axum::{Json, Router, routing::post};
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let binary = root.path().join("layout-child");
-        std::fs::write(&binary,b"#!/usr/bin/python3\nimport os,pathlib,time\nstarting=pathlib.Path(__file__).with_name('layout-starting')\nstarting.write_text(str(os.getpid()))\nstarting.rename(starting.with_name('layout-started'))\ntime.sleep(60)\n").unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        super::super::tests::write_program(&binary, b"#!/usr/bin/python3\nimport os,pathlib,time\nstarting=pathlib.Path(__file__).with_name('layout-starting')\nstarting.write_text(str(os.getpid()))\nstarting.rename(starting.with_name('layout-started'))\ntime.sleep(60)\n");
         let mut worker = super::super::tests::fixture(root.path(), false);
         Arc::get_mut(&mut worker).unwrap().geometry_worker_bin = Some(binary);
         let source = cubes(&[0., 3.], false);
@@ -1374,11 +1372,9 @@ mod tests {
 
     #[tokio::test]
     async fn uncooperative_layout_child_is_stopped_at_the_parent_deadline() {
-        use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
         let binary = directory.path().join("layout-child");
-        std::fs::write(&binary,b"#!/usr/bin/python3\nimport os,pathlib,sys,time\npathlib.Path(sys.argv[3]).with_suffix('.pid').write_text(str(os.getpid()))\ntime.sleep(60)\n").unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        super::super::tests::write_program(&binary, b"#!/usr/bin/python3\nimport os,pathlib,sys,time\npathlib.Path(sys.argv[3]).with_suffix('.pid').write_text(str(os.getpid()))\ntime.sleep(60)\n");
         let mut worker = super::super::tests::fixture(directory.path(), false);
         std::sync::Arc::get_mut(&mut worker)
             .unwrap()

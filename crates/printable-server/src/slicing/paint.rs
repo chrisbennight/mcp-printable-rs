@@ -427,7 +427,7 @@ mod tests {
                 .write_artifact(&format!("projects/part/{name}"), bytes, false)
                 .unwrap();
         }
-        std::fs::write(
+        super::super::tests::write_program(
             &worker.binary,
             r#"#!/usr/bin/python3
 import json, pathlib, sys, time
@@ -457,8 +457,7 @@ print(json.dumps({"frame":"mesh_local","sources":[str(source)],"summary":{
 if content == b"invalid":
     sys.exit(1)
 "#,
-        )
-        .unwrap();
+        );
         let request = |source: &str| InspectPaintParams {
             project_id: "part".into(),
             source: source.into(),
