@@ -150,6 +150,8 @@ def tag_release(revision, reference, labels, identity):
         if registry_digest(repository + ":sha-" + revision) != digest:
             raise ValueError("another run already published this commit; its image set stays")
         return
+    if registry_digest(reference.split("@", 1)[0]) != digest:
+        raise ValueError("another run replaced this image set before it was finished; start a new run")
     publish_update_tag(revision, reference, identity)
     for role in ROLES:
         assign_tag(identity.repository(role), revision, labels["org.printable." + role + ".digest"])
@@ -230,14 +232,14 @@ def main():
         identity = ReleaseIdentity.from_environment()
         if identity.reference_pattern("pair").fullmatch(reference) is None:
             raise ValueError("release record has an unexpected reference")
-        subprocess.run(["docker", "pull", "--platform", "linux/amd64", reference], check=True)
-        document = json.loads(subprocess.check_output(["docker", "image", "inspect", reference], text=True))[0]
-        if args.operation == "tag":
+        if args.operation == "complete":
+            verify_attestation(reference, args.revision, identity)
+        else:
+            subprocess.run(["docker", "pull", "--platform", "linux/amd64", reference], check=True)
+            document = json.loads(subprocess.check_output(["docker", "image", "inspect", reference], text=True))[0]
+            record = publication_record(os.environ, identity, reference, document)
             tag_release(args.revision, reference, document["Config"]["Labels"], identity)
-            return
-        verify_attestation(reference, args.revision, identity)
-        record = publication_record(os.environ, identity, reference, document)
-        Path("printable-publication.json").write_text(json.dumps(record) + "\n")
+            Path("printable-publication.json").write_text(json.dumps(record) + "\n")
 
 
 if __name__ == "__main__":

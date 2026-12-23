@@ -221,21 +221,29 @@ class PublishImagesTests(unittest.TestCase):
 
         first, _ = release(1)
         second, second_tags = release(2)
+        short_tag = record + ":sha-" + revision[:12]
         with patch("publish_images.subprocess.run", side_effect=run), \
                 patch("publish_images.publish_update_tag") as update, \
                 patch("publish_images.subprocess.check_output", side_effect=lambda command, **_: registry[command[1]]):
             # A run that fails before the record's tag leaves the commit unfinished.
             failing = record_tag
+            registry[short_tag] = first[1].split("@")[1]
             with self.assertRaises(subprocess.CalledProcessError):
                 tag_release(*first)
             self.assertNotIn(record_tag, registry)
             require_unpublished(revision, identity)
 
-            # A new run with newly built images completes it, with the record's tag last.
+            # Once a new run has pushed its own record, the first run can no longer finish the commit.
             failing = None
             created.clear()
+            registry[short_tag] = second[1].split("@")[1]
+            with self.assertRaisesRegex(ValueError, "replaced"):
+                tag_release(*first)
+            self.assertEqual(created, [])
+
+            # The new run completes it, with the record's tag last.
             tag_release(*second)
-            self.assertEqual(registry, second_tags)
+            self.assertEqual(registry, second_tags | {short_tag: second_tags[record_tag]})
             self.assertEqual(created[-1], record_tag)
 
             # Repeating the finished step changes nothing, and the earlier run cannot replace the set.

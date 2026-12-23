@@ -10,7 +10,8 @@ pull request or the push diff on `main`. Rust, addon Python, repository scripts,
 documentation, workflow syntax, the confined-source fuzzer, and the matching
 image set each use their actual inputs. Documentation-only changes skip Rust,
 fuzz tooling and container builds. Rust test-only changes run source tests
-without rebuilding runtime images. Manual runs select all checks. Skipped work
+without rebuilding runtime images. Manual runs select all checks, except that a run
+for an already published `main` commit ends after finding its images. Skipped work
 does not establish coverage for that component.
 
 - Source checks run Rust formatting, lint and tests, Python tests, documentation

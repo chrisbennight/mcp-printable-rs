@@ -55,7 +55,7 @@ record, not an arbitrary component tag.
 
 The image-set record also has a `sha-<full commit>` tag on the same digest. The
 `printable-publication-<run>-<attempt>` Actions artifact, uploaded by the
-`publish` job, holds a JSON file that binds that tag and digest to the source
+`tag` job after it has assigned the tags, holds a JSON file that binds that tag and digest to the source
 commit, workflow run and attempt. Deployment updaters use it to confirm which
 commit a release was built from.
 
