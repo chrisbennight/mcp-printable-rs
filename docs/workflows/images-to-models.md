@@ -18,7 +18,7 @@ check fails twice.
 
 Apart from lithophanes, these routes use the
 [optional photograph worker](../index.md#engines-and-integrations), which needs its
-model files and GPU setup. `status` and the available tool actions tell you
+model files. Generating objects also needs an NVIDIA GPU. `status` and the available tool actions tell you
 which routes are ready. Model downloads and licenses are separate from the
 server's source license; follow each guide before obtaining or redistributing them.
 

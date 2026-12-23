@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1@sha256:ecfaec9ed6d810b56388c508f4121597bfbba70d41a6dfeee4d8cad5f295fc32
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 ARG SOURCE_REVISION=unknown
 
@@ -104,11 +104,11 @@ RUN apt-get update && apt-get upgrade -y \
  && rm -rf /var/lib/apt/lists/*
 # Extracted modes depend on the AppImage runtime embedded in each build, so the
 # bundle is made readable and traversable for the unprivileged worker explicitly.
-# OrcaSlicer local-2.5.1-6320f72.
+# OrcaSlicer local-2.5.4-9464172.
 RUN curl --fail --location --proto '=https' --tlsv1.2 --retry 3 \
       --header 'Accept: application/octet-stream' \
-      --output /tmp/orca.AppImage https://api.github.com/repos/chrisbennight/OrcaSlicer/releases/assets/764632245 \
- && echo 'b4c4fd90cd0fc7ec364373883ead5d7f7eafc68d7378445de4d831fddc3fdf0d  /tmp/orca.AppImage' | sha256sum --check --strict \
+      --output /tmp/orca.AppImage https://api.github.com/repos/chrisbennight/OrcaSlicer/releases/assets/924295819 \
+ && echo '907d9f2163b550dd2525581046acf4712def13542245c5068ea731ca68eb7eda  /tmp/orca.AppImage' | sha256sum --check --strict \
  && chmod 0755 /tmp/orca.AppImage && cd /opt && /tmp/orca.AppImage --appimage-extract >/dev/null \
  && mv squashfs-root orca && rm /tmp/orca.AppImage \
  && rm -rf /opt/orca/resources/web /opt/orca/lib/python \
@@ -120,10 +120,10 @@ RUN ln -s ../python/lib/libpython3.12.so.1.0 /opt/orca/lib/orca-runtime/libpytho
  && /opt/orca/lib/python/bin/python3.12 -Es -c 'import bz2, ctypes, lzma, sqlite3, ssl, sys, zlib; assert sys.version_info[:3] == (3, 12, 16)'
 # Orca loads its bundled OPC caches. The worker resolves overrides against the
 # JSON presets from the same source revision in a separate directory.
-RUN orca_source=6320f7282263ac81d5a133c47e77e08191b409a2 \
+RUN orca_source=9464172e6d7798cf6c7a141387b192884994584a \
  && curl --fail --location --proto '=https' --tlsv1.2 --retry 3 \
       --output /tmp/orca-source.tar.gz "https://github.com/chrisbennight/OrcaSlicer/archive/${orca_source}.tar.gz" \
- && echo '955543783b0527a0d65c78437a1d6ec483ce140748c0cf3e2094074a2d7c5e21  /tmp/orca-source.tar.gz' | sha256sum --check --strict \
+ && echo '456838aa80ab38fe722bede8f4dd6577f75c311f7204e37ce98ad5b081622357  /tmp/orca-source.tar.gz' | sha256sum --check --strict \
  && install -d /opt/orca-worker-profiles \
  && tar -xzf /tmp/orca-source.tar.gz -C /opt/orca-worker-profiles --strip-components=3 \
       "OrcaSlicer-${orca_source}/resources/profiles/BBL" \

@@ -20,7 +20,7 @@ from PIL import Image
 from capture_fixture import COLORS, create_banded_fixture, create_fixture, verify_bed_surface, verify_camera_replay, verify_capture
 from preparation_fixture import create_software_profiles, extruded_fixture, linear_deposition_paths, object_material_assignments, tower_paths
 
-ENGINE_SOURCE_REVISION = "6320f7282263ac81d5a133c47e77e08191b409a2"
+ENGINE_SOURCE_REVISION = "9464172e6d7798cf6c7a141387b192884994584a"
 
 
 def verify_thumbnail(payload, name):
@@ -215,7 +215,7 @@ with tempfile.TemporaryDirectory() as directory:
         with urllib.request.urlopen("http://127.0.0.1:8003/readyz", timeout=5) as response:
             readiness = json.load(response)
         assert readiness["state"] == "ready"
-        assert readiness["engine"] == "OrcaSlicer" and readiness["version"] == "2.5.1"
+        assert readiness["engine"] == "OrcaSlicer" and readiness["version"] == "2.5.4"
         assert readiness["native_capture"] is True
         assert all(count > 0 for count in readiness["profile_counts"].values())
         verify_library_preview()
@@ -302,6 +302,7 @@ with tempfile.TemporaryDirectory() as directory:
                 with zipfile.ZipFile(project / model / "model.gcode.3mf") as package:
                     project_settings = json.loads(package.read("Metadata/project_settings.config"))
                 assert project_settings["filament_colour"][0].upper() == colours[model], project_settings["filament_colour"]
+            assert state["native_warnings"] == {"state": "reported", "items": [], "truncated": False}, state["native_warnings"]
             verify_package(project / model / "model.gcode.3mf")
             review = request("review", {"slice": handle, "toolpath": toolpath, "first_layer": 1, "last_layer": 1})
             assert review["kind"] == "actual_toolpath" and review["segments"] > 0
@@ -334,6 +335,26 @@ with tempfile.TemporaryDirectory() as directory:
             assert re.search(r"(?:^|\n)M620 S(\d+)A\nT\1\nM621 S\1A(?:\n|$)",
                              "\n".join(routing)), f"missing AMS startup sequence for {printer}"
             assert all("inherits" not in profile for profile in [settings["printer"], settings["process"], *settings["filaments"]])
+            handles.append(handle)
+        # Orca warns about unsupported arms itself; the same part with supports is clean.
+        extruded_fixture(project / "tee.stl", "tee")
+        for support, plates in (("0", [1]), ("1", [])):
+            handle = {"project_id": "native-slice", "output_dir": f"tee-support-{support}"}
+            state = request("prepare", {**handle, "source": "tee.stl", "build_plate": "Textured PEI Plate",
+                "printer": {"name": "Bambu Lab X1 Carbon 0.4 nozzle"},
+                "process": {"name": "0.20mm Standard @BBL X1C", "overrides": {"enable_support": support}},
+                "filaments": [{"name": "Bambu PLA Basic @BBL X1C"}],
+                "auto_arrange": True, "timeout_seconds": 300})
+            deadline = time.monotonic() + 360
+            while state["status"] == "running" and time.monotonic() < deadline:
+                time.sleep(0.5)
+                state = request("status", handle)
+            print("NATIVE_WARNINGS", support, json.dumps(state.get("native_warnings")), flush=True)
+            assert state["status"] == "completed", state
+            items = state["native_warnings"]["items"]
+            assert [item["plate"] for item in items] == plates, items
+            assert all(item["kind"] in ("floating_regions", "floating_cantilever", "large_overhangs") for item in items)
+            assert "warning_message" not in (project / handle["output_dir"] / "result.json").read_text()
             handles.append(handle)
         verify_paint(project, project / "capture-template/model.gcode.3mf")
         fixture_path = project / "capture-layout.3mf"
@@ -783,7 +804,7 @@ with tempfile.TemporaryDirectory() as directory:
         record = (root / reference["path"]).read_bytes()
         assert hashlib.sha256(record).hexdigest() == reference["sha256"]
         engine = json.loads(record)["data"]["engine"]
-        assert engine["version"] == "2.5.1" and engine["source_revision"] == ENGINE_SOURCE_REVISION
+        assert engine["version"] == "2.5.4" and engine["source_revision"] == ENGINE_SOURCE_REVISION
         evidence = {"engine_source_revision": engine["source_revision"],
             "physical_result": "not_observed", "flat_top": [{"slice": result["handle"],
                 "slice_provenance": result["state"]["provenance"], "review": result["review"]["provenance"],

@@ -12,10 +12,10 @@ it is not a GPU performance measurement or a photograph of a printed part.
 
 ## Install the service
 
-Follow [installation](installation.md) on a Linux/amd64 host with an NVIDIA GPU,
-Docker Engine and Compose, and the NVIDIA Container Toolkit. Python 3.11 or
-newer runs the included client. The guide covers matching images, a protected
-credential, workspace storage, startup, and readiness.
+Follow [installation](installation.md) on a Linux/amd64 host with Docker Engine
+and Compose. Python 3.11 or newer runs the included client. The guide installs
+published images, creates a protected credential, and starts the services. An
+NVIDIA GPU is optional; see [what works without one](installation.md#what-works-without-a-gpu).
 
 The service provides Blender, OpenSCAD, native CAD, and slicing. You supply an
 MCP client: an application that lets your assistant call Printable's tools.

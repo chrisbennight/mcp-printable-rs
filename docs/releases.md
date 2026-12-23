@@ -43,10 +43,19 @@ Actions artifact contains the record's immutable reference. Failed publication
 can leave individual images in the registry; deployments consume the completed
 record, not an arbitrary component tag.
 
-The record also has a `main` tag for update discovery. It advances only after
-publication succeeds for current `main`. Deployment repositories must pin a
+The image-set record also has a `sha-<full commit>` tag on the same digest. The
+`printable-publication-<run>-<attempt>` Actions artifact, uploaded by the
+`publish` job, holds a JSON file that binds that tag and digest to the source
+commit, workflow run and attempt. Deployment updaters use it to confirm which
+commit a release was built from.
+
+The record also has a `main` tag for update discovery. Each successful
+publication whose commit is the tagged commit or a descendant of it advances the
+tag, even when newer commits have merged since. Any other publication, such as a
+rerun of an older commit, leaves the tag where it is. Publications run one at a
+time, so two builds cannot move it at once. Deployment repositories must pin a
 digest, such as `main@sha256:...`; moving the discovery tag does not update an
-installed digest. Rerunning an older commit does not move this tag backwards.
+installed digest.
 
 Publication uses the workflow's built-in `GITHUB_TOKEN` with `packages: write`.
 Test jobs have read-only repository permissions. Public package access is a

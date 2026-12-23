@@ -1,5 +1,5 @@
 //! The `photo` workflow: estimates from a workspace photograph, made by the
-//! photograph worker on its GPU.
+//! photograph worker.
 
 use super::*;
 

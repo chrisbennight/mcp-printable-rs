@@ -1868,6 +1868,74 @@ async fn workspace_write_refuses_overwrite_and_bad_base64() {
 }
 
 #[tokio::test]
+async fn write_stores_text_exactly_and_needs_one_content_form() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ws = workspace(Some(tmp.path()));
+    let up = uploads();
+    let blender = client("127.0.0.1", 9);
+    let cfg = settings("127.0.0.1", 9);
+    let write = |arguments| {
+        dispatch(
+            &ws,
+            &up,
+            &blender,
+            &cfg,
+            "printable_workspace_write",
+            arguments,
+        )
+    };
+
+    let script = "width = 33.25  # Ø ≥ 5 mm\r\n\tname = \"a\\\\b\"\n";
+    let written = write(json!({"path": "part.py", "text": script}))
+        .await
+        .expect("text write");
+    assert_eq!(written["size_bytes"], json!(script.len()));
+    assert_eq!(
+        std::fs::read(tmp.path().join("part.py")).expect("stored script"),
+        script.as_bytes()
+    );
+
+    for arguments in [
+        json!({"path": "none.py"}),
+        json!({"path": "none.py", "text": "a", "data_base64": b64(b"a")}),
+    ] {
+        let err = write(arguments).await.expect_err("one content form");
+        assert_eq!(
+            err.to_string(),
+            "invalid arguments: give exactly one of text or data_base64"
+        );
+    }
+    assert!(!tmp.path().join("none.py").exists());
+
+    // The limit counts bytes, not characters.
+    write(json!({"path": "cap.py", "text": "a".repeat(CHUNK_MAX_DECODED)}))
+        .await
+        .expect("text at the limit");
+    let over = "é".repeat(CHUNK_MAX_DECODED / 2 + 1);
+    // Text and base64 meet the same limits. The last case needs a full workspace.
+    for (path, content, code) in [
+        ("over.py", over.as_str(), "payload_too_large"),
+        ("../escape.py", "a", "path_escapes"),
+        (".printable/jobs/x.json", "a", "reserved_path"),
+        ("part.exe", "a", "unsupported_type"),
+        ("part.py", "a", "already_exists"),
+        ("full.py", "a", "storage_budget_exceeded"),
+    ] {
+        if code == "storage_budget_exceeded" {
+            ws.configure_storage_budget(Some(1)).expect("tiny budget");
+        }
+        for arguments in [
+            json!({"path": path, "text": content}),
+            json!({"path": path, "data_base64": b64(content.as_bytes())}),
+        ] {
+            let err = write(arguments).await.expect_err(path);
+            assert_eq!(err.code(), code, "{path}: {err}");
+        }
+    }
+    assert!(!tmp.path().join("full.py").exists());
+}
+
+#[tokio::test]
 async fn single_shot_write_caps_at_one_chunk() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let ws = workspace(Some(tmp.path()));
@@ -2399,6 +2467,10 @@ async fn status_reports_blender_up_via_fake_addon() {
         status["blender"]["execution_limits"]["timeout_outcome"],
         json!("unknown after request delivery; never automatically retry")
     );
+    assert_eq!(
+        status["gpu"],
+        json!({"blender": "gpu", "photograph_worker": "not_configured", "limits": []})
+    );
     assert_eq!(status["workspace"]["confined"], json!(false));
     assert_eq!(status["workspace"]["workspace_root"], Value::Null);
     // openscad section is present regardless of whether a binary is found.
@@ -2406,6 +2478,95 @@ async fn status_reports_blender_up_via_fake_addon() {
         status["openscad"].get("available").is_some(),
         "status: {status}"
     );
+}
+
+#[tokio::test]
+async fn status_names_what_is_unavailable_or_slow_without_a_gpu() {
+    let fake = FakeAddon::ok(
+        "bridge_status",
+        json!({"blender_version": "5.2.0", "render_device": "CPU"}),
+        "0.2.5",
+    )
+    .await;
+    let worker = |device: &'static str| async move {
+        let app = axum::Router::new().route(
+            "/readyz",
+            axum::routing::get(move || async move {
+                axum::Json(json!({"ready": true, "capabilities": {"reconstruct": true,
+                    "depth": true, "object": false, "photo_jobs": "empty", "device": device}}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        printable_server::recon::ReconClient::configure(&|name| {
+            (name == "PRINTABLE_RECON_ENDPOINT").then(|| endpoint.clone())
+        })
+        .unwrap()
+        .unwrap()
+    };
+    let report = |recon: Arc<printable_server::recon::ReconClient>, blender: BlenderClient| async move {
+        let mut config = settings("127.0.0.1", 9);
+        config.recon = Some(recon);
+        let status = dispatch(
+            &workspace(None),
+            &uploads(),
+            &blender,
+            &config,
+            "printable_status",
+            json!({}),
+        )
+        .await
+        .unwrap();
+        status["gpu"].clone()
+    };
+
+    let processor = worker("cpu").await;
+    processor.refresh().await;
+    let gpu = report(processor, client(&fake.host(), fake.port())).await;
+    assert_eq!(gpu["blender"], "processor");
+    assert_eq!(gpu["photograph_worker"], "processor");
+    let states = gpu["limits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|limit| {
+            assert!(!limit["reason"].as_str().unwrap().is_empty());
+            (
+                limit["feature"].as_str().unwrap(),
+                limit["state"].as_str().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        states,
+        [
+            ("EEVEE renders and native viewport captures", "slow"),
+            ("CYCLES renders", "slow"),
+            ("photo.object", "unavailable"),
+            (
+                "MoGe-3 models in photo.analyze and photo.relief",
+                "unavailable"
+            ),
+            (
+                "photo.depth, and normals in photo.analyze and photo.relief",
+                "slow"
+            ),
+        ]
+    );
+
+    // A worker that chooses its own device, one that has not answered and a
+    // Blender that cannot be reached are unknown, not fine.
+    let automatic = worker("auto").await;
+    automatic.refresh().await;
+    let silent = worker("cuda").await;
+    for recon in [automatic, silent] {
+        let gpu = report(recon, client("127.0.0.1", 9)).await;
+        assert_eq!(
+            gpu,
+            json!({"blender": "unknown", "photograph_worker": "unknown", "limits": []})
+        );
+    }
 }
 
 #[tokio::test]
@@ -3421,6 +3582,7 @@ async fn mesh_validation_checks_a_design_revisions_requirements() {
                 "format_version": 1, "units": "mm",
                 "requirements": {
                     "bore": {"kind": "hole_pattern", "centers_mm": [[10, 5]], "radius_mm": 2, "tolerance_mm": 0.05},
+                    "bore_through": {"kind": "hole_pattern", "centers_mm": [[10, 5]], "radius_mm": 2, "tolerance_mm": 0.05, "through": true},
                     "size": {"kind": "dimensions", "size_mm": [12, 12, 4], "tolerance_mm": 0.05}
                 }}}),
         ))
@@ -10864,7 +11026,7 @@ async fn photo_objects_are_rebuilt_as_checked_solids_unless_the_raw_surface_is_k
             checkpoints: runtime.clone(),
             landmarker: runtime.join("absent"),
             segmenter: runtime.join("absent"),
-            device: "cpu".into(),
+            device: "auto".into(),
             timeout,
             depth_script: runtime.join("absent.py"),
             depth_model: runtime.join("absent"),

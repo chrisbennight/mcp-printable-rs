@@ -5,14 +5,14 @@ see [Slice, review, and send a print](workflows/model-to-printer.md).
 
 The `slice` workflow uses a separate, credential-free OrcaSlicer worker. It shares
 the project workspace with the server and other engines, but cannot control a
-printer. The packaged worker uses OrcaSlicer 2.5.1 and its BBL profile collection.
+printer. The packaged worker uses OrcaSlicer 2.5.4 and its BBL profile collection.
 Profile availability is not a claim of compatibility with every printer.
 The worker lets OrcaSlicer attempt to slice 3MF projects saved by newer slicer
 versions. OrcaSlicer can still reject project features it cannot process.
 
 ## Why Printable maintains an OrcaSlicer fork
 
-The packaged [OrcaSlicer fork release](https://github.com/chrisbennight/OrcaSlicer/releases/tag/local-2.5.1-6320f72)
+The packaged [OrcaSlicer fork release](https://github.com/chrisbennight/OrcaSlicer/releases/tag/local-2.5.4-9464172)
 adds `--capture-workspace`, the native engine action behind
 [`slice.capture`](#native-layout-capture). It opens a project or prepared
 3MF under an isolated display and renders the requested Orca workspace view.
@@ -21,9 +21,12 @@ resolved view, and show or hide beds, plate identifiers, and Orca's estimated
 prime towers. Printable binds the image and resolved view to the exact source
 artifact and retains them as observation evidence.
 
-[OrcaSlicer 2.5.1](https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/v2.5.1)
+[OrcaSlicer 2.5.4](https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/v2.5.4)
 can generate plate thumbnails through its CLI. Workspace capture still needs
 the fork for the selection, camera, and native metadata this workflow requires.
+The fork also reports warnings raised while Orca writes G-code, such as a move
+through a collision volume, on the plate they belong to. Upstream's CLI reports
+them on the next plate and drops them for the last one.
 The package uses upstream's thumbnail, per-filament bounds, tool-change bounds,
 and STL reader implementations.
 
@@ -77,13 +80,13 @@ Printable reads JSON presets from the same source revision. It resolves inherite
 settings, applies the included templates in their listed order, then applies the
 selected preset's own settings and any caller overrides. The worker passes the
 resolved settings to Orca as JSON.
-Orca 2.5.1 represents `enable_arc_fitting` with an enum. Existing string
+Orca 2.5.4 represents `enable_arc_fitting` with an enum. Existing string
 overrides of `0` or `false` resolve to `disabled`. Values of `1` or `true`
 resolve to `enabled`. Discovery shows the current enum choices.
-Orca 2.5.1 marks `silent_mode` obsolete. Remove that key before replaying saved
+Orca 2.5.4 marks `silent_mode` obsolete. Remove that key before replaying saved
 requests that set it as a printer override.
 
-Each selected profile may override any allowed OrcaSlicer 2.5.1 setting in its category.
+Each selected profile may override any allowed OrcaSlicer 2.5.4 setting in its category.
 `settings` lists those settings with the resolved profile value, its originating
 profile or explicit override, and whether each one is overrideable. A null profile
 value means the profile leaves it unspecified. The separate `definition.default`
@@ -124,8 +127,20 @@ and retained slice provenance include `settings_substitutions`. In the
 `reported` state, `keys` lists the settings the engine replaced and
 `truncated` indicates that the key list is incomplete. The `unavailable` state
 reports an invalid or oversized native report. Older runs and engines may omit
-the field. The retained native result omits raw warning records, and a report
+the field. The retained native result omits raw warning text, and a report
 that exceeds the limit or cannot be parsed is replaced with a summary artifact.
+
+The same records include `native_warnings`: Orca's own warnings about the sliced
+model, such as an overhang without supports. In the `reported` state, `items`
+holds at most 32 different warnings and `truncated` says whether more were
+dropped. Each has a `kind`, a short `message` and, when Orca names it, the
+`plate` number. Orca's text can contain object names and paths, so
+the message is Printable's own wording; `other` marks a warning it does not
+recognize. A warning does not fail or block a slice.
+
+An empty list does not prove the slice has no problem. Read `preflight` for
+collision findings.
+
 Static bounds do not establish suitable printing values.
 
 `catalog_identity` identifies the packaged engine and corresponding source.
@@ -491,7 +506,7 @@ file from a clean checkout of that revision and review the difference:
 
 ```sh
 python3 scripts/orca_settings.py /path/to/OrcaSlicer \
-  --engine-version 2.5.1 \
+  --engine-version 2.5.4 \
   --source-revision FULL_COMMIT_SHA \
   --output crates/printable-server/src/slicing/orca-settings.json
 ```

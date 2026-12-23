@@ -15,15 +15,15 @@
   "components": [
     {
       "name": "Blender",
-      "version": "5.2.0",
+      "version": "5.2.6",
       "roles": [
         "blender"
       ],
       "license": "GPL-3.0-or-later",
-      "source_url": "https://download.blender.org/source/blender-5.2.0.tar.xz",
-      "binary_url": "https://download.blender.org/release/Blender5.2/blender-5.2.0-linux-x64.tar.xz",
-      "binary_sha256": "96f6c181a30f4950607839dc84d42a354b250d8a0231b098b59b7bc69c351c48",
-      "source_sha256": "a5f99fc5fabf5062e661ca55d70987ae8f08d33324ac4865f133bbed7498d7bf",
+      "source_url": "https://download.blender.org/source/blender-5.2.6.tar.xz",
+      "binary_url": "https://download.blender.org/release/Blender5.2/blender-5.2.6-linux-x64.tar.xz",
+      "binary_sha256": "cb46b4a3f2cb033e4a1813d024ca5b184bd8738194e5aca8e6d313cd8a4cde4e",
+      "source_sha256": "6f828baa187631f2ac16652cc9c03bde9628ea02c7cf4991ecbeef8f7cf3daea",
       "recipe_paths": [
         "blender/Dockerfile"
       ],
@@ -33,16 +33,16 @@
     },
     {
       "name": "OrcaSlicer",
-      "version": "local-2.5.1-6320f72",
+      "version": "local-2.5.4-9464172",
       "roles": [
         "slicer"
       ],
       "license": "AGPL-3.0-only",
-      "source_url": "https://github.com/chrisbennight/OrcaSlicer/archive/6320f7282263ac81d5a133c47e77e08191b409a2.tar.gz",
-      "source_commit": "6320f7282263ac81d5a133c47e77e08191b409a2",
-      "binary_url": "https://github.com/chrisbennight/OrcaSlicer/releases/download/local-2.5.1-6320f72/OrcaSlicer_Linux_AppImage_Ubuntu2404_local-2.5.1-6320f72.AppImage",
-      "binary_sha256": "b4c4fd90cd0fc7ec364373883ead5d7f7eafc68d7378445de4d831fddc3fdf0d",
-      "source_sha256": "955543783b0527a0d65c78437a1d6ec483ce140748c0cf3e2094074a2d7c5e21",
+      "source_url": "https://github.com/chrisbennight/OrcaSlicer/archive/9464172e6d7798cf6c7a141387b192884994584a.tar.gz",
+      "source_commit": "9464172e6d7798cf6c7a141387b192884994584a",
+      "binary_url": "https://github.com/chrisbennight/OrcaSlicer/releases/download/local-2.5.4-9464172/OrcaSlicer_Linux_AppImage_Ubuntu2404_local-2.5.4-9464172.AppImage",
+      "binary_sha256": "907d9f2163b550dd2525581046acf4712def13542245c5068ea731ca68eb7eda",
+      "source_sha256": "456838aa80ab38fe722bede8f4dd6577f75c311f7204e37ce98ad5b081622357",
       "recipe_paths": [
         "Dockerfile"
       ],
@@ -147,7 +147,7 @@
     },
     {
       "name": "Manifold",
-      "version": "3.5.2",
+      "version": "3.5.5",
       "roles": [
         "server",
         "cad",
@@ -155,23 +155,23 @@
         "recon"
       ],
       "license": "Apache-2.0",
-      "source_url": "https://github.com/elalish/manifold/archive/11235e6b8ebea2dbed8aec4285685aafd3d95667.tar.gz",
-      "source_commit": "11235e6b8ebea2dbed8aec4285685aafd3d95667",
-      "declared_ref": "v3.5.2",
+      "source_url": "https://github.com/elalish/manifold/archive/32271a1a999ce721ffaf5ab10e9746ceeb696547.tar.gz",
+      "source_commit": "32271a1a999ce721ffaf5ab10e9746ceeb696547",
+      "declared_ref": "v3.5.5",
       "recipe_paths": [
         "Cargo.lock",
         "crates/printable-geom/Cargo.toml",
         "Dockerfile"
       ],
-      "binding_source_url": "https://static.crates.io/crates/manifold-csg-sys/manifold-csg-sys-3.5.104.crate",
-      "binding_source_sha256": "9e64dddec38e7f930b9a311adc289519aa2ad864c823082f9de3428d6fac6cb5",
+      "binding_source_url": "https://static.crates.io/crates/manifold-csg-sys/manifold-csg-sys-3.5.106.crate",
+      "binding_source_sha256": "618f8490ed92c759f14256b6fb58b33b74828a348318057196d083c8ef65ea9c",
       "binding_recipe_paths": [
         "build.rs",
         "build/fetch.rs",
         "build/patch.rs"
       ],
       "notice_urls": [
-        "https://github.com/elalish/manifold/blob/11235e6b8ebea2dbed8aec4285685aafd3d95667/LICENSE"
+        "https://github.com/elalish/manifold/blob/32271a1a999ce721ffaf5ab10e9746ceeb696547/LICENSE"
       ],
       "description": "Declared input of the locked Rust binding. The tag resolution is a source locator, not evidence of the commit compiled into an image. The binding archive defines optional carry-patch handling."
     },
@@ -192,8 +192,8 @@
         "crates/printable-geom/Cargo.toml",
         "Dockerfile"
       ],
-      "upstream_recipe_url": "https://github.com/elalish/manifold/blob/11235e6b8ebea2dbed8aec4285685aafd3d95667/cmake/manifoldDeps.cmake",
-      "patch_url": "https://github.com/elalish/manifold/blob/11235e6b8ebea2dbed8aec4285685aafd3d95667/cmake/patches/0001-clipper2-no-iostream.patch",
+      "upstream_recipe_url": "https://github.com/elalish/manifold/blob/32271a1a999ce721ffaf5ab10e9746ceeb696547/cmake/manifoldDeps.cmake",
+      "patch_url": "https://github.com/elalish/manifold/blob/32271a1a999ce721ffaf5ab10e9746ceeb696547/cmake/patches/0001-clipper2-no-iostream.patch",
       "notice_urls": [
         "https://github.com/AngusJohnson/Clipper2/blob/46f639177fe418f9689e8ddb74f08a870c71f5b4/LICENSE"
       ],

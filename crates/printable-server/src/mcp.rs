@@ -14,7 +14,7 @@ use rmcp::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, CustomRequest,
         CustomResult, Implementation, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
         ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
-        Resource, ResourceContents, ServerCapabilities, ServerInfo, SubscriptionFilter, Tool,
+        Resource, ResourceContents, ServerCapabilities, ServerConfig, SubscriptionFilter, Tool,
     },
     service::{RequestContext, SubscriptionContext},
 };
@@ -555,8 +555,8 @@ impl ServerHandler for PrintableServer {
         Cow::Borrowed(SUPPORTED_PROTOCOL_VERSIONS)
     }
 
-    fn get_info(&self) -> ServerInfo {
-        let mut info = ServerInfo::default();
+    fn get_info(&self) -> ServerConfig {
+        let mut info = ServerConfig::default();
         info.protocol_version = ProtocolVersion::V_2026_07_28;
         let capabilities = ServerCapabilities::builder().enable_tools();
         let capabilities = if resources::RESOURCES.is_empty() {
@@ -948,7 +948,7 @@ mod tests {
         ("bake_texture", 1_191, 2_084),
         ("job", 7_380, 0),
         ("job_read", 1_642, 0),
-        ("project", 11_339, 0),
+        ("project", 11_483, 0),
         ("collection", 3_267, 0),
         ("catalog", 8_572, 0),
         ("head", 18_785, 0),
@@ -957,14 +957,14 @@ mod tests {
         ("photo_read", 847, 0),
         ("library", 1_583, 0),
         ("library_read", 1_335, 0),
-        ("artifact", 4_068, 0),
+        ("artifact", 4_138, 0),
         ("artifact_read", 2_273, 0),
     ];
     /// Characters in one tool's description.
     const DESCRIPTION_BUDGET: usize = 600;
     /// Bytes of every advertised tool entry together: names, descriptions,
     /// annotations and schemas.
-    const CATALOG_BUDGET: usize = 205_846;
+    const CATALOG_BUDGET: usize = 206_060;
 
     #[test]
     fn advertised_contracts_stay_within_their_size_budgets() {

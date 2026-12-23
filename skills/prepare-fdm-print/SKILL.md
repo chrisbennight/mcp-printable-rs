@@ -88,7 +88,10 @@ read `would_remove`, the parts it would delete, rather than
 `floating_parts`, which is judged from the lowest part and can name the main
 part; set it when those parts are debris rather than intended parts, set
 `keep_cavities` only when inward-facing pieces are intended cavities, and lower `edge_length_mm` when the default would
-smooth away detail that matters. A refused result (`print_check_failed`) wrote
+smooth away detail that matters. If the report has `lost`, here or in a photo
+object's `solid_rebuild`, follow its message: either a major part is missing, so
+say so and do not present the result as complete, or a small part may be, so
+compare thin parts with the source. A refused result (`print_check_failed`) wrote
 nothing; report its problems rather than slicing the original. Do not rebuild a
 valid CAD export: the rebuild rounds sharp edges and fitting surfaces.
 
@@ -248,6 +251,8 @@ result. Do not assume a globally best tower location, brim width or Z-hop height
 Bed-moving printers and fixed-bed machines have different motion considerations.
 Priming restores extrusion after a tool change; reducing color-flushing waste
 does not by itself establish that priming can be omitted.
+Orca drops the prime tower, without a warning, when two or more objects or copies
+print `by object`; use `print_sequence` `by layer` to keep one.
 
 When a tower fails, separate bed detachment, body breakage above an attached brim,
 splitting between materials, and possible buildup or toolhead contact. Use actual
@@ -376,14 +381,16 @@ Choose a work budget appropriate to the model.
 
 Retain the returned handle and inspect `slice_read.status` until terminal. After a
 lost response, inspect that same output directory instead of submitting again.
-Read native warnings and failures; an unknown outcome is not permission to replay.
+Read `native_warnings` and failures; an unknown outcome is not permission to replay.
+Tell the user about each warning before printing. Pass the slice's `provenance` as
+`evidence.slice` to `print.import` so `slice_check` repeats them there.
 Use the completed summary for package, plate and material identity, and retained
 `settings.json` for full resolved profile settings.
 
 If Orca rejects a Bambu Studio 3MF with `raft_first_layer_expansion: -1`,
 Bambu's `-1` means auto. Query the selected process with `slice_read.settings`. If
 the setting's `value` is null, use `definition.default.value` (2 mm in Orca
-2.5.1). If the failed run's `settings.json` lacked that value, retry with it as a
+2.5.4). If the failed run's `settings.json` lacked that value, retry with it as a
 string in `process.overrides.raft_first_layer_expansion`.
 If the run already used that value or the same error recurs, use a separate 3MF
 copy with only that embedded setting replaced. Reinspect the copy with

@@ -9,7 +9,7 @@
 //! success or failure.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
     time::Duration,
 };
@@ -41,8 +41,8 @@ const MAX_SUBMISSION_BYTES: u64 = 4 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FollowSettings {
     pub interval: Duration,
-    /// How long after its submission a print is followed before its outcome
-    /// is recorded as unknown.
+    /// How long after it was last sent or started a print is followed before
+    /// its outcome is recorded as unknown.
     pub max_follow: Duration,
 }
 
@@ -86,12 +86,28 @@ struct Pending {
     project_id: String,
     submissions: Vec<RecordRef>,
     submitted_unix_ms: u64,
+    last_sent_unix_ms: u64,
     /// The queue item the backend returned when it accepted the submission.
     acknowledged: Option<QueueItem>,
 }
 
+/// What earlier passes learned about submitted prints.
+#[derive(Debug, Default)]
+pub struct Seen {
+    /// Prints that already have a final record.
+    recorded: HashSet<u64>,
+    /// When to look again at prints not yet started when their follow time ended.
+    set_aside: HashMap<u64, u64>,
+}
+
 fn unix_ms(modified_ns: i64) -> u64 {
     u64::try_from(modified_ns / 1_000_000).unwrap_or(0)
+}
+
+/// When the backend says the print started, if it gives a readable time.
+fn started_unix_ms(item: &QueueItem) -> Option<u64> {
+    let at = chrono::DateTime::parse_from_rfc3339(item.started_at.as_deref()?).ok()?;
+    u64::try_from(at.timestamp_millis()).ok()
 }
 
 /// Read a retained submission directly. Submissions are small, immutable and
@@ -164,6 +180,7 @@ fn pending(
         // latest acceptance describes the print as it was last sent.
         links.sort_by(|(a, a_ms), (b, b_ms)| a_ms.cmp(b_ms).then_with(|| a.path.cmp(&b.path)));
         let submitted_unix_ms = links.first().map_or(0, |(_, ms)| *ms);
+        let last_sent_unix_ms = links.last().map_or(0, |(_, ms)| *ms);
         let submissions: Vec<RecordRef> = links.into_iter().map(|(link, _)| link).collect();
         let record = match read_submission(workspace, &submissions[submissions.len() - 1]) {
             Ok(record) => record,
@@ -194,6 +211,7 @@ fn pending(
             project_id,
             submissions,
             submitted_unix_ms,
+            last_sent_unix_ms,
             acknowledged,
         });
     }
@@ -282,12 +300,18 @@ pub async fn pass(
     workspace: &Arc<Workspace>,
     settings: FollowSettings,
     now_unix_ms: u64,
-    finished: &mut HashSet<u64>,
+    seen: &mut Seen,
 ) -> Result<PassReport, ToolError> {
     let scan = Arc::clone(workspace);
-    let known = finished.clone();
-    let (pending, recorded) = blocking(move || pending(&scan, &known)).await?;
-    finished.extend(recorded);
+    let known = seen.recorded.clone();
+    let (mut pending, recorded) = blocking(move || pending(&scan, &known)).await?;
+    seen.recorded.extend(recorded);
+    let max_follow_ms = u64::try_from(settings.max_follow.as_millis()).unwrap_or(u64::MAX);
+    let lapsed = |since: u64| now_unix_ms.saturating_sub(since) > max_follow_ms;
+    pending.retain(|print| {
+        let waiting = seen.set_aside.get(&print.print_id);
+        !lapsed(print.last_sent_unix_ms) || waiting.is_none_or(|again| now_unix_ms >= *again)
+    });
     let mut report = PassReport {
         followed: pending.len(),
         ..PassReport::default()
@@ -296,7 +320,7 @@ pub async fn pass(
         return Ok(report);
     }
     // Records are written once, so a print waits for a pass that can also read
-    // the printer list; only a print past its follow time is recorded without.
+    // the printer list.
     let listed = match service.read.printers().await {
         Ok(printers) => Some(
             printers
@@ -304,20 +328,29 @@ pub async fn pass(
                 .map(|printer| (printer.id, (printer.name, printer.model)))
                 .collect::<BTreeMap<u64, (String, Option<String>)>>(),
         ),
+        // Retries continue past the follow time, but their warnings do not.
+        Err(_) if pending.iter().all(|print| lapsed(print.last_sent_unix_ms)) => None,
         Err(error) => {
             tracing::warn!(error = %error, "could not read the printer list; deferring unfinished prints");
             None
         }
     };
-    let printers = listed.clone().unwrap_or_default();
-    let max_follow_ms = u64::try_from(settings.max_follow.as_millis()).unwrap_or(u64::MAX);
+    let Some(printers) = listed else {
+        report.deferred = pending.len();
+        return Ok(report);
+    };
     for print in pending {
-        let expired = now_unix_ms.saturating_sub(print.submitted_unix_ms) > max_follow_ms;
-        if listed.is_none() && !expired {
-            report.deferred += 1;
+        let read = service.read.print_job(print.print_id).await;
+        // The print may have been started in Bambuddy itself.
+        let started = read.as_ref().ok().and_then(started_unix_ms).unwrap_or(0);
+        let expired = lapsed(print.last_sent_unix_ms.max(started));
+        // A print nobody started has no outcome to record yet.
+        if expired && matches!(&read, Ok(item) if item.status == "pending") {
+            seen.set_aside
+                .insert(print.print_id, now_unix_ms + max_follow_ms);
             continue;
         }
-        let value = match service.read.print_job(print.print_id).await {
+        let value = match read {
             Ok(item) if FINAL_STATES.contains(&item.status.as_str()) => {
                 let outcome = item.status.clone();
                 record(&print, Some(&item), &outcome, None, &printers, now_unix_ms)
@@ -339,14 +372,10 @@ pub async fn pass(
                 &printers,
                 now_unix_ms,
             ),
-            Err(_) if expired => record(
-                &print,
-                None,
-                "unknown",
-                Some("the printer backend could not be read before the follow time ended"),
-                &printers,
-                now_unix_ms,
-            ),
+            Err(_) if expired => {
+                report.deferred += 1;
+                continue;
+            }
             Err(error) => {
                 tracing::warn!(
                     print_id = print.print_id,
@@ -360,7 +389,7 @@ pub async fn pass(
         let target = Arc::clone(workspace);
         let print_id = print.print_id;
         blocking(move || write(&target, &print, &value)).await?;
-        finished.insert(print_id);
+        seen.recorded.insert(print_id);
         report.recorded += 1;
     }
     Ok(report)
@@ -372,7 +401,7 @@ pub fn spawn(service: Arc<PrinterService>, workspace: Arc<Workspace>, cancel: Ca
         return;
     };
     tokio::spawn(async move {
-        let mut finished = HashSet::new();
+        let mut seen = Seen::default();
         let mut interval = tokio::time::interval(settings.interval);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -385,7 +414,7 @@ pub fn spawn(service: Arc<PrinterService>, workspace: Arc<Workspace>, cancel: Ca
                 &workspace,
                 settings,
                 crate::printers::observations::now_ms(),
-                &mut finished,
+                &mut seen,
             )
             .await
             {
@@ -488,6 +517,64 @@ mod tests {
         reference
     }
 
+    /// Store an accepted submission as if it was made at `at_unix_ms`.
+    fn submit_at(
+        root: &std::path::Path,
+        workspace: &Workspace,
+        print_id: u64,
+        action: &str,
+        at_unix_ms: u64,
+    ) {
+        let reference = provenance::store(
+            workspace,
+            Kind::Submission,
+            "desk",
+            json!({"action":action,"outcome":"accepted","print_id":print_id,
+                "queue_acknowledgement":{"id":print_id,"printer_id":1,"manual_start":action == "stage",
+                    "status":"pending"}}),
+        )
+        .unwrap();
+        let link = format!("{LINKS}/{print_id}/{}.json", reference.sha256);
+        workspace
+            .write_reserved_artifact(&link, &serde_json::to_vec(&reference).unwrap(), false)
+            .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(root.join(link))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(at_unix_ms))
+            .unwrap();
+    }
+
+    /// A backend whose answer for print 7 the test changes over time.
+    async fn changing_job(server: &MockServer) -> Arc<std::sync::Mutex<(u16, Value)>> {
+        let state = Arc::new(std::sync::Mutex::new((200, Value::Null)));
+        let answer = Arc::clone(&state);
+        Mock::given(method("GET"))
+            .and(path("/api/v1/queue/7"))
+            .respond_with(move |_: &wiremock::Request| {
+                let (status, body) = answer.lock().unwrap().clone();
+                ResponseTemplate::new(status).set_body_json(body)
+            })
+            .mount(server)
+            .await;
+        state
+    }
+
+    fn queued(status: &str, manual_start: bool, started_at: Option<&str>) -> (u16, Value) {
+        (
+            200,
+            json!({"id":7,"printer_id":1,"manual_start":manual_start,"status":status,
+                "started_at":started_at}),
+        )
+    }
+
+    /// 2026-11-01T00:00:00Z, when print 7 is staged.
+    const STAGED_MS: u64 = 1_793_491_200_000;
+    /// Eight days later, well past the 48 hour limit the tests use.
+    const STARTED_MS: u64 = STAGED_MS + 192 * HOUR_MS;
+    const STARTED_AT: &str = "2026-11-09T00:00:00.123456Z";
+
     async fn job(server: &MockServer, id: u64, status: u16, body: Value) {
         Mock::given(method("GET"))
             .and(path(format!("/api/v1/queue/{id}")))
@@ -525,7 +612,7 @@ mod tests {
         submit(&workspace, 8);
         let service = service(&backend);
         let now = crate::printers::observations::now_ms();
-        let report = pass(&service, &workspace, settings(), now, &mut HashSet::new())
+        let report = pass(&service, &workspace, settings(), now, &mut Seen::default())
             .await
             .unwrap();
         assert_eq!(
@@ -548,7 +635,7 @@ mod tests {
         assert_eq!(prints[0]["submissions"], json!([submission]));
         assert_eq!(prints[1]["outcome"], "failed");
         assert_eq!(prints[1]["error_message"], "Spaghetti detected");
-        let again = pass(&service, &workspace, settings(), now, &mut HashSet::new())
+        let again = pass(&service, &workspace, settings(), now, &mut Seen::default())
             .await
             .unwrap();
         assert_eq!(again, PassReport::default());
@@ -590,7 +677,7 @@ mod tests {
             .unwrap();
         let service = service(&backend);
         let now = crate::printers::observations::now_ms();
-        let report = pass(&service, &workspace, settings(), now, &mut HashSet::new())
+        let report = pass(&service, &workspace, settings(), now, &mut Seen::default())
             .await
             .unwrap();
         assert_eq!(report.recorded, 1);
@@ -614,19 +701,213 @@ mod tests {
         submit(&workspace, 9);
         let service = service(&backend);
         let now = crate::printers::observations::now_ms();
-        let waiting = pass(&service, &workspace, settings(), now, &mut HashSet::new())
+        let waiting = pass(&service, &workspace, settings(), now, &mut Seen::default())
             .await
             .unwrap();
         assert_eq!((waiting.followed, waiting.recorded), (1, 0));
         assert!(project_prints(&workspace, "desk").unwrap().is_empty());
         let later = now + 49 * HOUR_MS;
-        let expired = pass(&service, &workspace, settings(), later, &mut HashSet::new())
-            .await
-            .unwrap();
+        let expired = pass(
+            &service,
+            &workspace,
+            settings(),
+            later,
+            &mut Seen::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(expired.recorded, 1);
         let print = &project_prints(&workspace, "desk").unwrap()[0];
         assert_eq!(print["outcome"], "unknown");
         assert_eq!(print["backend_status"], "printing");
+    }
+
+    /// Pass at one point in time and return the outcome recorded so far.
+    async fn outcome_at(
+        service: &PrinterService,
+        workspace: &Arc<Workspace>,
+        seen: &mut Seen,
+        now: u64,
+    ) -> Option<String> {
+        pass(service, workspace, settings(), now, seen)
+            .await
+            .unwrap();
+        project_prints(workspace, "desk")
+            .unwrap()
+            .first()
+            .map(|print| print["outcome"].as_str().unwrap().to_owned())
+    }
+
+    #[tokio::test]
+    async fn a_print_started_long_after_staging_keeps_its_real_result() {
+        for started_through_printable in [true, false] {
+            for follower_ran_while_pending in [true, false] {
+                let case = (started_through_printable, follower_ran_while_pending);
+                let backend = MockServer::start().await;
+                printers(&backend).await;
+                let state = changing_job(&backend).await;
+                let (root, workspace) = workspace();
+                let service = service(&backend);
+                let mut seen = Seen::default();
+                submit_at(root.path(), &workspace, 7, "stage", STAGED_MS);
+                if follower_ran_while_pending {
+                    *state.lock().unwrap() = queued("pending", true, None);
+                    for hour in 0..192 {
+                        let now = STAGED_MS + hour * HOUR_MS;
+                        let outcome = outcome_at(&service, &workspace, &mut seen, now).await;
+                        assert_eq!(outcome, None, "{case:?} hour {hour}");
+                    }
+                }
+                if started_through_printable {
+                    submit_at(root.path(), &workspace, 7, "start", STARTED_MS);
+                }
+                *state.lock().unwrap() = queued("printing", false, Some(STARTED_AT));
+                let printing = STARTED_MS + HOUR_MS;
+                let outcome = outcome_at(&service, &workspace, &mut seen, printing).await;
+                assert_eq!(outcome, None, "{case:?} printing");
+                *state.lock().unwrap() = queued("completed", false, Some(STARTED_AT));
+                // A start made in Bambuddy is noticed within one follow time.
+                let later = STARTED_MS + 49 * HOUR_MS;
+                let outcome = outcome_at(&service, &workspace, &mut seen, later).await;
+                assert_eq!(outcome.as_deref(), Some("completed"), "{case:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_started_print_that_never_finishes_is_unknown_after_the_follow_time() {
+        for (through_printable, answer) in [
+            (true, queued("printing", false, Some(STARTED_AT))),
+            (false, queued("printing", false, Some(STARTED_AT))),
+        ] {
+            let backend = MockServer::start().await;
+            printers(&backend).await;
+            *changing_job(&backend).await.lock().unwrap() = answer;
+            let (root, workspace) = workspace();
+            let service = service(&backend);
+            let mut seen = Seen::default();
+            submit_at(root.path(), &workspace, 7, "stage", STAGED_MS);
+            if through_printable {
+                submit_at(root.path(), &workspace, 7, "start", STARTED_MS);
+            }
+            for (hours, expected) in [(1, None), (47, None), (49, Some("unknown"))] {
+                let now = STARTED_MS + hours * HOUR_MS;
+                let outcome = outcome_at(&service, &workspace, &mut seen, now).await;
+                assert_eq!(outcome.as_deref(), expected, "{through_printable} {hours}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_brief_outage_does_not_settle_a_print_that_was_only_staged() {
+        let backend = MockServer::start().await;
+        printers(&backend).await;
+        let state = changing_job(&backend).await;
+        let (root, workspace) = workspace();
+        let service = service(&backend);
+        let mut seen = Seen::default();
+        submit_at(root.path(), &workspace, 7, "stage", STAGED_MS);
+        *state.lock().unwrap() = (503, json!({"detail":"Unavailable"}));
+        let report = pass(&service, &workspace, settings(), STARTED_MS, &mut seen)
+            .await
+            .unwrap();
+        assert_eq!((report.recorded, report.deferred), (0, 1));
+        // The next pass reads it again and sees the start made in Bambuddy.
+        *state.lock().unwrap() = queued("completed", false, Some(STARTED_AT));
+        let outcome = outcome_at(&service, &workspace, &mut seen, STARTED_MS + HOUR_MS).await;
+        assert_eq!(outcome.as_deref(), Some("completed"));
+    }
+
+    #[tokio::test]
+    async fn failed_reads_past_the_limit_never_replace_the_real_result() {
+        let queued_at_limit = queued("pending", false, None);
+        let printing = queued("printing", false, Some(STARTED_AT));
+        // Released through Printable 40 hours before it starts printing.
+        for (first_answer, restart, outage_hours) in [
+            (queued_at_limit.clone(), false, 1),
+            (queued_at_limit, true, 1),
+            (printing.clone(), false, 1),
+            (printing.clone(), true, 1),
+            (printing, false, 500),
+        ] {
+            let case = format!("{first_answer:?} {restart} {outage_hours}");
+            let backend = MockServer::start().await;
+            printers(&backend).await;
+            let state = changing_job(&backend).await;
+            let (root, workspace) = workspace();
+            let service = service(&backend);
+            let mut seen = Seen::default();
+            submit_at(
+                root.path(),
+                &workspace,
+                7,
+                "start",
+                STARTED_MS - 40 * HOUR_MS,
+            );
+            *state.lock().unwrap() = first_answer;
+            let mut now = STARTED_MS + 9 * HOUR_MS;
+            assert_eq!(
+                outcome_at(&service, &workspace, &mut seen, now).await,
+                None,
+                "{case}"
+            );
+            if restart {
+                seen = Seen::default();
+            }
+            *state.lock().unwrap() = (503, json!({"detail":"Unavailable"}));
+            // Far enough on that a print set aside is read during the outage.
+            now += 48 * HOUR_MS;
+            for _ in 0..outage_hours {
+                assert_eq!(
+                    outcome_at(&service, &workspace, &mut seen, now).await,
+                    None,
+                    "{case}"
+                );
+                now += HOUR_MS;
+            }
+            *state.lock().unwrap() = queued("completed", false, Some(STARTED_AT));
+            let outcome = outcome_at(&service, &workspace, &mut seen, now).await;
+            assert_eq!(outcome.as_deref(), Some("completed"), "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_start_waits_for_the_printer_list() {
+        let backend = MockServer::start().await;
+        *changing_job(&backend).await.lock().unwrap() =
+            queued("completed", false, Some(STARTED_AT));
+        let (root, workspace) = workspace();
+        let service = service(&backend);
+        let mut seen = Seen::default();
+        submit_at(root.path(), &workspace, 7, "stage", STAGED_MS);
+        let now = STARTED_MS + HOUR_MS;
+        assert_eq!(outcome_at(&service, &workspace, &mut seen, now).await, None);
+        printers(&backend).await;
+        outcome_at(&service, &workspace, &mut seen, now).await;
+        let print = &project_prints(&workspace, "desk").unwrap()[0];
+        assert_eq!(print["outcome"], "completed");
+        assert_eq!(print["printer"]["name"], "Workshop X1C");
+    }
+
+    #[tokio::test]
+    async fn a_print_never_started_is_not_read_on_every_pass_forever() {
+        let backend = MockServer::start().await;
+        printers(&backend).await;
+        *changing_job(&backend).await.lock().unwrap() = queued("pending", true, None);
+        let (root, workspace) = workspace();
+        let service = service(&backend);
+        let mut seen = Seen::default();
+        submit_at(root.path(), &workspace, 7, "stage", STAGED_MS);
+        // Passes from hour 49 to hour 480: nine follow times past the limit.
+        for hour in 49..481 {
+            let now = STAGED_MS + hour * HOUR_MS;
+            assert_eq!(outcome_at(&service, &workspace, &mut seen, now).await, None);
+        }
+        let requests = backend.received_requests().await.unwrap().len();
+        assert_eq!(
+            requests, 18,
+            "one print and one printer list read each time"
+        );
     }
 
     #[tokio::test]
@@ -640,7 +921,7 @@ mod tests {
         submit(&workspace, 11);
         let service = service(&backend);
         let now = crate::printers::observations::now_ms();
-        let report = pass(&service, &workspace, settings(), now, &mut HashSet::new())
+        let report = pass(&service, &workspace, settings(), now, &mut Seen::default())
             .await
             .unwrap();
         assert_eq!(
@@ -664,13 +945,14 @@ mod tests {
         assert_eq!(prints[0]["plate_id"], 3);
         assert_eq!(prints[0]["ams_mapping"], json!([1]));
         assert_eq!(prints[0]["printer"]["name"], "Workshop X1C");
+        // A failed read says nothing about the print, however late it is.
         let expired = now + 49 * HOUR_MS;
         let report = pass(
             &service,
             &workspace,
             settings(),
             expired,
-            &mut HashSet::new(),
+            &mut Seen::default(),
         )
         .await
         .unwrap();
@@ -678,18 +960,11 @@ mod tests {
             report,
             PassReport {
                 followed: 1,
-                recorded: 1,
-                deferred: 0
+                recorded: 0,
+                deferred: 1
             }
         );
-        let prints = project_prints(&workspace, "desk").unwrap();
-        assert_eq!(
-            (
-                prints[1]["print_id"].as_u64(),
-                prints[1]["outcome"].as_str()
-            ),
-            (Some(11), Some("unknown"))
-        );
+        assert_eq!(project_prints(&workspace, "desk").unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -718,7 +993,7 @@ mod tests {
         }
         let service = service(&backend);
         let now = crate::printers::observations::now_ms();
-        pass(&service, &workspace, settings(), now, &mut HashSet::new())
+        pass(&service, &workspace, settings(), now, &mut Seen::default())
             .await
             .unwrap();
         let print = &project_prints(&workspace, "desk").unwrap()[0];
@@ -749,7 +1024,7 @@ mod tests {
         submit(&workspace, 13);
         let service = service(&backend);
         let now = crate::printers::observations::now_ms();
-        let report = pass(&service, &workspace, settings(), now, &mut HashSet::new())
+        let report = pass(&service, &workspace, settings(), now, &mut Seen::default())
             .await
             .unwrap();
         assert_eq!(

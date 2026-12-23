@@ -5,6 +5,7 @@ pub mod comparison;
 mod definitions;
 pub mod layout;
 pub mod model;
+pub(crate) mod native_warnings;
 pub mod package;
 pub mod paint;
 pub mod placement;
@@ -19,6 +20,7 @@ mod tests;
 mod tower;
 
 use crate::{error::ToolError, projects, provenance, upload::random_hex_id};
+use native_warnings::NativeWarnings;
 use printable_workspace::Workspace;
 use profiles::{Category, FilamentSelection, ProfileQuery, ProfileSelection, Profiles};
 use schemars::JsonSchema;
@@ -40,8 +42,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 const MAX_LOG: usize = 1024 * 1024;
-pub const ENGINE_VERSION: &str = "2.5.1";
-pub const ENGINE_SOURCE_REVISION: &str = "6320f7282263ac81d5a133c47e77e08191b409a2";
+pub const ENGINE_VERSION: &str = "2.5.4";
+pub const ENGINE_SOURCE_REVISION: &str = "9464172e6d7798cf6c7a141387b192884994584a";
 
 pub async fn forward(endpoint: Option<&str>, request: SliceRequest) -> Result<Value, ToolError> {
     let operation = match &request {
@@ -284,6 +286,7 @@ struct SliceOutputs {
     artifacts: Value,
     preflight: Value,
     settings_substitutions: Option<SettingsSubstitutions>,
+    native_warnings: Option<NativeWarnings>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -303,7 +306,7 @@ pub(crate) enum SettingsSubstitutions {
 #[serde(transparent)]
 pub(crate) struct SettingName(#[schemars(regex(pattern = "^[A-Za-z0-9_]{1,128}$"))] String);
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Clone, Copy, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SettingsReportIssue {
     TooLarge,
@@ -888,6 +891,10 @@ impl SliceWorker {
                     if let Some(substitutions) = &substitutions {
                         data["settings_substitutions"] = substitutions.clone();
                     }
+                    let native_warnings = outputs.native_warnings.map(|value| json!(value));
+                    if let Some(warnings) = &native_warnings {
+                        data["native_warnings"] = warnings.clone();
+                    }
                     match provenance::store(
                         &worker.workspace,
                         provenance::Kind::Slice,
@@ -901,6 +908,9 @@ impl SliceWorker {
                             terminal["provenance"] = json!(reference);
                             if let Some(substitutions) = substitutions {
                                 terminal["settings_substitutions"] = substitutions;
+                            }
+                            if let Some(warnings) = native_warnings {
+                                terminal["native_warnings"] = warnings;
                             }
                         }
                         Err(error) => {
@@ -1217,6 +1227,7 @@ impl SliceWorker {
         tokio::task::spawn_blocking(move || {
             let mut artifacts = BTreeMap::new();
             let mut settings_substitutions = None;
+            let mut native_warnings = None;
             let native_settings = package::collision_settings(&output.join("model.gcode.3mf"));
             let mut entries = std::fs::read_dir(&output)?.collect::<Result<Vec<_>, _>>()?;
             entries.sort_by_key(|entry| entry.file_name());
@@ -1232,7 +1243,7 @@ impl SliceWorker {
                     continue;
                 }
                 if name == "result.json" {
-                    let (bytes, substitutions) = public_native_result(&entry.path())?;
+                    let (bytes, substitutions, warnings) = public_native_result(&entry.path())?;
                     let artifact = workspace.write_generated_bytes(
                         &format!("{destination}/{name}"), &bytes, false,
                     )?;
@@ -1241,6 +1252,7 @@ impl SliceWorker {
                         json!({"artifact":artifact,"sha256":provenance::digest(&bytes)}),
                     );
                     settings_substitutions = substitutions;
+                    native_warnings = warnings;
                     continue;
                 }
                 let hash = hash_file(&entry.path())?;
@@ -1312,6 +1324,7 @@ impl SliceWorker {
                 artifacts: json!(artifacts),
                 preflight,
                 settings_substitutions,
+                native_warnings,
             })
         })
         .await
@@ -1428,9 +1441,13 @@ fn slice_error(message: &str) -> ToolError {
     ToolError::Slice(message.into())
 }
 
-fn public_native_result(
-    path: &Path,
-) -> Result<(Vec<u8>, Option<SettingsSubstitutions>), ToolError> {
+type PublicNativeResult = (
+    Vec<u8>,
+    Option<SettingsSubstitutions>,
+    Option<NativeWarnings>,
+);
+
+fn public_native_result(path: &Path) -> Result<PublicNativeResult, ToolError> {
     const MAX_REPORT_BYTES: u64 = 1024 * 1024;
 
     use std::io::Read;
@@ -1456,20 +1473,26 @@ fn public_native_result(
             let summary = SettingsSubstitutions::Unavailable { reason };
             let public =
                 serde_json::to_vec(&json!({"return_code":0,"settings_substitutions":summary}))?;
-            return Ok((public, Some(summary)));
+            return Ok((
+                public,
+                Some(summary),
+                Some(NativeWarnings::Unavailable { reason }),
+            ));
         }
     };
-    let Some(warnings) = result.remove("warnings") else {
-        return Ok((bytes, None));
-    };
-    let substitutions = match warnings.as_array() {
+    let warnings = result.remove("warnings");
+    let native_warnings = NativeWarnings::take(&mut result, warnings.as_ref());
+    if native_warnings.is_none() {
+        return Ok((bytes, None, None));
+    }
+    let substitutions = warnings.map(|warnings| match warnings.as_array() {
         Some(warnings) => settings_substitutions(warnings),
         None => SettingsSubstitutions::Unavailable {
             reason: SettingsReportIssue::Invalid,
         },
-    };
+    });
     let public = serde_json::to_vec(&result)?;
-    Ok((public, Some(substitutions)))
+    Ok((public, substitutions, native_warnings))
 }
 
 fn settings_substitutions(warnings: &[Value]) -> SettingsSubstitutions {

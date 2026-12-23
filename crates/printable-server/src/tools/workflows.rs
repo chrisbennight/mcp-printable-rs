@@ -519,7 +519,45 @@ routed_request! {
     }
 }
 
-pub fn resolve(name: &str, arguments: Value) -> Result<ResolvedCall, ToolError> {
+/// The tool and action that hold an `action` missing from `tool`, when its
+/// read-only or writing counterpart has it.
+fn moved_action(tool: &str, action: &str) -> Option<(String, String)> {
+    if action_access(tool, action).is_some() {
+        return None;
+    }
+    let read = format!("{tool}_read");
+    let collection_action = format!("collection_{action}");
+    let (owner, action) = match (tool, action) {
+        // The other tool means something else by these names, or two tools have them.
+        ("print", "list" | "history" | "status")
+        | ("project", "status")
+        | (CATALOG, "create" | "update") => return None,
+        ("collection", _) => (CATALOG, collection_action.as_str()),
+        ("print", _) => ("printer", action),
+        ("printer", _) => ("print", action),
+        ("project", _) => (CATALOG, action),
+        (CATALOG, "delete" | "add_projects" | "remove_projects") => ("collection", action),
+        (CATALOG, _) => ("project", action),
+        _ => (tool.strip_suffix("_read").unwrap_or(&read), action),
+    };
+    action_access(owner, action).map(|_| (owner.to_owned(), action.to_owned()))
+}
+
+pub fn resolve(name: &str, mut arguments: Value) -> Result<ResolvedCall, ToolError> {
+    if let Some((owner, action)) = arguments["action"]
+        .as_str()
+        .and_then(|action| moved_action(name, action))
+    {
+        return Err(ToolError::Validation(format!(
+            "action: call `{owner}` with action `{action}` instead"
+        )));
+    }
+    // The parser reports paths inside `params` only once it knows the action.
+    if let Some(object) = arguments.as_object_mut()
+        && let Some(action) = object.shift_remove("action")
+    {
+        object.shift_insert(0, "action".to_owned(), action);
+    }
     match name {
         "skill" => de::<crate::resources::skills::SkillTool>(arguments)?.resolve(),
         "inspect" => de::<InspectRequest>(arguments)?.resolve(),
@@ -662,8 +700,9 @@ pub fn refuse_unserved(
             "depth.ready",
         ),
         (_, "object") => (
-            "the photograph worker has no object generator ready",
-            "object.ready",
+            "the photograph worker has no object generator ready, which needs an NVIDIA GPU and \
+             model files",
+            "object.ready and gpu.limits",
         ),
         (_, "analyze" | "relief" | "compare") => (
             "the photograph worker has no photograph geometry models ready",
@@ -1213,6 +1252,58 @@ mod tests {
     }
 
     #[test]
+    fn refused_calls_name_the_argument_or_the_tool_that_has_the_action() {
+        for (tool, action, params, expected) in [
+            (
+                "render",
+                "gallery",
+                json!({"output_dir": "a", "views": ["front", 5]}),
+                "params.views[1]: ",
+            ),
+            (
+                "job_read",
+                "get",
+                json!({}),
+                "params: missing field `job_id`",
+            ),
+            (
+                "slice",
+                "status",
+                json!({}),
+                "call `slice_read` with action `status` instead",
+            ),
+            (
+                "collection",
+                "get",
+                json!({}),
+                "call `catalog` with action `collection_get` instead",
+            ),
+            (
+                "print",
+                "list",
+                json!({}),
+                "action: unknown variant `list`, expected one of",
+            ),
+            (
+                "catalog",
+                "create",
+                json!({}),
+                "action: unknown variant `create`, expected one of",
+            ),
+        ] {
+            for call in [
+                json!({"action": action, "params": params}),
+                json!({"params": params, "action": action}),
+            ] {
+                let Err(error) = resolve(tool, call) else {
+                    panic!("{tool} {action} was accepted");
+                };
+                assert!(error.to_string().contains(expected), "{error}");
+            }
+        }
+    }
+
+    #[test]
     fn project_scene_actions_require_and_preserve_the_complete_observation() {
         let observed = json!({
             "generation": "00000000-0000-4000-8000-000000000001",
@@ -1604,6 +1695,8 @@ mod tests {
                 "{action}"
             );
         }
+        let object = refuse_unserved(PHOTO, cold, &json!({"action": "object"})).unwrap_err();
+        assert!(object.to_string().contains("NVIDIA GPU"), "{object}");
         let from_photograph = json!({"action": "relief", "params": {"image": "coin.jpg"}});
         let analyze = refuse_unserved(PHOTO, cold, &from_photograph).unwrap_err();
         assert!(analyze.to_string().contains("analyze.ready"), "{analyze}");
