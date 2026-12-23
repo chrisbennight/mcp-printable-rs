@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from publish_images import publish_images, tested_images, publish_update_tag, verify_attestation
+from publish_images import find_release, publish_images, tested_images, publish_update_tag, verify_attestation
 from release_identity import ReleaseIdentity
 from release_record import ROLES
 from release_security import ScanEvaluation
@@ -190,6 +190,29 @@ class PublishImagesTests(unittest.TestCase):
                 finish(older, middle, error="ERROR: failed to authorize: 403 Forbidden")
             with self.assertRaises(ValueError):
                 finish("0" * 40, middle)
+
+    def test_a_published_commit_is_found_and_a_new_one_is_not(self):
+        revision, identity = "a" * 40, ReleaseIdentity()
+        repository = identity.repository("pair")
+        digest = "sha256:" + "f" * 64
+
+        def find(built_from=None, error=None):
+            def run(arguments, **kwargs):
+                self.assertIn(repository + ":sha-" + revision, arguments)
+                if built_from is None:
+                    return subprocess.CompletedProcess(arguments, 1, "", error)
+                labels = {"org.opencontainers.image.revision": built_from}
+                return subprocess.CompletedProcess(arguments, 0, json.dumps({"config": {"Labels": labels}}), "")
+            with patch("publish_images.subprocess.run", side_effect=run), \
+                    patch("publish_images.subprocess.check_output", return_value=digest + "\n"):
+                return find_release(revision, identity)
+
+        self.assertEqual(find(built_from=revision), repository + ":sha-" + "a" * 12 + "@" + digest)
+        self.assertIsNone(find(error=f"ERROR: {repository}:sha-{revision}: not found\n"))
+        with self.assertRaises(ValueError):
+            find(built_from="b" * 40)
+        with self.assertRaises(ValueError):
+            find(error="ERROR: failed to authorize: 403 Forbidden")
 
     def test_scan_failure_prevents_all_pushes(self):
         with TemporaryDirectory() as directory, \
