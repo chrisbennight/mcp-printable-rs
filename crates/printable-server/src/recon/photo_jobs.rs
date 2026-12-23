@@ -545,18 +545,18 @@ impl ReconWorker {
 
     pub fn submit_object(self: &Arc<Self>, request: ObjectRequest) -> Result<Value, ToolError> {
         request.validate()?;
+        self.require_object_gpu()?;
         self.check_destination(&request.mesh_path, request.overwrite)?;
         if request.model == ObjectModel::Trellis2
-            && (self.config.device == "cpu"
-                || !self
-                    .config
-                    .trellis
-                    .as_ref()
-                    .is_some_and(|config| config.available()))
+            && !self
+                .config
+                .trellis
+                .as_ref()
+                .is_some_and(|config| config.available())
         {
             return Err(reconstruction_error(
                 "unavailable",
-                "TRELLIS.2 needs CUDA and configured persistent model and scratch storage",
+                "TRELLIS.2 needs configured persistent model and scratch storage",
             ));
         }
         self.ensure_queue_space()?;

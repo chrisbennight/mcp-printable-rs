@@ -287,7 +287,7 @@ pub(super) struct HeadPreparePrintParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     eye_detail_depth_mm: Option<f64>,
     /// `neck` (default) ends at the neck's cut, `extended_neck` continues it
-    /// down, and `shoulders` adds a chest and shoulder block; the head keeps at
+    /// down, and `shoulders` adds chest and curved shoulders; the head keeps at
     /// least half the height.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body: Option<BodyShape>,

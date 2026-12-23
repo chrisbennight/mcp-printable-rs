@@ -1,0 +1,35 @@
+# Adds one NVIDIA GPU to the services in compose.yaml that can use it. Needs the
+# NVIDIA Container Toolkit. A service that is not running stays off.
+x-gpu: &gpu
+  resources:
+    reservations:
+      devices:
+        - driver: nvidia
+          device_ids: ["${PRINTABLE_GPU_DEVICE:-0}"]
+          capabilities: [gpu]
+
+services:
+  blender:
+    deploy: *gpu
+    environment:
+      PRINTABLE_BLENDER_UI_BACKEND: egl
+      PRINTABLE_BLENDER_RENDER_DEVICE: OPTIX
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,graphics,display
+
+  render-worker:
+    deploy: *gpu
+    environment:
+      PRINTABLE_BLENDER_RENDER_DEVICE: OPTIX
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,graphics,display
+
+  recon-worker:
+    deploy: *gpu
+    environment:
+      PRINTABLE_RECON_DEVICE: cuda
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+
+  obico-ml:
+    deploy: *gpu
+    environment:
+      NVIDIA_VISIBLE_DEVICES: ${PRINTABLE_GPU_DEVICE:-0}
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility

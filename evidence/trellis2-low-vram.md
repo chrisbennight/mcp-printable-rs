@@ -100,7 +100,7 @@ slicing success or establish physical print quality. Follow the
 ## Reproduce and interpret
 
 Use the matching published release with the
-[photograph-worker overlay](../compose.photo.yaml) and
+photograph-worker overlay `compose.photo.yaml` and
 [persistent model and scratch settings](../docs/photo-object.md#persistent-models-and-scratch-storage).
 Allow disk capacity for model data, scratch, final artifacts and publication
 copies. The manifest requires 10,506,698,875 bytes of pinned model data.
