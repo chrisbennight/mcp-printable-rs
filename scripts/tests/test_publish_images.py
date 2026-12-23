@@ -1,6 +1,7 @@
 """Only the tested images may be published; failures never publish a release record."""
 import unittest
 import json
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -119,49 +120,76 @@ class PublishImagesTests(unittest.TestCase):
                         scanner.assert_not_called()
                 mutation.assert_not_called()
 
-    def test_update_tag_moves_only_when_current_application_inputs_match(self):
-        import shutil
-        import subprocess
+    def test_update_tag_only_moves_forward(self):
         native_run = subprocess.run
-        selector = Path(__file__).resolve().parents[1] / "ci-scope.sh"
-        for changed, reverts, moves in (("README.md", False, True), ("addon/tests/test_fixture.py", False, True),
-                                        ("crates/printable-core/src/lib.rs", False, False),
-                                        ("crates/printable-core/src/lib.rs", True, False)):
-            with self.subTest(changed=changed, reverts=reverts), TemporaryDirectory() as directory:
-                root = Path(directory) / "checkout"
-                origin = Path(directory) / "origin.git"
-                root.mkdir()
-                (root / "scripts").mkdir()
-                shutil.copyfile(selector, root / "scripts/ci-scope.sh")
-                def git(*arguments):
-                    return subprocess.check_output(
-                        ["git", "-c", "user.name=CI validation", "-c", "user.email=ci@example.invalid", *arguments],
-                        cwd=root, text=True, stderr=subprocess.DEVNULL).strip()
-                git("init", "-q", "-b", "main")
-                git("add", ".")
-                git("commit", "-qm", "qualified source")
-                revision = git("rev-parse", "HEAD")
-                git("init", "--bare", "-q", str(origin))
-                git("remote", "add", "origin", str(origin))
-                path = root / changed
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("new main input")
-                git("add", ".")
-                git("commit", "-qm", "new main input")
-                if reverts:
-                    git("revert", "--no-edit", "HEAD")
-                git("push", "-q", "origin", "main")
-                git("checkout", "-q", revision)
-                docker_calls = []
-                def run(arguments, **kwargs):
-                    if arguments[0] == "docker":
-                        docker_calls.append(arguments)
-                        return subprocess.CompletedProcess(arguments, 0)
-                    return native_run(arguments, **kwargs)
-                with patch("publish_images.ROOT", root), patch("publish_images.subprocess.run", side_effect=run):
-                    publish_update_tag(revision, "record@sha256:" + "f" * 64, ReleaseIdentity())
-                self.assertEqual([call[1] for call in docker_calls], ["tag", "push"] if moves else [])
+        with TemporaryDirectory() as directory:
+            root = Path(directory) / "checkout"
+            origin = Path(directory) / "origin.git"
+            root.mkdir()
+            def git(*arguments):
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=CI validation", "-c", "user.email=ci@example.invalid",
+                     "-c", "commit.gpgsign=false", *arguments],
+                    cwd=root, text=True, stderr=subprocess.DEVNULL).strip()
+            def commit(message):
+                git("commit", "--allow-empty", "-qm", message)
+                return git("rev-parse", "HEAD")
+            git("init", "-q", "-b", "main")
+            older, middle, newer = commit("older"), commit("middle"), commit("newer")
+            git("init", "--bare", "-q", str(origin))
+            git("remote", "add", "origin", str(origin))
+            git("push", "-q", "origin", "main")
+            git("checkout", "-q", "-b", "side", older)
+            unrelated = commit("side")
+            channel = ReleaseIdentity().repository("pair") + ":main"
+            pushed = []
 
+            def finish(tag, revision, error=None):
+                """Finish one build and return the commit the tag names afterwards."""
+                record = f"record-{revision}@sha256:" + "f" * 64
+                tagged = None
+                def run(arguments, **kwargs):
+                    nonlocal tag, tagged
+                    if arguments[0] != "docker":
+                        return native_run(arguments, **kwargs)
+                    if arguments[1] == "buildx":
+                        self.assertIn(channel, arguments)
+                        if error or tag is None:
+                            return subprocess.CompletedProcess(
+                                arguments, 1, "", error or f"ERROR: {channel}: not found\n")
+                        labels = {"org.opencontainers.image.revision": tag}
+                        return subprocess.CompletedProcess(
+                            arguments, 0, json.dumps({"config": {"Labels": labels}}), "")
+                    if arguments[1] == "tag":
+                        self.assertEqual(arguments[2:], [record, channel])
+                        tagged = revision
+                    else:
+                        self.assertEqual(arguments[1:], ["push", channel])
+                        self.assertEqual(tagged, revision, "the record must be tagged before the push")
+                        pushed.append(revision)
+                        tag = tagged
+                    return subprocess.CompletedProcess(arguments, 0)
+                with patch("publish_images.ROOT", root), patch("publish_images.subprocess.run", side_effect=run):
+                    publish_update_tag(revision, record, ReleaseIdentity())
+                return tag
+
+            # Main has already moved on to a newer commit when the middle build finishes.
+            self.assertEqual(finish(older, middle), middle)
+            self.assertEqual(finish(None, middle), middle)
+            pushed.clear()
+            self.assertEqual(finish(middle, middle), middle)
+            self.assertEqual(pushed, [middle], "a rebuilt commit must publish its new record")
+            self.assertEqual(finish(newer, middle), newer)
+            self.assertEqual(finish(unrelated, middle), unrelated)
+            # Builds that finish together publish one after the other, in either order.
+            self.assertEqual(finish(finish(older, middle), newer), newer)
+            self.assertEqual(finish(finish(older, newer), middle), newer)
+            with self.assertRaises(ValueError):
+                finish(older, unrelated)
+            with self.assertRaises(ValueError):
+                finish(older, middle, error="ERROR: failed to authorize: 403 Forbidden")
+            with self.assertRaises(ValueError):
+                finish("0" * 40, middle)
 
     def test_scan_failure_prevents_all_pushes(self):
         with TemporaryDirectory() as directory, \

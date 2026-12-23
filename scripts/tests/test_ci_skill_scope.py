@@ -38,8 +38,7 @@ class BundledSkillScopeTests(unittest.TestCase):
                     subprocess.run(
                         ["bash", str(SCOPE)], cwd=root, check=True,
                         env={**os.environ, "GITHUB_EVENT_NAME": event,
-                             "BASE_SHA": base, "TARGET_SHA": git("rev-parse", "HEAD"),
-                             "GITHUB_OUTPUT": str(output)},
+                             "BASE_SHA": base, "GITHUB_OUTPUT": str(output)},
                     )
                     scope = dict(line.split("=", 1) for line in output.read_text().splitlines())
                     self.assertEqual(scope, {
@@ -73,8 +72,7 @@ class BundledSkillScopeTests(unittest.TestCase):
             subprocess.run(
                 ["bash", str(SCOPE)], cwd=root, check=True,
                 env={**os.environ, "GITHUB_EVENT_NAME": "push",
-                     "BASE_SHA": base, "TARGET_SHA": git("rev-parse", "HEAD"),
-                     "GITHUB_OUTPUT": str(output)},
+                     "BASE_SHA": base, "GITHUB_OUTPUT": str(output)},
             )
             scope = dict(line.split("=", 1) for line in output.read_text().splitlines())
             return scope
