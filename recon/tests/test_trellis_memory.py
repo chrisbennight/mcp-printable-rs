@@ -7,7 +7,7 @@ import unittest
 import torch
 from safetensors.torch import save_file
 
-from printable_recon.trellis_memory import stream_parameters
+from printable_recon.trellis_memory import parameters_without_storage, stream_parameters
 
 
 class Network(torch.nn.Module):
@@ -27,13 +27,41 @@ class Network(torch.nn.Module):
         return self.output(x)
 
 
+class PositionedNetwork(Network):
+    """Like the TRELLIS constructors: a position buffer on the parameters' device, then half precision."""
+
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("rope_phases", torch.arange(16, device=self.input.weight.device).float().sin())
+        torch.nn.init.normal_(self.output.weight)
+        for parameter in self.blocks.parameters():
+            parameter.data = parameter.data.to(torch.bfloat16)
+
+
 class ParameterTests(unittest.TestCase):
+    def test_construction_without_storage_streams_the_same_network(self):
+        with tempfile.TemporaryDirectory() as directory, torch.inference_mode():
+            built = PositionedNetwork().eval()
+            path = Path(directory) / "weights.safetensors"
+            save_file(dict(built.named_parameters()), path)
+            with parameters_without_storage():
+                empty = PositionedNetwork().eval()
+            self.assertTrue(all(parameter.is_meta for parameter in empty.parameters()))
+            for model in (built, empty):
+                stream_parameters(model, path, blocks=True)
+            described = [[(name, value.dtype, value.device, value.shape, value.requires_grad)
+                          for name, value in model.named_parameters()] for model in (built, empty)]
+            self.assertEqual(*described)
+            self.assertEqual(empty.rope_phases.device.type, "cpu")
+            self.assertTrue(torch.equal(empty.rope_phases, built.rope_phases))
+            self.assertFalse(torch.nn.Linear(2, 2).weight.is_meta)
+
     def test_inactive_parameters_have_no_cpu_backup(self):
         with tempfile.TemporaryDirectory() as directory:
             model = Network().eval()
             path = Path(directory) / "weights.safetensors"
             save_file(model.state_dict(), path)
-            stream_parameters(model, path, blocks=True, evict=False)
+            stream_parameters(model, path, blocks=True)
             self.assertTrue(all(parameter.numel() == 0 for parameter in model.parameters()))
             self.assertTrue(all(parameter.device.type == "cpu" for parameter in model.parameters()))
             model.cpu()
@@ -57,7 +85,7 @@ class ParameterTests(unittest.TestCase):
             model.register_buffer("rope_phases", phases.clone())
             path = Path(directory) / "weights.safetensors"
             save_file(dict(model.named_parameters()), path)
-            stream_parameters(model, path, blocks=True, evict=False)
+            stream_parameters(model, path, blocks=True)
             self.assertTrue(torch.equal(model.rope_phases, phases))
             self.assertTrue(all(parameter.numel() == 0 for parameter in model.parameters()))
 
@@ -68,7 +96,7 @@ class ParameterTests(unittest.TestCase):
             path = Path(directory) / "weights.safetensors"
             save_file(model.state_dict(), path)
             model.position.zero_()
-            stream_parameters(model, path, blocks=True, evict=False)
+            stream_parameters(model, path, blocks=True)
             self.assertTrue(torch.equal(model.position, torch.arange(8).float()))
 
     def test_unknown_checkpoint_state_is_rejected(self):
@@ -79,7 +107,7 @@ class ParameterTests(unittest.TestCase):
             path = Path(directory) / "weights.safetensors"
             save_file(state, path)
             with self.assertRaisesRegex(ValueError, "does not match"):
-                stream_parameters(model, path, blocks=True, evict=False)
+                stream_parameters(model, path, blocks=True)
             self.assertTrue(all(parameter.numel() > 0 for parameter in model.parameters()))
 
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA is required to qualify disk-to-GPU parameter streaming")

@@ -17,7 +17,7 @@ import torch
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from . import features, gpu_memory
-from .trellis_memory import stream_parameters
+from .trellis_memory import parameters_without_storage, stream_parameters
 from .trellis_errors import NoShapeError, UnavailableError
 
 
@@ -119,7 +119,8 @@ def _pipeline(snapshot: Path):
         config = json.loads(base.with_suffix(".json").read_text(encoding="utf-8"))
         if config["name"] != MODEL_TYPES[stage]:
             raise ValueError("the TRELLIS checkpoint describes an unsupported network")
-        network = getattr(models, MODEL_TYPES[stage])(**config["args"]).eval()
+        with parameters_without_storage():
+            network = getattr(models, MODEL_TYPES[stage])(**config["args"]).eval()
         streaming[stage] = stream_parameters(network, base.with_suffix(".safetensors"), blocks="flow_model" in stage)
         networks[stage] = network
 

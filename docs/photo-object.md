@@ -190,7 +190,9 @@ Pixal3D and is rejected for TRELLIS.2.
 
 Inactive transformer weights stay on disk. Each active block is read directly
 into GPU memory and released after execution, without retaining a CPU weight
-copy. Tiled decoding and chunked mesh extraction bound temporary tensors.
+copy. The operating system's file cache keeps a network's file between
+denoising steps when it fits in the container's and host's free memory.
+Tiled decoding and chunked mesh extraction bound temporary tensors.
 Background removal, generation and mesh delivery run in separate processes so
 each releases its memory before the next begins. Simplified delivery coarsens
 a preparation copy in memory when the host and container limits leave enough
