@@ -146,6 +146,21 @@ def write_reference(reference):
         output.write("digest=" + reference.split("@", 1)[1] + "\n")
 
 
+def tag_components(revision, labels, identity):
+    """Give each image of a published set the full commit tag, and never move that tag."""
+    for role in ROLES:
+        digest = labels["org.printable." + role + ".digest"]
+        repository = identity.repository(role)
+        tag = repository + ":sha-" + revision
+        if tag_revision(tag) is None:
+            subprocess.run(["docker", "buildx", "imagetools", "create", "--prefer-index=false",
+                            "--tag", tag, repository + "@" + digest], check=True)
+        named = subprocess.check_output(["scripts/registry-manifest-digest", tag], text=True).strip()
+        if named != digest:
+            raise ValueError(tag + " does not name the image in the release record")
+        print(f"COMPONENT_IMAGE={tag}@{digest}")
+
+
 def is_ancestor(older, newer):
     result = subprocess.run(["git", "merge-base", "--is-ancestor", older, newer], cwd=ROOT)
     if result.returncode not in (0, 1):
@@ -228,6 +243,7 @@ def main():
         verify_attestation(reference, args.revision, identity)
         document = json.loads(subprocess.check_output(["docker", "image", "inspect", reference], text=True))[0]
         record = publication_record(os.environ, identity, reference, document)
+        tag_components(args.revision, document["Config"]["Labels"], identity)
         Path("printable-publication.json").write_text(json.dumps(record) + "\n")
 
 

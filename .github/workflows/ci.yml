@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 defaults:
   run:
@@ -456,7 +456,7 @@ jobs:
           subject-digest: ${{ steps.existing.outputs.digest || steps.record.outputs.digest }}
           push-to-registry: true
           create-storage-record: false
-      - name: Verify the published evidence and write the publication record
+      - name: Verify the published evidence and add the full commit tags
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/publish_images.py complete "$GITHUB_SHA" release-image.txt

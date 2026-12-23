@@ -6,7 +6,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from publish_images import find_release, publish_images, tested_images, publish_update_tag, verify_attestation
+from publish_images import (find_release, publish_images, tag_components, tested_images, publish_update_tag,
+                            verify_attestation)
 from release_identity import ReleaseIdentity
 from release_record import ROLES
 from release_security import ScanEvaluation
@@ -213,6 +214,36 @@ class PublishImagesTests(unittest.TestCase):
             find(built_from="b" * 40)
         with self.assertRaises(ValueError):
             find(error="ERROR: failed to authorize: 403 Forbidden")
+
+    def test_components_get_the_full_commit_tag_once(self):
+        revision, identity = "a" * 40, ReleaseIdentity()
+        digests = {role: "sha256:" + str(index) * 64 for index, role in enumerate(ROLES)}
+        labels = {"org.printable." + role + ".digest": digest for role, digest in digests.items()}
+        tags = {identity.repository(role) + ":sha-" + revision: digest for role, digest in digests.items()}
+        registry, created = {}, []
+
+        def run(arguments, **kwargs):
+            if arguments[3] == "create":
+                source, tag = arguments[-1], arguments[arguments.index("--tag") + 1]
+                registry[tag] = source.split("@")[1]
+                created.append(tag)
+                return subprocess.CompletedProcess(arguments, 0)
+            if arguments[4] not in registry:
+                return subprocess.CompletedProcess(arguments, 1, "", f"ERROR: {arguments[4]}: not found\n")
+            image = {"config": {"Labels": {"org.opencontainers.image.revision": revision}}}
+            return subprocess.CompletedProcess(arguments, 0, json.dumps(image), "")
+
+        with patch("publish_images.subprocess.run", side_effect=run), \
+                patch("publish_images.subprocess.check_output", side_effect=lambda command, **_: registry[command[1]]):
+            tag_components(revision, labels, identity)
+            self.assertEqual(registry, tags)
+            created.clear()
+            tag_components(revision, labels, identity)
+            self.assertEqual(created, [])
+            registry[next(iter(tags))] = "sha256:" + "f" * 64
+            with self.assertRaises(ValueError):
+                tag_components(revision, labels, identity)
+            self.assertEqual(created, [])
 
     def test_scan_failure_prevents_all_pushes(self):
         with TemporaryDirectory() as directory, \

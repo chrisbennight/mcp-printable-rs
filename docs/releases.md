@@ -13,7 +13,8 @@ required.
 A manual run on `main` publishes the newest commit in the same way, for example
 after a failed publication. A manual run on any other branch only tests. Runs for
 one commit take turns, and a commit whose image set is already published keeps
-it: the repeated run pushes no image and only writes a new publication record.
+it: the repeated run builds no new set, adds any missing full commit tag and
+writes a new publication record.
 
 The container job saves the images it tested. The publication job loads those
 images and checks their IDs, source revision and runtime configuration. It scans
@@ -41,7 +42,9 @@ versions. Grype retains the corrected matches and their VEX reason under
 vulnerability policy continues to apply to every remaining match.
 
 Server, Blender, CAD, slicer and photo reconstruction images receive
-`sha-<commit>` tags in GHCR.
+`sha-<first 12 characters of the commit>` tags in GHCR. After the whole set is
+published and verified, each also receives a `sha-<full commit>` tag on the same
+digest, so a component with that tag belongs to a complete set.
 The publisher checks that downloaded images match the tested image IDs, then
 publishes the image-set record with their registry digests. The `release-image`
 Actions artifact contains the record's immutable reference. Failed publication
