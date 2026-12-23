@@ -10,7 +10,7 @@ import shutil
 from urllib.parse import urlsplit
 
 from release_identity import ReleaseIdentity
-from release_record import ROLES, publish
+from release_record import ROLES, publication_record, publish
 from release_security import (load_policy, verify_grype_version, load_kev_ids, scan, evaluate_report,
                               emit_evaluation, POLICY_PATH, VENDOR_FIXES_PATH)
 from verify_release_image import inspect_image, verify
@@ -193,8 +193,11 @@ def main():
         if identity.reference_pattern("pair").fullmatch(reference) is None:
             raise ValueError("release record has an unexpected reference")
         verify_attestation(reference, args.revision, identity)
+        document = json.loads(subprocess.check_output(["docker", "image", "inspect", reference], text=True))[0]
+        record = publication_record(os.environ, identity, reference, document)
         publish_update_tag(args.revision, reference, identity)
         Path("release-image.txt").write_text(reference + "\n")
+        Path("printable-publication.json").write_text(json.dumps(record) + "\n")
 
 
 if __name__ == "__main__":
