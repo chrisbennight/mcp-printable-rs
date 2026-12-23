@@ -251,6 +251,8 @@ result. Do not assume a globally best tower location, brim width or Z-hop height
 Bed-moving printers and fixed-bed machines have different motion considerations.
 Priming restores extrusion after a tool change; reducing color-flushing waste
 does not by itself establish that priming can be omitted.
+Orca drops the prime tower, without a warning, when two or more objects or copies
+print `by object`; use `print_sequence` `by layer` to keep one.
 
 When a tower fails, separate bed detachment, body breakage above an attached brim,
 splitting between materials, and possible buildup or toolhead contact. Use actual
@@ -388,7 +390,7 @@ Use the completed summary for package, plate and material identity, and retained
 If Orca rejects a Bambu Studio 3MF with `raft_first_layer_expansion: -1`,
 Bambu's `-1` means auto. Query the selected process with `slice_read.settings`. If
 the setting's `value` is null, use `definition.default.value` (2 mm in Orca
-2.5.1). If the failed run's `settings.json` lacked that value, retry with it as a
+2.5.4). If the failed run's `settings.json` lacked that value, retry with it as a
 string in `process.overrides.raft_first_layer_expansion`.
 If the run already used that value or the same error recurs, use a separate 3MF
 copy with only that embedded setting replaced. Reinspect the copy with
