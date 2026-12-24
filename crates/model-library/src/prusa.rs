@@ -103,12 +103,6 @@ impl DiscoverableField {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PasskeyEnvelope {
-    fido2_credentials: Vec<RawPasskey>,
-}
-
 impl PrusaPasskey {
     /// Parse a Prusa Account passkey from Bitwarden JSON (a full export object
     /// containing `fido2Credentials`, a `"fido2Credentials": [...]` fragment, a
@@ -543,6 +537,14 @@ impl Client {
                 return Err(LibraryError::Challenged { site: SITE });
             }
             if !exchange.status.is_redirection() {
+                if exchange.status.is_server_error()
+                    || exchange.status == StatusCode::TOO_MANY_REQUESTS
+                {
+                    return Err(prusa_refusal(
+                        &exchange,
+                        "Prusa Account OAuth authorization",
+                    ));
+                }
                 return Err(LibraryError::UnexpectedReply {
                     site: SITE,
                     detail: format!(
@@ -601,21 +603,22 @@ fn parse_token_exchange(
         return Err(LibraryError::Challenged { site: SITE });
     }
     if !exchange.status.is_success() {
+        let oauth_error = serde_json::from_slice::<OAuthErrorResponse>(&exchange.body)
+            .ok()
+            .and_then(|err| err.error);
         if fallback_refresh.is_some() {
-            let is_rejected_grant = exchange.status == StatusCode::UNAUTHORIZED
-                || (exchange.status == StatusCode::BAD_REQUEST
-                    && serde_json::from_slice::<OAuthErrorResponse>(&exchange.body)
-                        .ok()
-                        .and_then(|err| err.error)
-                        .is_none_or(|code| {
-                            matches!(code.as_str(), "invalid_grant" | "invalid_token")
-                        }));
+            let is_rejected_grant = match oauth_error.as_deref() {
+                Some("invalid_grant" | "invalid_token") => true,
+                Some(_) => false,
+                None => exchange.status == StatusCode::UNAUTHORIZED,
+            };
             if is_rejected_grant {
                 return Err(LibraryError::Authentication { site: SITE });
             }
         }
-        return Err(sign_in_refusal(
+        return Err(token_endpoint_refusal(
             exchange,
+            oauth_error.as_deref(),
             "Prusa Account token exchange failed",
         ));
     }
@@ -663,6 +666,34 @@ fn prusa_refusal(exchange: &Exchange, operation: &str) -> LibraryError {
     }
 }
 
+/// Classify a token-endpoint failure without forwarding arbitrary upstream
+/// `error_description` text that could echo a submitted code or refresh token.
+fn token_endpoint_refusal(
+    exchange: &Exchange,
+    oauth_error: Option<&str>,
+    default_reason: &str,
+) -> LibraryError {
+    if exchange.status.is_server_error() {
+        return LibraryError::Unavailable { site: SITE };
+    }
+    if exchange.status == StatusCode::TOO_MANY_REQUESTS {
+        return LibraryError::RateLimited { site: SITE };
+    }
+    let reason = match oauth_error {
+        Some(code)
+            if !code.is_empty()
+                && code.len() <= 48
+                && code
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') =>
+        {
+            format!("{default_reason} ({code})")
+        }
+        _ => format!("{default_reason} (HTTP {})", exchange.status),
+    };
+    LibraryError::SignInRejected { site: SITE, reason }
+}
+
 fn sign_in_refusal(exchange: &Exchange, default_reason: &str) -> LibraryError {
     if exchange.status.is_server_error() {
         return LibraryError::Unavailable { site: SITE };
@@ -707,20 +738,34 @@ fn pkce_pair() -> Result<(Zeroizing<String>, String), LibraryError> {
 }
 
 fn parse_raw_list(trimmed: &str) -> Option<Vec<RawPasskey>> {
-    if let Ok(envelope) = serde_json::from_str::<PasskeyEnvelope>(trimmed) {
-        return Some(envelope.fido2_credentials);
-    }
-    if let Ok(list) = serde_json::from_str::<Vec<RawPasskey>>(trimmed) {
+    let parse_value = |value: serde_json::Value| -> Option<Vec<RawPasskey>> {
+        let items = match value {
+            serde_json::Value::Array(items) => items,
+            serde_json::Value::Object(mut map) => match map.remove("fido2Credentials") {
+                Some(serde_json::Value::Array(items)) => items,
+                Some(_) => return None,
+                None => vec![serde_json::Value::Object(map)],
+            },
+            _ => return None,
+        };
+        let parsed: Vec<RawPasskey> = items
+            .into_iter()
+            .filter_map(|item| serde_json::from_value::<RawPasskey>(item).ok())
+            .collect();
+        (!parsed.is_empty()).then_some(parsed)
+    };
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed)
+        && let Some(list) = parse_value(value)
+    {
         return Some(list);
-    }
-    if let Ok(single) = serde_json::from_str::<RawPasskey>(trimmed) {
-        return Some(vec![single]);
     }
     // Accept a pasted JSON fragment such as `"fido2Credentials": [ ... ]`.
     let stripped = trimmed.trim_end_matches(',');
     for wrapped in [format!("{{{stripped}}}"), format!("{{{stripped}]}}")] {
-        if let Ok(envelope) = serde_json::from_str::<PasskeyEnvelope>(&wrapped) {
-            return Some(envelope.fido2_credentials);
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&wrapped)
+            && let Some(list) = parse_value(value)
+        {
+            return Some(list);
         }
     }
     None
@@ -942,6 +987,12 @@ mod tests {
         let multi = json!({
             "fido2Credentials": [
                 {
+                    "credentialId": "11223344-5566-7788-99aa-bbccddeeff00",
+                    "keyValue": "bm90LXZhbGlk",
+                    "userHandle": null,
+                    "rpId": "other.example"
+                },
+                {
                     "credentialId": "11223344-5566-7788-99aa-bbccddeeff01",
                     "keyAlgorithm": "RSA",
                     "keyValue": "bm90LXZhbGlk",
@@ -969,7 +1020,7 @@ mod tests {
             ]
         })
         .to_string();
-        let passkey = PrusaPasskey::parse(&multi).expect("should select third valid entry");
+        let passkey = PrusaPasskey::parse(&multi).expect("should select fourth valid entry");
         assert_eq!(
             passkey.fingerprint(),
             sha256_hex(
@@ -979,15 +1030,16 @@ mod tests {
             )
         );
 
-        // Place a 4-byte UTF-8 character across the 256-byte and 512-byte cutoffs.
-        let pad_csrf = "a".repeat(220) + &"😀".repeat(20);
-        let html_csrf = format!(r#"<input name="csrfmiddlewaretoken" value="tok123">{pad_csrf}"#);
+        // Place a 4-byte UTF-8 character across the exact 256-byte and 512-byte cutoffs
+        // measured from each search marker.
+        let prefix_csrf = r#"name="csrfmiddlewaretoken" value="tok123">"#;
+        let pad_csrf = "a".repeat(254 - prefix_csrf.len()) + "😀tail";
+        let html_csrf = format!("<input {prefix_csrf}{pad_csrf}");
         assert_eq!(extract_csrf_token(&html_csrf).as_deref(), Some("tok123"));
 
-        let pad_next = "b".repeat(480) + &"😀".repeat(20);
-        let html_next = format!(
-            r#"<button id="js-passkey-login-btn" data-next="/o/authorize/?a=1&amp;b=2">{pad_next}</button>"#
-        );
+        let prefix_next = r#"js-passkey-login-btn" data-next="/o/authorize/?a=1&amp;b=2">"#;
+        let pad_next = "b".repeat(510 - prefix_next.len()) + "😀tail";
+        let html_next = format!(r#"<button id="{prefix_next}{pad_next}</button>"#);
         assert_eq!(
             extract_data_next(&html_next).as_deref(),
             Some("/o/authorize/?a=1&b=2")

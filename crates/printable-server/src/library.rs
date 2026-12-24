@@ -438,9 +438,24 @@ impl LibraryService {
                         return Err(error.into());
                     }
                     generation = self.printables.ensure(&self.client).await?;
-                    self.client
+                    match self
+                        .client
                         .open_file(&detail, &file.file_id, max_file_bytes)
-                        .await?
+                        .await
+                    {
+                        Err(
+                            retry_error @ (LibraryError::Authentication {
+                                site: Site::Printables,
+                            }
+                            | LibraryError::CredentialsRequired {
+                                site: Site::Printables,
+                            }),
+                        ) => {
+                            self.printables.invalidate(&self.client, generation).await;
+                            return Err(retry_error.into());
+                        }
+                        retry => retry?,
+                    }
                 }
                 result => result?,
             };

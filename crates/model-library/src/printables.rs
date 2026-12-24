@@ -171,6 +171,18 @@ async fn query<T: serde::de::DeserializeOwned>(
     let response: Response<T> = client
         .json(SITE, request, token.is_some(), "GraphQL request")
         .await?;
+    let turnstile = response
+        .errors
+        .iter()
+        .filter_map(|error| error.message.as_deref())
+        .any(|message| message.to_ascii_lowercase().contains("turnstile"));
+    if turnstile && response.data.is_none() {
+        return Err(if token.is_some() {
+            LibraryError::Authentication { site: SITE }
+        } else {
+            LibraryError::CredentialsRequired { site: SITE }
+        });
+    }
     let error = response
         .errors
         .iter()
@@ -179,6 +191,10 @@ async fn query<T: serde::de::DeserializeOwned>(
         .find(|message| !message.is_empty());
     let Some(data) = response.data else {
         return Err(match error {
+            Some(_) if token.is_some() => LibraryError::RequestRejected {
+                site: SITE,
+                reason: "authenticated GraphQL request was rejected".into(),
+            },
             Some(reason) => LibraryError::RequestRejected { site: SITE, reason },
             None => LibraryError::IncompatibleResponse { site: SITE },
         });
@@ -329,7 +345,14 @@ pub(crate) async fn file_url(
     {
         return Err(turnstile_error());
     }
-    let refusal = answer.refusal(LibraryError::IncompatibleResponse { site: SITE });
+    let refusal = if token.is_some() && answer.error.is_some() {
+        LibraryError::Forbidden {
+            site: SITE,
+            reason: NO_LINK.into(),
+        }
+    } else {
+        answer.refusal(LibraryError::IncompatibleResponse { site: SITE })
+    };
     let link = answer.data.get_download_link.ok_or(refusal)?;
     let refused = |errors: &[LinkError]| {
         let turnstile = errors
@@ -339,15 +362,19 @@ pub(crate) async fn file_url(
         if turnstile {
             return turnstile_error();
         }
-        LibraryError::Forbidden {
-            site: SITE,
-            reason: errors
+        // Suppress upstream error text on authenticated calls so an echoed
+        // bearer token cannot reach callers.
+        let reason = if token.is_some() {
+            NO_LINK.into()
+        } else {
+            errors
                 .iter()
                 .flat_map(|error| &error.messages)
                 .map(|message| text::bounded(message, text::REASON_TEXT))
                 .find(|message| !message.is_empty())
-                .unwrap_or_else(|| NO_LINK.into()),
-        }
+                .unwrap_or_else(|| NO_LINK.into())
+        };
+        LibraryError::Forbidden { site: SITE, reason }
     };
     if !link.ok {
         return Err(refused(&link.errors));

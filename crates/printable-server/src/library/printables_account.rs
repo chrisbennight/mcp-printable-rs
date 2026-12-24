@@ -134,10 +134,9 @@ impl PrintablesAccount {
     pub(crate) fn downloads_available(&self) -> bool {
         self.passkey.is_some()
             || self.state.try_lock().map_or(true, |state| {
-                state
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| !expired(session) || session.refresh_token.is_some())
+                state.session.as_ref().is_some_and(|session| {
+                    !hard_expired(session) || session.refresh_token.is_some()
+                })
             })
     }
 
@@ -165,7 +164,7 @@ impl PrintablesAccount {
             report["persistence_failed"] = json!(true);
         }
         match &state.session {
-            Some(session) if !expired(session) => {
+            Some(session) if !hard_expired(session) => {
                 report["state"] = json!("signed_in");
             }
             Some(_) => {
@@ -193,7 +192,12 @@ impl PrintablesAccount {
         let mut expired_token = false;
         let mut refresh_token = None;
         if let Some(session) = &state.session {
-            if !expired(session) {
+            let usable = if self.passkey.is_some() || session.refresh_token.is_some() {
+                !expired(session)
+            } else {
+                !hard_expired(session)
+            };
+            if usable {
                 return Ok(state.generation);
             }
             expired_token = true;
@@ -295,6 +299,12 @@ fn expired(session: &PrusaSession) -> bool {
     session
         .expires_at_unix
         .is_some_and(|expires| expires <= unix_seconds() + EXPIRY_MARGIN_SECONDS)
+}
+
+fn hard_expired(session: &PrusaSession) -> bool {
+    session
+        .expires_at_unix
+        .is_some_and(|expires| expires <= unix_seconds())
 }
 
 fn unix_seconds() -> u64 {
