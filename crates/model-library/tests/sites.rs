@@ -358,6 +358,7 @@ async fn makerworld_signed_links_keep_their_exact_query_and_never_receive_the_to
         &site,
         Credentials {
             makerworld: token("AAB_fixture"),
+            printables: None,
             thingiverse: None,
         },
     );
@@ -414,6 +415,7 @@ async fn makerworld_profile_errors_identify_the_exchange_without_exposing_the_bo
             &site,
             Credentials {
                 makerworld: token("fixture"),
+                printables: None,
                 thingiverse: None,
             },
         );
@@ -464,6 +466,7 @@ async fn makerworld_refusals_are_classified() {
         &site,
         Credentials {
             makerworld: token("AAB_fixture"),
+            printables: None,
             thingiverse: None,
         },
     );
@@ -548,6 +551,7 @@ async fn thingiverse_sends_its_token_only_to_the_api_origin() {
         &site,
         Credentials {
             makerworld: None,
+            printables: None,
             thingiverse: token("tv_fixture"),
         },
     );
@@ -594,6 +598,7 @@ async fn thingiverse_accepts_a_bare_result_list() {
         &site,
         Credentials {
             makerworld: None,
+            printables: None,
             thingiverse: token("tv"),
         },
     )
@@ -614,6 +619,7 @@ async fn downloads_refuse_foreign_hosts_redirect_loops_and_oversized_bodies() {
     let site = MockServer::start().await;
     let thingiverse = || Credentials {
         makerworld: None,
+        printables: None,
         thingiverse: token("tv"),
     };
     Mock::given(method("GET"))
@@ -767,6 +773,7 @@ async fn a_file_host_cannot_redirect_the_token_back_to_the_api() {
         &site,
         Credentials {
             makerworld: token("AAB_fixture"),
+            printables: None,
             thingiverse: None,
         },
     );
@@ -864,4 +871,232 @@ async fn the_last_allowed_page_offers_no_next_page() {
         .await
         .unwrap();
     assert_eq!(page.next_page, None);
+}
+
+#[tokio::test]
+async fn printables_turnstile_errors_classify_as_credentials_required_or_authentication() {
+    let site = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/printables/graphql/"))
+        .and(body_partial_json(json!({"operationName": "ModelFiles"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"print": {
+                "id": "404582",
+                "name": "Romer G Keycaps",
+                "stls": [{"id": "1763198", "name": "D Key.stl", "fileSize": 100}]
+            }}
+        })))
+        .mount(&site)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/printables/graphql/"))
+        .and(body_partial_json(
+            json!({"operationName": "GetDownloadLink"}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"getDownloadLink": {
+                "ok": false,
+                "errors": [{"field": "non_field_error", "messages": ["turnstile_verification_failed"]}],
+                "output": null
+            }}
+        })))
+        .mount(&site)
+        .await;
+
+    let anon = client(&site, Credentials::default());
+    let detail = anon.model(Site::Printables, "404582").await.unwrap();
+    assert_eq!(
+        anon.open_file(&detail, "stl-1763198", 1024)
+            .await
+            .unwrap_err(),
+        LibraryError::CredentialsRequired {
+            site: Site::Printables
+        }
+    );
+
+    let authed = client(
+        &site,
+        Credentials {
+            printables: Some(Token::new("expired_token".into()).unwrap()),
+            ..Credentials::default()
+        },
+    );
+    assert_eq!(
+        authed
+            .open_file(&detail, "stl-1763198", 1024)
+            .await
+            .unwrap_err(),
+        LibraryError::Authentication {
+            site: Site::Printables
+        }
+    );
+
+    // An HTTP 403 on an authenticated Printables request must not echo the token.
+    let echo_site = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/printables/graphql/"))
+        .and(body_partial_json(json!({"operationName": "ModelFiles"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"print": {
+                "id": "404582",
+                "name": "Romer G Keycaps",
+                "stls": [{"id": "1763198", "name": "D Key.stl", "fileSize": 100}]
+            }}
+        })))
+        .mount(&echo_site)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/printables/graphql/"))
+        .and(body_partial_json(
+            json!({"operationName": "GetDownloadLink"}),
+        ))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .set_body_json(json!({"error": "denied token SECRET_PRINTABLES_TOKEN"})),
+        )
+        .mount(&echo_site)
+        .await;
+    let echo_client = client(
+        &echo_site,
+        Credentials {
+            printables: Some(Token::new("SECRET_PRINTABLES_TOKEN".into()).unwrap()),
+            ..Credentials::default()
+        },
+    );
+    let echo_detail = echo_client.model(Site::Printables, "404582").await.unwrap();
+    let err = echo_client
+        .open_file(&echo_detail, "stl-1763198", 1024)
+        .await
+        .unwrap_err();
+    assert!(
+        !err.to_string().contains("SECRET_PRINTABLES_TOKEN"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn prusa_passkey_sign_in_and_refresh_flow_works_against_loopback_server() {
+    use data_encoding::BASE64URL_NOPAD;
+    use model_library::PrusaPasskey;
+    use ring::{
+        rand::SystemRandom,
+        signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair},
+    };
+    use wiremock::matchers::body_string_contains;
+
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+    let passkey_json = json!({
+        "fido2Credentials": [{
+            "credentialId": "11223344-5566-7788-99aa-bbccddeeff00",
+            "keyAlgorithm": "ECDSA",
+            "keyCurve": "P-256",
+            "keyValue": BASE64URL_NOPAD.encode(pkcs8.as_ref()),
+            "rpId": "account.prusa3d.com",
+            "userHandle": BASE64URL_NOPAD.encode(b"prusa-user"),
+            "counter": "0"
+        }]
+    })
+    .to_string();
+    let passkey = PrusaPasskey::parse(&passkey_json).unwrap();
+
+    let site = MockServer::start().await;
+    // Step 1: initial /o/authorize/ redirects to /login/
+    Mock::given(method("GET"))
+        .and(path("/prusa-account/o/authorize/"))
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "Location",
+            "/prusa-account/login/?next=/prusa-account/o/authorize/finish",
+        ))
+        .mount(&site)
+        .await;
+    // Step 2: /login/ serves CSRF token and data-next
+    Mock::given(method("GET"))
+        .and(path("/prusa-account/login/"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Set-Cookie", "csrftoken=csrf123; Path=/")
+                .set_body_string(
+                    r#"<form><input type="hidden" name="csrfmiddlewaretoken" value="csrf123"></form>
+                       <button id="js-passkey-login-btn" data-next="/prusa-account/o/authorize/finish"></button>"#,
+                ),
+        )
+        .mount(&site)
+        .await;
+    // Step 3: /login/passkey/options/
+    Mock::given(method("POST"))
+        .and(path("/prusa-account/login/passkey/options/"))
+        .and(header("x-csrftoken", "csrf123"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "challenge": "webauthn-challenge-xyz",
+            "rpId": "account.prusa3d.com"
+        })))
+        .mount(&site)
+        .await;
+    // Step 4: /login/passkey/verify/
+    Mock::given(method("POST"))
+        .and(path("/prusa-account/login/passkey/verify/"))
+        .and(header("x-csrftoken", "csrf123"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Set-Cookie", "sessionid=sess999; Path=/")
+                .set_body_json(json!({
+                    "ok": true,
+                    "redirect": "/prusa-account/o/authorize/finish"
+                })),
+        )
+        .mount(&site)
+        .await;
+    // Step 5: post-login authorize redirect to prusaslicer://login?code=...
+    Mock::given(method("GET"))
+        .and(path("/prusa-account/o/authorize/finish"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("Location", "prusaslicer://login?code=oauth_code_1"),
+        )
+        .mount(&site)
+        .await;
+    // Step 6a: authorization_code exchange
+    Mock::given(method("POST"))
+        .and(path("/prusa-account/o/token/"))
+        .and(body_string_contains("grant_type=authorization_code"))
+        .and(body_string_contains("code=oauth_code_1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "prusa_access_1",
+            "refresh_token": "prusa_refresh_1",
+            "expires_in": 7200
+        })))
+        .mount(&site)
+        .await;
+    // Step 6b: refresh_token exchange
+    Mock::given(method("POST"))
+        .and(path("/prusa-account/o/token/"))
+        .and(body_string_contains("grant_type=refresh_token"))
+        .and(body_string_contains("refresh_token=prusa_refresh_1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "prusa_access_2",
+            "refresh_token": "prusa_refresh_2",
+            "expires_in": 7200
+        })))
+        .mount(&site)
+        .await;
+
+    let client = client(&site, Credentials::default());
+    let session = client.prusa_sign_in(&passkey).await.unwrap();
+    assert_eq!(session.token.expose_secret(), "prusa_access_1");
+    assert_eq!(
+        session.refresh_token.as_ref().unwrap().expose_secret(),
+        "prusa_refresh_1"
+    );
+    assert!(session.expires_at_unix.is_some());
+
+    let refreshed = client
+        .prusa_refresh(session.refresh_token.as_ref().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(refreshed.token.expose_secret(), "prusa_access_2");
+    assert_eq!(
+        refreshed.refresh_token.as_ref().unwrap().expose_secret(),
+        "prusa_refresh_2"
+    );
 }

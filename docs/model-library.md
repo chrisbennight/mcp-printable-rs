@@ -17,7 +17,7 @@ sites. Parsing settings makes no network request.
 | Site | Search and details | Download | Settings |
 | --- | --- | --- | --- |
 | MakerWorld | No account | Bambu Lab account | [MakerWorld sign-in](#makerworld-sign-in) |
-| Printables | No account | No account for free models | None |
+| Printables | No account | Prusa Account | [Printables sign-in](#printables-sign-in) |
 | Thingiverse | App token | App token | `PRINTABLE_THINGIVERSE_TOKEN` (required when enabled) |
 
 Supply passwords, secrets and tokens through your deployment's secret provider.
@@ -101,6 +101,25 @@ Do not mount the volume into the Blender, CAD or slicer containers. If a later
 write fails, the session stays in memory and `status` reports
 `persistence_failed`.
 
+## Printables sign-in
+
+Printables search and model details need no account, but file downloads
+(`getDownloadLink`) require a signed-in Prusa Account Bearer token:
+
+| Setting | Purpose |
+| --- | --- |
+| `PRINTABLE_PRUSA_PASSKEY` | A discoverable P-256 ECDSA WebAuthn passkey for `account.prusa3d.com` in JSON format (accepts a Bitwarden `fido2Credentials` export entry directly). No password is required |
+| `PRINTABLE_LIBRARY_STATE_DIR` | Optional, shared with MakerWorld. Keeps the Printables access token and rotating OAuth refresh token across restarts with owner-only (`0600`) permissions |
+| `PRINTABLE_PRINTABLES_TOKEN` | Optional. A Prusa Account / Printables Bearer access token to start with. Without a passkey, it expires after about two hours and must be replaced manually |
+
+When `PRINTABLE_PRUSA_PASSKEY` is set, the operator authorizes unattended
+server-side WebAuthn passkey assertions for their Prusa Account. The server
+signs in to `account.prusa3d.com` using WebAuthn and OAuth 2.0 PKCE on the
+first Printables download, renews the short-lived access token headlessly with
+its rotating OAuth refresh token, and falls back to a fresh passkey sign-in if
+the refresh token is rejected. `status` reports `printables_sign_in` presence
+and expiry, never token or key values.
+
 ## Use
 
 The read-only `library_read` tool's `search` action lists models by keyword,
@@ -181,7 +200,9 @@ After download:
   storage budget.
 - At most two library requests run at once.
 
-MakerWorld sign-in also uses `bambulab.com` for authenticator codes.
+MakerWorld sign-in also uses `bambulab.com` for authenticator codes, and
+Printables sign-in uses `account.prusa3d.com` for WebAuthn passkey and OAuth
+token exchanges.
 
 The server container needs outbound HTTPS to these hosts. The Blender, CAD and
 slicer containers do not, and they never receive the tokens, passwords or
@@ -219,8 +240,10 @@ MakerWorld and Printables do not document the APIs these clients use, and the
 sites can change them without notice. The unit tests run against local fake
 sites; they do not show that the live sites still behave the same way. On 25
 October 2026, search, model details and a file download succeeded against the
-live MakerWorld and Printables sites, and a MakerWorld sign-in completed with an
-authenticator secret and no code from the user. Thingiverse has not been checked
+live MakerWorld site with an authenticator secret and no code from the user.
+On 23 December 2026, Printables search, model details, WebAuthn passkey OAuth
+sign-in, headless refresh-token renewal, and a file download succeeded against
+the live Printables and Prusa Account sites. Thingiverse has not been checked
 against its live site.
 Printables search results do not say whether a model is paid. Downloading a paid
 model fails with `library_forbidden`. MakerWorld files that are not part of a
