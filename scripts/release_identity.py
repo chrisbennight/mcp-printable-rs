@@ -46,7 +46,7 @@ class ReleaseIdentity:
         return f"{self.registry}/{self.namespace}/{REPOSITORIES[role]}"
 
     def reference_pattern(self, role):
-        return re.compile(re.escape(self.repository(role)) + r":sha-[0-9a-f]{12}@sha256:[0-9a-f]{64}\Z")
+        return re.compile(re.escape(self.repository(role)) + r":sha-[0-9a-f]{40}@sha256:[0-9a-f]{64}\Z")
 
 
 if __name__ == "__main__":

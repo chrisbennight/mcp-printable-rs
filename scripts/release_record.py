@@ -2,6 +2,7 @@
 """Publish the image-set record consumed by installations."""
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -23,31 +24,15 @@ def validate(candidate, identity):
     if not isinstance(images, dict) or set(images) != set(ROLES):
         raise ValueError("candidate must contain exactly one image for each runtime role")
     for role, reference in images.items():
-        expected = identity.repository(role) + ":sha-" + revision[:12] + "@sha256:"
+        expected = identity.repository(role) + ":sha-" + revision + "@sha256:"
         if not isinstance(reference, str) or not re.fullmatch(re.escape(expected) + r"[0-9a-f]{64}", reference):
             raise ValueError("candidate image does not match its role, revision, and digest")
     return candidate
 
 
-def publication_record(environment, identity, reference, document):
-    """Describe the published release for deployment updaters, bound to this run attempt."""
-    revision = environment["GITHUB_SHA"]
-    repository = identity.repository("pair")
-    tag, _, digest = reference.partition("@")
-    if (not re.fullmatch(r"[0-9a-f]{40}", revision) or tag != repository + ":sha-" + revision[:12]
-            or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
-            or identity.source != "https://github.com/" + environment["GITHUB_REPOSITORY"]
-            or (document["Os"], document["Architecture"]) != ("linux", "amd64")
-            or document["Config"]["Labels"].get("org.opencontainers.image.revision") != revision):
-        raise ValueError("published record does not match its source, repository or platform")
-    return {
-        "schema_version": 1, "source_repository": environment["GITHUB_REPOSITORY"],
-        "source_commit": revision, "source_ref": environment["GITHUB_REF"],
-        "workflow": ".github/workflows/ci.yml",
-        "run_id": int(environment["GITHUB_RUN_ID"]), "run_attempt": int(environment["GITHUB_RUN_ATTEMPT"]),
-        "images": [{"repository": repository, "tag": "sha-" + revision, "digest": digest,
-                    "platforms": ["linux/amd64"]}],
-    }
+def candidate_tag(repository):
+    """Name an image that this run attempt has pushed but not finished."""
+    return f"{repository}:candidate-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
 
 
 def publish(candidate, identity, evidence_directory=None):
@@ -55,7 +40,8 @@ def publish(candidate, identity, evidence_directory=None):
     if evidence_directory is None:
         raise ValueError("a release record requires its SBOM and scan evidence")
     revision = candidate["revision"]
-    tag = identity.repository("pair") + ":sha-" + revision[:12]
+    repository = identity.repository("pair")
+    tag = candidate_tag(repository)
     command = ["docker", "buildx", "build", "--platform", "linux/amd64",
                "--provenance=false", "--push", "--file", "release/Dockerfile",
                "--build-arg", "SOURCE_REVISION=" + revision]
@@ -73,7 +59,7 @@ def publish(candidate, identity, evidence_directory=None):
     result = subprocess.check_output(["scripts/registry-manifest-digest", tag], text=True).strip()
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", result):
         raise ValueError("registry returned an invalid release-record digest")
-    reference = tag + "@" + result
+    reference = repository + ":sha-" + revision + "@" + result
     subprocess.run(["docker", "pull", "--platform", "linux/amd64", reference], check=True)
     document = json.loads(subprocess.check_output(["docker", "image", "inspect", reference], text=True))[0]
     labels = document["Config"]["Labels"]

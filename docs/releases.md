@@ -42,22 +42,17 @@ versions. Grype retains the corrected matches and their VEX reason under
 `ignoredMatches` in each scan report. The severity and known-exploited
 vulnerability policy continues to apply to every remaining match.
 
-Server, Blender, CAD, slicer and photo reconstruction images receive
-`sha-<first 12 characters of the commit>` tags in GHCR. After the whole set is
-published and verified, each also receives a `sha-<full commit>` tag on the same
-digest. A run that fails while assigning these tags can leave some of them behind;
-they are final once the record has its own full commit tag.
+The server, Blender, CAD, slicer and photo reconstruction images and the
+image-set record are first pushed under `candidate-<run>-<attempt>` tags in
+GHCR. After the whole set is published and verified, each receives its
+`sha-<full commit>` tag on the same digest. A run that fails while assigning the
+full commit tags can leave some of them behind; they are final once the record
+has its own.
 The publisher checks that downloaded images match the tested image IDs, then
 publishes the image-set record with their registry digests. The `release-image`
 Actions artifact contains the record's immutable reference. Failed publication
 can leave individual images in the registry; deployments consume the completed
 record, not an arbitrary component tag.
-
-The image-set record also has a `sha-<full commit>` tag on the same digest. The
-`printable-publication-<run>-<attempt>` Actions artifact, uploaded by the
-`tag` job after it has assigned the tags, holds a JSON file that binds that tag and digest to the source
-commit, workflow run and attempt. Deployment updaters use it to confirm which
-commit a release was built from.
 
 The record also has a `main` tag for update discovery. Each successful
 publication whose commit is the tagged commit or a descendant of it advances the

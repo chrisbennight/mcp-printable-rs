@@ -5,35 +5,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
-from release_record import ROLES, publication_record, publish, validate
+from release_record import ROLES, publish, validate
 from release_identity import ReleaseIdentity
 
 class ReleaseRecordTests(unittest.TestCase):
     def setUp(self):
         self.identity = ReleaseIdentity()
         self.record = {"revision": "a" * 40, "source": self.identity.source,
-                       "images": {role: self.identity.repository(role) + ":sha-" + "a" * 12
+                       "images": {role: self.identity.repository(role) + ":sha-" + "a" * 40
                                   + "@sha256:" + str(index) * 64 for index, role in enumerate(ROLES)}}
-
-    def test_publication_record_binds_the_digest_source_platform_and_attempt(self):
-        commit, digest = "a" * 40, "sha256:" + "b" * 64
-        repository = self.identity.repository("pair")
-        environment = {"GITHUB_REPOSITORY": "chrisbennight/mcp-printable-rs", "GITHUB_SHA": commit,
-                       "GITHUB_REF": "refs/heads/main", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2"}
-        image = {"Os": "linux", "Architecture": "amd64",
-                 "Config": {"Labels": {"org.opencontainers.image.revision": commit}}}
-        reference = repository + ":sha-" + "a" * 12 + "@" + digest
-        self.assertEqual(publication_record(environment, self.identity, reference, image), {
-            "schema_version": 1, "source_repository": "chrisbennight/mcp-printable-rs", "source_commit": commit,
-            "source_ref": "refs/heads/main", "workflow": ".github/workflows/ci.yml", "run_id": 123, "run_attempt": 2,
-            "images": [{"repository": repository, "tag": "sha-" + commit, "digest": digest,
-                        "platforms": ["linux/amd64"]}]})
-        for wrong_reference, wrong_image in (
-                (reference.replace("sha-aaa", "sha-bbb"), image),
-                (reference, image | {"Architecture": "arm64"}),
-                (reference, image | {"Config": {"Labels": {"org.opencontainers.image.revision": "c" * 40}}})):
-            with self.subTest(reference=wrong_reference, image=wrong_image), self.assertRaises(ValueError):
-                publication_record(environment, self.identity, wrong_reference, wrong_image)
 
     def test_the_record_is_pushed_without_the_full_commit_tag(self):
         digest = "sha256:" + "b" * 64
@@ -47,9 +27,10 @@ class ReleaseRecordTests(unittest.TestCase):
             return json.dumps([{"Config": {"Labels": labels}}]) if arguments[0] == "docker" else digest
 
         with TemporaryDirectory() as directory, patch("release_record.subprocess.run") as run, \
+                patch.dict("os.environ", GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2"), \
                 patch("release_record.subprocess.check_output", side_effect=output):
             self.assertTrue(publish(self.record, self.identity, Path(directory)).endswith("@" + digest))
-        self.assertIn(repository + ":sha-" + "a" * 12, run.call_args_list[0].args[0])
+        self.assertIn(repository + ":candidate-123-2", run.call_args_list[0].args[0])
         self.assertNotIn(repository + ":sha-" + "a" * 40, run.call_args_list[0].args[0])
 
     def test_matching_images(self):

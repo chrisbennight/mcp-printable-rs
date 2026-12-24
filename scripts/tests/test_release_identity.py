@@ -18,7 +18,7 @@ class ReleaseIdentityTests(unittest.TestCase):
         self.assertEqual(ReleaseIdentity().repository("slicer"), "ghcr.io/chrisbennight/mcp-printable-slicer")
         self.assertEqual(ReleaseIdentity().repository("recon"), "ghcr.io/chrisbennight/mcp-printable-recon")
         identity = ReleaseIdentity("registry.example.com:5443", "team/models", "https://github.com/team/printable")
-        reference = identity.repository("blender") + ":sha-" + "a" * 12 + "@sha256:" + "b" * 64
+        reference = identity.repository("blender") + ":sha-" + "a" * 40 + "@sha256:" + "b" * 64
         self.assertIsNotNone(identity.reference_pattern("blender").fullmatch(reference))
         self.assertIsNone(identity.reference_pattern("server").fullmatch(reference))
         self.assertIsNone(identity.reference_pattern("blender").fullmatch(reference.split("@")[0]))

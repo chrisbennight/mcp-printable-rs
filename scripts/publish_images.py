@@ -10,7 +10,7 @@ import shutil
 from urllib.parse import urlsplit
 
 from release_identity import ReleaseIdentity
-from release_record import ROLES, publication_record, publish
+from release_record import ROLES, candidate_tag, publish
 from release_security import (load_policy, verify_grype_version, load_kev_ids, scan, evaluate_report,
                               emit_evaluation, POLICY_PATH, VENDOR_FIXES_PATH)
 from verify_release_image import inspect_image, verify
@@ -73,13 +73,13 @@ def publish_images(revision, expected, evidence_directory=Path("target/release/e
     identity = ReleaseIdentity.from_environment()
     references = {}
     for role, image in images.items():
-        tag = identity.repository(role) + ":sha-" + revision[:12]
+        tag = candidate_tag(identity.repository(role))
         subprocess.run(["docker", "tag", image, tag], check=True)
         subprocess.run(["docker", "push", tag], check=True)
         digest = subprocess.check_output(["scripts/registry-manifest-digest", tag], text=True).strip()
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
             raise ValueError("invalid registry digest")
-        reference = tag + "@" + digest
+        reference = identity.repository(role) + ":sha-" + revision + "@" + digest
         subprocess.run(["docker", "pull", "--platform", "linux/amd64", reference], check=True)
         document, history = inspect_image(reference)
         if document.get("Id") != image or verify(role, reference, revision, document, history, identity):
@@ -150,8 +150,6 @@ def tag_release(revision, reference, labels, identity):
         if registry_digest(repository + ":sha-" + revision) != digest:
             raise ValueError("another run already published this commit; its image set stays")
         return
-    if registry_digest(reference.split("@", 1)[0]) != digest:
-        raise ValueError("another run replaced this image set before it was finished; start a new run")
     publish_update_tag(revision, reference, identity)
     for role in ROLES:
         assign_tag(identity.repository(role), revision, labels["org.printable." + role + ".digest"])
@@ -237,9 +235,7 @@ def main():
         else:
             subprocess.run(["docker", "pull", "--platform", "linux/amd64", reference], check=True)
             document = json.loads(subprocess.check_output(["docker", "image", "inspect", reference], text=True))[0]
-            record = publication_record(os.environ, identity, reference, document)
             tag_release(args.revision, reference, document["Config"]["Labels"], identity)
-            Path("printable-publication.json").write_text(json.dumps(record) + "\n")
 
 
 if __name__ == "__main__":

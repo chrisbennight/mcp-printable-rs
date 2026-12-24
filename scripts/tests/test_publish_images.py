@@ -70,6 +70,7 @@ class PublishImagesTests(unittest.TestCase):
                 patch("publish_images.tested_images", return_value=self.images), \
                 patch("publish_images.load_policy", return_value={"scanner_version": "0.110.0", "fail_on_kev": False}), \
                 patch("publish_images.verify_grype_version"), \
+                patch.dict("os.environ", GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2"), \
                 patch("publish_images.scan", side_effect=lambda image: events.append(["scan", image]) or {}), \
                 patch("publish_images.evaluate_report", return_value=ScanEvaluation((), ())), \
                 patch("publish_images.emit_evaluation", return_value=True), \
@@ -217,33 +218,24 @@ class PublishImagesTests(unittest.TestCase):
             labels = {"org.printable." + role + ".digest": digest for role, digest in digests.items()}
             digest = "sha256:" + format(build, "064x")
             tags = {identity.repository(role) + ":sha-" + revision: value for role, value in digests.items()}
-            return (revision, record + ":sha-" + revision[:12] + "@" + digest, labels, identity), tags | {record_tag: digest}
+            return (revision, record_tag + "@" + digest, labels, identity), tags | {record_tag: digest}
 
         first, _ = release(1)
         second, second_tags = release(2)
-        short_tag = record + ":sha-" + revision[:12]
         with patch("publish_images.subprocess.run", side_effect=run), \
                 patch("publish_images.publish_update_tag") as update, \
                 patch("publish_images.subprocess.check_output", side_effect=lambda command, **_: registry[command[1]]):
             # A run that fails before the record's tag leaves the commit unfinished.
             failing = record_tag
-            registry[short_tag] = first[1].split("@")[1]
             with self.assertRaises(subprocess.CalledProcessError):
                 tag_release(*first)
             self.assertNotIn(record_tag, registry)
             require_unpublished(revision, identity)
 
-            # Once a new run has pushed its own record, the first run can no longer finish the commit.
+            # A new run completes it, with the record's tag last.
             failing = None
-            created.clear()
-            registry[short_tag] = second[1].split("@")[1]
-            with self.assertRaisesRegex(ValueError, "replaced"):
-                tag_release(*first)
-            self.assertEqual(created, [])
-
-            # The new run completes it, with the record's tag last.
             tag_release(*second)
-            self.assertEqual(registry, second_tags | {short_tag: second_tags[record_tag]})
+            self.assertEqual(registry, second_tags)
             self.assertEqual(created[-1], record_tag)
 
             # Repeating the finished step changes nothing, and the earlier run cannot replace the set.
