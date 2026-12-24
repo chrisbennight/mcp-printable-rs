@@ -399,6 +399,14 @@ copy with only that embedded setting replaced. Reinspect the copy with
 `auto_arrange` and `auto_orient` off to preserve the saved layout. Review the
 slice because the fixed value can differ from Bambu's auto result.
 
+If a failed slice reports `preflight.orca.path_conflicts: detected`, inspect
+the reported plate for conflicting objects and tower placement. Orca does
+not identify the pair in this refusal. On completed plates, use
+`orca.first_layer_estimate` for a rough spacing check only. Its nominal boxes
+can miss ribs, brims, supports and higher layers. Never present the estimated
+gap as measured toolpath clearance. A native result of `none_reported` leaves
+all independent preflight findings in force.
+
 Read the completed state's `preflight` and retained `preflight.json`. A completed
 native slice can still be blocked by collision findings. Use source-line, layer,
 position and object/component evidence to flag the problem, correct it and

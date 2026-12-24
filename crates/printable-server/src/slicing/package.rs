@@ -74,6 +74,53 @@ fn read_entry(archive: &mut ZipArchive<File>, name: &str, max: u64) -> Result<Ve
     Ok(bytes)
 }
 
+/// Orca appends a nominal tower rectangle after the object rectangles. This
+/// metadata can omit ribs, supports and higher layers. Never use it to pass a check.
+pub(super) fn first_layer_bounds(archive: &mut ZipArchive<File>, plate: u32) -> Option<Value> {
+    let entry = format!("Metadata/plate_{plate}.json");
+    let bytes = read_entry(archive, &entry, MAX_SETTINGS_BYTES).ok()?;
+    let data: Value = serde_json::from_slice(&bytes).ok()?;
+    let (tower, objects) = data["bbox_objects"].as_array()?.split_last()?;
+    if tower["name"] != "wipe_tower" || tower["id"].as_u64()? < 1000 || objects.is_empty() {
+        return None;
+    }
+    let bounds = |item: &Value| {
+        let [x, y, right, back]: [f64; 4] = serde_json::from_value(item["bbox"].clone()).ok()?;
+        let rect = [x, y, right, back];
+        (x < right
+            && y < back
+            && rect
+                .iter()
+                .all(|v| v.abs() <= printable_geom::print_collision::MAX_PRINT_COORDINATE_MM))
+        .then_some(rect)
+    };
+    let [x, y, right, back] = bounds(tower)?;
+    let mut combined = bounds(&objects[0])?;
+    let mut gap = f64::INFINITY;
+    for object in objects {
+        if object["name"].as_str()? == "wipe_tower"
+            || object["id"].as_u64()? == tower["id"].as_u64()?
+        {
+            return None;
+        }
+        let [a, b, c, d] = bounds(object)?;
+        combined = [
+            combined[0].min(a),
+            combined[1].min(b),
+            combined[2].max(c),
+            combined[3].max(d),
+        ];
+        let dx = (x - c).max(a - right).max(0.);
+        let dy = (y - d).max(b - back).max(0.);
+        gap = gap.min(dx.hypot(dy));
+    }
+    Some(serde_json::json!({
+        "source":entry, "coordinate_frame":"bed_local", "tower_bbox_mm":[x,y,right,back],
+        "combined_object_bbox_mm":combined, "nearest_object_box_gap_mm":gap,
+        "scope":"nominal_boxes_only"
+    }))
+}
+
 fn text(value: &Value) -> Option<String> {
     value
         .as_str()
@@ -140,9 +187,8 @@ pub fn facts(path: &Path) -> Result<PackageFacts, ToolError> {
 
 /// Only the effective native bed fields needed by collision analysis. Other
 /// imported configuration, including printer connection data, stays internal.
-pub(super) fn collision_settings(path: &Path) -> Result<Value, ToolError> {
-    let mut archive = open(path)?;
-    let bytes = read_entry(&mut archive, SETTINGS_ENTRY, MAX_SETTINGS_BYTES)?;
+pub(super) fn collision_settings(archive: &mut ZipArchive<File>) -> Result<Value, ToolError> {
+    let bytes = read_entry(archive, SETTINGS_ENTRY, MAX_SETTINGS_BYTES)?;
     let settings: Value =
         serde_json::from_slice(&bytes).map_err(|_| invalid("has unreadable project settings"))?;
     let configured = |value: &Value| {
@@ -214,6 +260,36 @@ mod tests {
         let path = dir.path().join("model.gcode.3mf");
         std::fs::write(&path, bytes).unwrap();
         path
+    }
+
+    #[test]
+    fn native_estimates_use_the_nearest_object_on_the_selected_plate() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut data = json!({"bbox_objects":[
+            {"id":1,"name":"left","bbox":[0,0,10,10]},
+            {"id":2,"name":"right","bbox":[30,0,40,10]},
+            {"id":1000,"name":"wipe_tower","bbox":[13,14,20,20]}
+        ]});
+        let estimate = |value: &Value| {
+            let bytes = serde_json::to_vec(value).unwrap();
+            let path = write(
+                &dir,
+                &fixture::package(&[("Metadata/plate_2.json", &bytes)]),
+            );
+            let mut archive = open(&path).unwrap();
+            assert!(first_layer_bounds(&mut archive, 1).is_none());
+            first_layer_bounds(&mut archive, 2)
+        };
+        let report = estimate(&data).unwrap();
+        assert_eq!(report["nearest_object_box_gap_mm"], 5.);
+        assert_eq!(report["combined_object_bbox_mm"], json!([0., 0., 40., 10.]));
+        data["bbox_objects"][2]["bbox"] = json!([5, 5, 12, 12]);
+        assert_eq!(estimate(&data).unwrap()["nearest_object_box_gap_mm"], 0.);
+        data["bbox_objects"][1]["name"] = json!("wipe_tower");
+        assert!(estimate(&data).is_none());
+        data["bbox_objects"][1]["name"] = json!("right");
+        data["bbox_objects"][0]["bbox"] = json!([20, 0, 10, 10]);
+        assert!(estimate(&data).is_none());
     }
 
     #[test]
@@ -292,7 +368,7 @@ mod tests {
                 "extruder_bed_exclude_volumes":per_extruder,"bed_exclude_area":["0x0"]});
             let bytes = serde_json::to_vec(&settings).unwrap();
             let path = write(&dir, &fixture::package(&[(SETTINGS_ENTRY, &bytes)]));
-            let projected = collision_settings(&path).unwrap();
+            let projected = collision_settings(&mut open(&path).unwrap()).unwrap();
             assert_eq!(projected["bed_exclusion_volumes_configured"], active);
             assert_eq!(projected["bed_exclude_area"], json!(["0x0"]));
             assert!(projected.get("extruder_bed_exclude_volumes").is_none());

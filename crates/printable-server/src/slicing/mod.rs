@@ -1138,7 +1138,7 @@ impl SliceWorker {
             _ = tokio::time::sleep(Duration::from_secs(params.timeout_seconds)) => Err(slice_error("slice exceeded its deadline")),
             status = child.wait() => match status {
                 Ok(status) if status.success() => Ok(()),
-                Ok(status) => Err(native_failure(&output, status).await),
+                Ok(status) => Err(native_failure(&output, status, &self.active).await),
                 Err(error) => Err(ToolError::from(error)),
             }
         };
@@ -1228,7 +1228,14 @@ impl SliceWorker {
             let mut artifacts = BTreeMap::new();
             let mut settings_substitutions = None;
             let mut native_warnings = None;
-            let native_settings = package::collision_settings(&output.join("model.gcode.3mf"));
+            let mut sliced_plates = BTreeSet::new();
+            let (mut archive, native_settings) = match package::open(&native_package) {
+                Ok(mut archive) => {
+                    let settings = package::collision_settings(&mut archive);
+                    (Some(archive), settings)
+                }
+                Err(error) => (None, Err(error)),
+            };
             let mut entries = std::fs::read_dir(&output)?.collect::<Result<Vec<_>, _>>()?;
             entries.sort_by_key(|entry| entry.file_name());
             let mut plates = BTreeMap::new();
@@ -1253,6 +1260,11 @@ impl SliceWorker {
                     );
                     settings_substitutions = substitutions;
                     native_warnings = warnings;
+                    let result: Value = serde_json::from_slice(&bytes)?;
+                    if result["return_code"] == 0 {
+                        sliced_plates.extend(result["sliced_plates"].as_array().into_iter().flatten()
+                            .filter_map(|item| item["id"].as_u64()));
+                    }
                     continue;
                 }
                 let hash = hash_file(&entry.path())?;
@@ -1287,6 +1299,19 @@ impl SliceWorker {
                 return Err(slice_error(
                     "native slice omitted its 3MF or toolpath; retained outputs require inspection",
                 ));
+            }
+            // Match by native plate number after collecting all files. The CLI refuses
+            // path conflicts before export, but a successful exit cannot prove clearance.
+            for (name, report) in &mut plates {
+                let number = name.strip_prefix("plate_").and_then(|s| s.strip_suffix(".gcode"))
+                    .and_then(|s| s.parse::<u32>().ok()).filter(|&n| n > 0 && *name == format!("plate_{n}.gcode"));
+                let reported = number.is_some_and(|n| sliced_plates.contains(&u64::from(n)));
+                let bounds = number.and_then(|n| package::first_layer_bounds(archive.as_mut()?, n));
+                report["orca"] = json!({
+                    "path_conflicts": if reported { "none_reported" } else { "unavailable" },
+                    "first_layer_estimate": bounds,
+                    "toolhead_clearance_verified": false,
+                });
             }
             let source_failed = source_layout["state"] == "failed" && !source_conflicts_resolved;
             let native_solids_failed = native_solids["state"] == "failed";
@@ -1536,7 +1561,11 @@ fn settings_substitutions(warnings: &[Value]) -> SettingsSubstitutions {
 /// OrcaSlicer records each deliberate refusal in `result.json` with a nonzero
 /// return code. A failed exit without that record is most likely a crash, so an
 /// absent, unreadable or successful record is reported as one.
-async fn native_failure(output: &Path, status: std::process::ExitStatus) -> ToolError {
+async fn native_failure(
+    output: &Path,
+    status: std::process::ExitStatus,
+    active: &Mutex<Option<Active>>,
+) -> ToolError {
     let reported = tokio::fs::read(output.join("result.json"))
         .await
         .ok()
@@ -1544,13 +1573,33 @@ async fn native_failure(output: &Path, status: std::process::ExitStatus) -> Tool
         .and_then(|result| {
             let code = result["return_code"].as_i64().filter(|code| *code != 0)?;
             let message = result["error_string"].as_str().unwrap_or("").trim();
-            Some((code, message.to_owned()))
+            Some((
+                code,
+                message.to_owned(),
+                result["plate_index"].as_u64().filter(|n| *n > 0),
+            ))
         });
     ToolError::Slice(match reported {
-        Some((code, message)) if !message.is_empty() => format!(
+        Some((-101, message, plate)) => {
+            // CLI_GCODE_PATH_CONFLICTS does not identify either path in result.json.
+            if let Some(job) = active.lock().await.as_mut() {
+                job.state["preflight"] = json!({"status":"blocked","physical_result":"not_observed",
+                    "orca":{"path_conflicts":"detected","plate":plate,"return_code":-101}});
+            }
+            let location = plate.map_or_else(String::new, |n| format!(" on plate {n}"));
+            let reason = if message.is_empty() {
+                "G-code conflicts detected. Check object spacing and the prime tower position if one is present."
+            } else {
+                &message
+            };
+            format!(
+                "OrcaSlicer refused the slice{location}: {reason} (return code -101); inspect build-log.json"
+            )
+        }
+        Some((code, message, _)) if !message.is_empty() => format!(
             "OrcaSlicer refused the slice: {message} (return code {code}); inspect build-log.json"
         ),
-        Some((code, _)) => {
+        Some((code, _, _)) => {
             format!("OrcaSlicer refused the slice with return code {code}; inspect build-log.json")
         }
         None => format!(

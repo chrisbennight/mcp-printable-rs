@@ -167,6 +167,7 @@ async fn successful_native_exit_retains_collision_findings_and_output_identities
             settings.to_string().as_bytes(),
         ),
         ("Metadata/plate_1.gcode", gcode),
+        ("Metadata/plate_1.json", br#"{"bbox_objects":[{"id":1,"name":"part","bbox":[10,10,20,20]},{"id":1000,"name":"wipe_tower","bbox":[15,25,25,35]}]}"#),
     ]);
     std::fs::write(directory.path().join("fixture.3mf"), package).unwrap();
     write_program(
@@ -194,6 +195,11 @@ shutil.copyfile(root/'fixture.gcode',output/'plate_1.gcode')
     assert_eq!(state["status"], "completed", "{state}");
     assert_eq!(state["preflight"]["status"], "blocked");
     let plate = &state["preflight"]["plates"]["plate_1.gcode"];
+    assert_eq!(plate["orca"]["path_conflicts"], "none_reported");
+    assert_eq!(
+        plate["orca"]["first_layer_estimate"]["nearest_object_box_gap_mm"],
+        5.0
+    );
     assert_eq!(plate["checks"]["tower_interference"], "failed");
     assert_eq!(plate["checks"]["bed"], "passed");
     assert_eq!(plate["checks"]["toolhead"], "unmeasured");
@@ -484,6 +490,32 @@ async fn slot_colours_reach_the_native_slicer_and_invalid_colours_change_nothing
 }
 
 #[tokio::test]
+async fn native_conflict_blocks_before_toolpath_export() {
+    let directory = tempfile::tempdir().unwrap();
+    let worker = fixture(directory.path(), false);
+    write_program(
+        &worker.binary,
+        r#"#!/usr/bin/python3
+import pathlib,sys
+output=pathlib.Path(sys.argv[sys.argv.index('--outputdir')+1])
+(output/'result.json').write_text('{"return_code":-101,"plate_index":2,"error_string":"Conflicting paths near the rear edge"}')
+sys.exit(155)
+"#,
+    );
+    worker.prepare(params()).await.unwrap();
+    let state = terminal(&worker).await;
+    assert_eq!(state["status"], "failed");
+    assert_eq!(state["preflight"]["status"], "blocked");
+    assert_eq!(
+        state["preflight"]["orca"],
+        json!({"path_conflicts":"detected","plate":2,"return_code":-101})
+    );
+    let error = state["error"].as_str().unwrap();
+    assert!(error.contains("plate 2"));
+    assert!(error.contains("Conflicting paths near the rear edge"));
+}
+
+#[tokio::test]
 async fn native_refusals_and_crashes_are_reported_plainly() {
     for (script, expected) in [
         (
@@ -519,6 +551,10 @@ async fn completion_retains_source_and_rejects_duplicate_or_changed_review() {
     );
     let completed = terminal(&worker).await;
     assert_eq!(completed["status"], "completed", "{completed}");
+    assert_eq!(
+        completed["preflight"]["plates"]["plate_1.gcode"]["orca"]["path_conflicts"],
+        "unavailable"
+    );
     assert!(completed.get("settings_substitutions").is_none());
     assert!(worker.prepare(params()).await.is_err());
     let (_, source) = worker

@@ -504,7 +504,25 @@ with tempfile.TemporaryDirectory() as directory:
             assert state["final_layout"]["state"] in (("passed", "unmeasured", "failed") if constraint else ("passed", "unmeasured")), state["final_layout"]
             assert state["final_layout"]["authored_feature_preservation"] == "unverified_after_native_export"
             assert state["final_layout"]["material_assignment_preservation"] == "unverified_after_native_export"
-            for evidence in state["preflight"]["plates"].values():
+            assert sorted(state["preflight"]["plates"]) == paths
+            assert sorted(retained_preflight["plates"]) == paths
+            for filename, evidence in state["preflight"]["plates"].items():
+                native = evidence["orca"]
+                assert native == retained_preflight["plates"][filename]["orca"]
+                assert native["path_conflicts"] == "none_reported", native
+                assert not native["toolhead_clearance_verified"]
+                if name == "material-baseline":
+                    estimate = native["first_layer_estimate"]
+                    entry = f"Metadata/{Path(filename).stem}.json"
+                    assert estimate and estimate["source"] == entry, native
+                    with zipfile.ZipFile(project / name / "model.gcode.3mf") as package:
+                        boxes = json.loads(package.read(entry))["bbox_objects"]
+                    assert boxes[-1]["name"] == "wipe_tower"
+                    assert estimate["tower_bbox_mm"] == boxes[-1]["bbox"]
+                    x0, y0, x1, y1 = boxes[-1]["bbox"]
+                    gap = min(math.hypot(max(left - x1, x0 - right, 0), max(front - y1, y0 - back, 0))
+                              for left, front, right, back in (item["bbox"] for item in boxes[:-1]))
+                    assert gap > 0 and math.isclose(estimate["nearest_object_box_gap_mm"], gap), native
                 assert evidence["coordinate_frame"] == "final_gcode" and evidence["units"] == "mm"
                 if require_towers:
                     if linear:
