@@ -504,7 +504,18 @@ with tempfile.TemporaryDirectory() as directory:
             assert state["final_layout"]["state"] in (("passed", "unmeasured", "failed") if constraint else ("passed", "unmeasured")), state["final_layout"]
             assert state["final_layout"]["authored_feature_preservation"] == "unverified_after_native_export"
             assert state["final_layout"]["material_assignment_preservation"] == "unverified_after_native_export"
-            for evidence in state["preflight"]["plates"].values():
+            for filename, evidence in state["preflight"]["plates"].items():
+                native = evidence["orca"]
+                assert native == retained_preflight["plates"][filename]["orca"]
+                assert native["path_conflicts"] == "none_reported", native
+                assert not native["toolhead_clearance_verified"]
+                if name == "material-baseline":
+                    estimate = native["first_layer_estimate"]
+                    assert estimate and estimate["nearest_object_box_gap_mm"] >= 0, native
+                    with zipfile.ZipFile(project / name / "model.gcode.3mf") as package:
+                        boxes = json.loads(package.read(estimate["source"]))["bbox_objects"]
+                    assert boxes[-1]["name"] == "wipe_tower"
+                    assert estimate["tower_bbox_mm"] == boxes[-1]["bbox"]
                 assert evidence["coordinate_frame"] == "final_gcode" and evidence["units"] == "mm"
                 if require_towers:
                     if linear:

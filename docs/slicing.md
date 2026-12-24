@@ -292,6 +292,23 @@ It does not establish adhesion, strength, clearance or a successful physical pri
 
 ## Collision findings
 
+OrcaSlicer checks extrusion paths during slicing. A native conflict (return code
+`-101`) stops export. The failed job reports `preflight.status` as `blocked`,
+`preflight.orca.path_conflicts` as `detected`, and `preflight.orca.plate` when
+Orca supplies a plate number. Its command-line report does not identify the
+objects involved. Check object spacing and the tower position if one is present.
+
+On completed jobs, each plate's `orca.path_conflicts` is `none_reported` when
+Orca lists that plate in a successful result, otherwise `unavailable`. The
+plate's `orca.first_layer_estimate` reads the nominal tower and object boxes
+from the exported 3MF's `Metadata/plate_N.json`. Boxes use bed-local
+`[min_x, min_y, max_x, max_y]` in millimetres. `nearest_object_box_gap_mm`
+is the shortest distance from the tower box to any individual object box.
+Zero can mean touching or overlapping boxes. Missing or ambiguous metadata
+leaves the estimate null. Ribs, brims, supports and later layers can extend
+beyond these boxes. Neither the estimate nor a successful native slice
+establishes toolhead clearance or changes the independent G-code findings.
+
 Preparation checks the generated G-code even when Orca exits successfully. The
 completed state returns `preflight`, and `preflight.json` retains the same report
 as a hashed artifact. A completed slice can have `preflight.status: "blocked"`:
