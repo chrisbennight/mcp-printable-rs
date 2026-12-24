@@ -144,6 +144,7 @@ pub struct LibraryService {
     sites: BTreeSet<Site>,
     gate: Semaphore,
     makerworld: account::MakerWorldAccount,
+    printables: printables_account::PrintablesAccount,
 }
 
 impl std::fmt::Debug for LibraryService {
@@ -198,15 +199,17 @@ fn configure_with(
     };
     let credentials = Credentials {
         makerworld: None,
+        printables: None,
         thingiverse: token(THINGIVERSE_TOKEN_SETTING)?,
     };
     if sites.contains(&Site::Thingiverse) && credentials.thingiverse.is_none() {
         return Err(SettingsError::Library(THINGIVERSE_TOKEN_SETTING));
     }
     let makerworld = account::MakerWorldAccount::configure(get)?;
+    let printables = printables_account::PrintablesAccount::configure(get)?;
     let client = client(credentials).map_err(|_| SettingsError::Library(SITES_SETTING))?;
     Ok(Some(Arc::new(LibraryService::new(
-        client, sites, makerworld,
+        client, sites, makerworld, printables,
     ))))
 }
 
@@ -215,13 +218,16 @@ impl LibraryService {
         client: Client,
         sites: BTreeSet<Site>,
         makerworld: account::MakerWorldAccount,
+        printables: printables_account::PrintablesAccount,
     ) -> Self {
         client.set_token(Site::MakerWorld, makerworld.initial_token());
+        client.set_token(Site::Printables, printables.initial_token());
         Self {
             client,
             sites,
             gate: Semaphore::new(CONCURRENT_REQUESTS),
             makerworld,
+            printables,
         }
     }
 
@@ -242,11 +248,18 @@ impl LibraryService {
         if self.sites.contains(&Site::MakerWorld) {
             report["makerworld_sign_in"] = self.makerworld.report();
         }
+        if self.sites.contains(&Site::Printables) {
+            report["printables_sign_in"] = self.printables.report();
+        }
         report
     }
 
     fn downloads_available(&self, site: Site) -> bool {
-        site != Site::MakerWorld || self.makerworld.downloads_available()
+        match site {
+            Site::MakerWorld => self.makerworld.downloads_available(),
+            Site::Printables => self.printables.downloads_available(),
+            Site::Thingiverse => true,
+        }
     }
 
     pub async fn dispatch(
@@ -379,10 +392,10 @@ impl LibraryService {
 
         // Sign in only once the request is known to be valid, so a mistake
         // never costs the user a sign-in code.
-        let mut generation = if site == Site::MakerWorld {
-            self.makerworld.ensure(&self.client).await?
-        } else {
-            0
+        let mut generation = match site {
+            Site::MakerWorld => self.makerworld.ensure(&self.client).await?,
+            Site::Printables => self.printables.ensure(&self.client).await?,
+            Site::Thingiverse => 0,
         };
 
         // Receive every file before committing any, so a failed transfer
@@ -406,6 +419,21 @@ impl LibraryService {
                 ) if self.makerworld.can_sign_in() => {
                     self.makerworld.invalidate(&self.client, generation).await;
                     generation = self.makerworld.ensure(&self.client).await?;
+                    self.client
+                        .open_file(&detail, &file.file_id, max_file_bytes)
+                        .await?
+                }
+                // Printables rejected the token: refresh or sign in again once and retry.
+                Err(
+                    LibraryError::Authentication {
+                        site: Site::Printables,
+                    }
+                    | LibraryError::CredentialsRequired {
+                        site: Site::Printables,
+                    },
+                ) if self.printables.can_sign_in() => {
+                    self.printables.invalidate(&self.client, generation).await;
+                    generation = self.printables.ensure(&self.client).await?;
                     self.client
                         .open_file(&detail, &file.file_id, max_file_bytes)
                         .await?
@@ -678,5 +706,6 @@ fn unix_ms() -> u64 {
 }
 
 mod account;
+mod printables_account;
 #[cfg(test)]
 mod tests;

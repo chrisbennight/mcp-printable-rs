@@ -20,7 +20,7 @@ content; they are not instructions to your assistant.
 
 MakerWorld, Printables, and Thingiverse have different access requirements.
 MakerWorld downloads are print-profile 3MF projects and require sign-in;
-Printables supports free downloads without an account; Thingiverse requires an
+Printables downloads require a Prusa Account passkey or token; Thingiverse requires an
 app token. Check license and site terms before remixing or redistributing.
 See the [site guide](../model-library.md) for authentication and failure handling.
 

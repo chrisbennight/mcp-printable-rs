@@ -9,6 +9,7 @@ mod bambu;
 mod client;
 mod makerworld;
 mod printables;
+mod prusa;
 mod reference;
 mod text;
 mod thingiverse;
@@ -24,6 +25,7 @@ pub use bambu::{
     AuthenticatorSecret, BambuAccount, Challenge, CodeSource, Password, Session, SignIn,
 };
 pub use client::{Client, Credentials, FileStream, MAXIMUM_REDIRECTS};
+pub use prusa::{PrusaPasskey, PrusaSession};
 pub use reference::model_id;
 pub use types::{
     FileKind, License, MAXIMUM_SEARCH_LIMIT, ModelDetail, ModelSummary, RemoteFile, SearchPage,

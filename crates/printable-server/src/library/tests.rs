@@ -56,10 +56,13 @@ fn library_settings_enable_named_sites_and_require_thingiverse_tokens() {
         library.report(),
         json!({"configured": true, "sites": [
             {"site": "makerworld", "search": true, "download": false},
-            {"site": "printables", "search": true, "download": true},
+            {"site": "printables", "search": true, "download": false},
             {"site": "thingiverse", "search": true, "download": true},
         ], "makerworld_sign_in": {
             "account_configured": false, "automatic_codes": false, "persistent": false,
+            "state": "signed_out"
+        }, "printables_sign_in": {
+            "passkey_configured": false, "persistent": false,
             "state": "signed_out"
         }})
     );
@@ -111,11 +114,15 @@ struct Fixture {
 }
 
 async fn fixture(sites: &[Site]) -> Fixture {
-    fixture_with(sites, &[]).await
+    let mut defaults = Vec::new();
+    if sites.contains(&Site::Printables) {
+        defaults.push(("PRINTABLE_PRINTABLES_TOKEN", "test_printables_token".into()));
+    }
+    fixture_with(sites, &defaults).await
 }
 
-/// A server whose library reaches local fake sites, with MakerWorld sign-in
-/// settings from `account`.
+/// A server whose library reaches local fake sites, with sign-in settings from
+/// `account`.
 async fn fixture_with(sites: &[Site], account: &[(&str, String)]) -> Fixture {
     let site = MockServer::start().await;
     let files = MockServer::start().await;
@@ -125,17 +132,19 @@ async fn fixture_with(sites: &[Site], account: &[(&str, String)]) -> Fixture {
         Credentials::default(),
     )
     .unwrap();
-    let makerworld = account::MakerWorldAccount::configure(&|key| {
+    let get = |key: &str| {
         account
             .iter()
             .find(|(name, _)| *name == key)
             .map(|(_, value)| value.clone())
-    })
-    .unwrap();
+    };
+    let makerworld = account::MakerWorldAccount::configure(&get).unwrap();
+    let printables = printables_account::PrintablesAccount::configure(&get).unwrap();
     settings.library = Some(Arc::new(LibraryService::new(
         client,
         sites.iter().copied().collect(),
         makerworld,
+        printables,
     )));
     let workspace = tempfile::tempdir().unwrap();
     let server = PrintableServer::new(
@@ -1339,4 +1348,187 @@ async fn unusable_directory_names_are_refused_before_signing_in() {
         );
     }
     assert!(fixture.site.received_requests().await.unwrap().is_empty());
+}
+
+const SYNTHETIC_PRUSA_PASSKEY_JSON: &str = r#"{"fido2Credentials":[{"credentialId":"11223344-5566-7788-99aa-bbccddeeff00","keyAlgorithm":"ECDSA","keyCurve":"P-256","keyValue":"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgTAK894rbnRO7O0D8A0YNlPZxm0eTQ_j7WuUX2C0ZGvmhRANCAATyrQaa4Q0vHQSYCvQExAjUYOOPgpzBv0AR5b91uGcDVqPJNbhQ6Z1m_IHoN-nzgagwn-Axz9soLmLV7FeU4BeT","rpId":"account.prusa3d.com","userHandle":"dGVzdC11c2Vy","counter":"0"}]}"#;
+
+#[tokio::test]
+async fn printables_passkey_signs_in_persists_session_and_refreshes_on_rejection() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Without passkey or token, Printables downloads report credentials required.
+    let unconfigured = fixture_with(&[Site::Printables], &[]).await;
+    let refused = call(
+        &unconfigured.server,
+        "library",
+        json!({"action": "download", "params": {
+            "site": "printables", "model": "553277", "files": ["stl-1"], "project_id": "bowls"
+        }}),
+    )
+    .await;
+    assert_eq!(
+        structured(&refused)["error"]["code"],
+        "library_credentials_required"
+    );
+
+    // With passkey + state dir, first download signs in, saves 0600 session,
+    // and refreshes automatically if Printables later rejects the access token.
+    let state_dir = tempfile::tempdir().unwrap();
+    let fixture = fixture_with(
+        &[Site::Printables],
+        &[
+            (
+                "PRINTABLE_PRUSA_PASSKEY",
+                SYNTHETIC_PRUSA_PASSKEY_JSON.to_owned(),
+            ),
+            (
+                "PRINTABLE_LIBRARY_STATE_DIR",
+                state_dir.path().to_str().unwrap().to_owned(),
+            ),
+        ],
+    )
+    .await;
+
+    Mock::given(method("GET"))
+        .and(path("/prusa-account/o/authorize/"))
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "Location",
+            "/prusa-account/login/?next=/prusa-account/o/authorize/finish",
+        ))
+        .mount(&fixture.site)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/prusa-account/login/"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Set-Cookie", "csrftoken=csrf1; Path=/")
+                .set_body_string(
+                    r#"<input type="hidden" name="csrfmiddlewaretoken" value="csrf1">
+                       <button id="js-passkey-login-btn" data-next="/prusa-account/o/authorize/finish"></button>"#,
+                ),
+        )
+        .mount(&fixture.site)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/prusa-account/login/passkey/options/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "challenge": "challenge-1",
+            "rpId": "account.prusa3d.com"
+        })))
+        .mount(&fixture.site)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/prusa-account/login/passkey/verify/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "redirect": "/prusa-account/o/authorize/finish"
+        })))
+        .mount(&fixture.site)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/prusa-account/o/authorize/finish"))
+        .respond_with(
+            ResponseTemplate::new(302).insert_header("Location", "prusaslicer://login?code=code_1"),
+        )
+        .mount(&fixture.site)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/prusa-account/o/token/"))
+        .and(wiremock::matchers::body_string_contains(
+            "grant_type=authorization_code",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "prusa_tok_1",
+            "refresh_token": "prusa_ref_1",
+            "expires_in": 7200
+        })))
+        .mount(&fixture.site)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/prusa-account/o/token/"))
+        .and(wiremock::matchers::body_string_contains(
+            "grant_type=refresh_token",
+        ))
+        .and(wiremock::matchers::body_string_contains(
+            "refresh_token=prusa_ref_1",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "prusa_tok_2",
+            "refresh_token": "prusa_ref_2",
+            "expires_in": 7200
+        })))
+        .mount(&fixture.site)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/printables/graphql/"))
+        .and(body_partial_json(json!({"operationName": "ModelFiles"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"print": {
+                "id": "553277",
+                "name": "Tray",
+                "stls": [{"id": "1", "name": "Tray.stl", "fileSize": 10}]
+            }}
+        })))
+        .mount(&fixture.site)
+        .await;
+    // First token gets rejected with turnstile_verification_failed, triggering refresh + retry.
+    Mock::given(method("POST"))
+        .and(path("/printables/graphql/"))
+        .and(body_partial_json(
+            json!({"operationName": "GetDownloadLink"}),
+        ))
+        .and(wiremock::matchers::header(
+            "authorization",
+            "Bearer prusa_tok_1",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"getDownloadLink": {
+                "ok": false,
+                "errors": [{"field": "non_field_error", "messages": ["turnstile_verification_failed"]}],
+                "output": null
+            }}
+        })))
+        .mount(&fixture.site)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/printables/graphql/"))
+        .and(body_partial_json(
+            json!({"operationName": "GetDownloadLink"}),
+        ))
+        .and(wiremock::matchers::header(
+            "authorization",
+            "Bearer prusa_tok_2",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"getDownloadLink": {
+                "ok": true,
+                "errors": [],
+                "output": {"link": format!("{}/tray.stl", fixture.files.uri())}
+            }}
+        })))
+        .mount(&fixture.site)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tray.stl"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"solid tray"))
+        .mount(&fixture.files)
+        .await;
+
+    let result = call(
+        &fixture.server,
+        "library",
+        json!({"action": "download", "params": {
+            "site": "printables", "model": "553277", "files": ["stl-1"], "project_id": "bowls"
+        }}),
+    )
+    .await;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+
+    let session_file = state_dir.path().join("printables-session.json");
+    let meta = std::fs::metadata(&session_file).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    let saved = std::fs::read_to_string(&session_file).unwrap();
+    assert!(saved.contains("prusa_tok_2"));
+    assert!(saved.contains("prusa_ref_2"));
 }

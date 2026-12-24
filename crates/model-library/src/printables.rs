@@ -161,10 +161,16 @@ async fn query<T: serde::de::DeserializeOwned>(
     operation: &str,
     document: &str,
     variables: serde_json::Value,
+    token: Option<&crate::Token>,
 ) -> Result<Answer<T>, LibraryError> {
     let body = json!({"operationName": operation, "query": document, "variables": variables});
-    let request = client.api_post(client.endpoints.api(SITE).clone(), &body);
-    let response: Response<T> = client.json(SITE, request, false, "GraphQL request").await?;
+    let mut request = client.api_post(client.endpoints.api(SITE).clone(), &body);
+    if let Some(token) = token {
+        request = request.bearer_auth(token.expose());
+    }
+    let response: Response<T> = client
+        .json(SITE, request, token.is_some(), "GraphQL request")
+        .await?;
     let error = response
         .errors
         .iter()
@@ -195,6 +201,7 @@ pub(crate) async fn search(
         "SearchModels",
         SEARCH,
         json!({"query": query_text.text, "limit": query_text.limit, "offset": offset, "ordering": ordering}),
+        None,
     )
     .await?;
     let refusal = answer.refusal(LibraryError::IncompatibleResponse { site: SITE });
@@ -236,7 +243,8 @@ fn summary(print: Print) -> ModelSummary {
 }
 
 pub(crate) async fn model(client: &Client, id: &str) -> Result<ModelDetail, LibraryError> {
-    let answer: Answer<ModelData> = query(client, "ModelFiles", MODEL, json!({"id": id})).await?;
+    let answer: Answer<ModelData> =
+        query(client, "ModelFiles", MODEL, json!({"id": id}), None).await?;
     let refusal = answer.refusal(LibraryError::NotFound { site: SITE });
     let print = answer.data.print.ok_or(refusal)?;
     let mut files = Vec::new();
@@ -292,6 +300,7 @@ pub(crate) async fn file_url(
         .file_id
         .split_once('-')
         .ok_or(LibraryError::IncompatibleResponse { site: SITE })?;
+    let token = client.token(SITE);
     let answer: Answer<LinkData> = query(
         client,
         "GetDownloadLink",
@@ -302,18 +311,32 @@ pub(crate) async fn file_url(
             "fileType": kind,
             "ids": [id],
         }),
+        token.as_ref(),
     )
     .await?;
     let refusal = answer.refusal(LibraryError::IncompatibleResponse { site: SITE });
     let link = answer.data.get_download_link.ok_or(refusal)?;
-    let refused = |errors: &[LinkError]| LibraryError::Forbidden {
-        site: SITE,
-        reason: errors
+    let refused = |errors: &[LinkError]| {
+        let turnstile = errors
             .iter()
             .flat_map(|error| &error.messages)
-            .map(|message| text::bounded(message, text::REASON_TEXT))
-            .find(|message| !message.is_empty())
-            .unwrap_or_else(|| NO_LINK.into()),
+            .any(|msg| msg.to_ascii_lowercase().contains("turnstile"));
+        if turnstile {
+            return if token.is_some() {
+                LibraryError::Authentication { site: SITE }
+            } else {
+                LibraryError::CredentialsRequired { site: SITE }
+            };
+        }
+        LibraryError::Forbidden {
+            site: SITE,
+            reason: errors
+                .iter()
+                .flat_map(|error| &error.messages)
+                .map(|message| text::bounded(message, text::REASON_TEXT))
+                .find(|message| !message.is_empty())
+                .unwrap_or_else(|| NO_LINK.into()),
+        }
     };
     if !link.ok {
         return Err(refused(&link.errors));

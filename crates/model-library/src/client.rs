@@ -35,6 +35,8 @@ const USER_AGENT: &str = concat!("printable/", env!("CARGO_PKG_VERSION"));
 pub struct Credentials {
     /// A Bambu Lab account access token, required for MakerWorld downloads.
     pub makerworld: Option<Token>,
+    /// A Prusa Account access token, required for Printables downloads.
+    pub printables: Option<Token>,
     /// A Thingiverse app token, required for every Thingiverse request.
     pub thingiverse: Option<Token>,
 }
@@ -44,6 +46,7 @@ impl fmt::Debug for Credentials {
         formatter
             .debug_struct("Credentials")
             .field("makerworld", &self.makerworld.is_some())
+            .field("printables", &self.printables.is_some())
             .field("thingiverse", &self.thingiverse.is_some())
             .finish()
     }
@@ -58,6 +61,8 @@ pub(crate) struct Endpoints {
     pub(crate) thingiverse: Url,
     /// Bambu Lab's website host, which answers authenticator sign-in codes.
     pub(crate) bambu_web: Url,
+    /// Prusa Account's OAuth and passkey host, which issues Printables tokens.
+    pub(crate) prusa_account: Url,
     pub(crate) loopback: bool,
 }
 
@@ -69,6 +74,7 @@ impl Endpoints {
             printables: parse("https://api.printables.com/graphql/"),
             thingiverse: parse("https://api.thingiverse.com/"),
             bambu_web: parse("https://bambulab.com/"),
+            prusa_account: parse("https://account.prusa3d.com/"),
             loopback: false,
         }
     }
@@ -138,6 +144,7 @@ impl Client {
                 printables: join("printables/graphql/")?,
                 thingiverse: join("thingiverse/")?,
                 bambu_web: join("bambu-web/")?,
+                prusa_account: join("prusa-account/")?,
                 loopback: true,
             },
             credentials,
@@ -174,12 +181,11 @@ impl Client {
         match site {
             Site::MakerWorld => credentials.makerworld.clone(),
             Site::Thingiverse => credentials.thingiverse.clone(),
-            Site::Printables => None,
+            Site::Printables => credentials.printables.clone(),
         }
     }
 
-    /// Replace a site's access token, for example after a new sign-in. Sites
-    /// without tokens ignore it.
+    /// Replace a site's access token, for example after a new sign-in.
     pub fn set_token(&self, site: Site, token: Option<Token>) {
         let mut credentials = self
             .credentials
@@ -188,7 +194,7 @@ impl Client {
         match site {
             Site::MakerWorld => credentials.makerworld = token,
             Site::Thingiverse => credentials.thingiverse = token,
-            Site::Printables => {}
+            Site::Printables => credentials.printables = token,
         }
     }
 
@@ -287,6 +293,18 @@ impl Client {
             .timeout(API_TIMEOUT)
             .header(header::ACCEPT, "application/json")
             .json(body)
+    }
+
+    /// A form-urlencoded POST to a site OAuth/API endpoint with a bounded deadline.
+    pub(crate) fn api_post_form(&self, url: Url, form: &[(&str, &str)]) -> RequestBuilder {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        serializer.extend_pairs(form);
+        self.http
+            .post(url)
+            .timeout(API_TIMEOUT)
+            .header(header::ACCEPT, "application/json")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(serializer.finish())
     }
 
     /// Send a request and keep its status, headers and bounded body, whatever
@@ -456,7 +474,7 @@ impl Client {
         };
         let credentials = if sent {
             Credential::Sent
-        } else if site == Site::Printables || self.token(site).is_some() {
+        } else if self.token(site).is_some() {
             Credential::NotApplicable
         } else {
             Credential::Missing
@@ -925,6 +943,7 @@ mod tests {
     fn credentials_and_tokens_never_appear_in_debug_output() {
         let credentials = Credentials {
             makerworld: Some(Token::new("SENTINEL_MAKERWORLD".into()).unwrap()),
+            printables: Some(Token::new("SENTINEL_PRINTABLES".into()).unwrap()),
             thingiverse: Some(Token::new("SENTINEL_THINGIVERSE".into()).unwrap()),
         };
         let client = Client::new(credentials.clone()).unwrap();
