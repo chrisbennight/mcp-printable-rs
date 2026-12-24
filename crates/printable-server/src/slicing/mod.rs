@@ -1575,15 +1575,20 @@ async fn native_failure(
             ))
         });
     ToolError::Slice(match reported {
-        Some((-101, _, plate)) => {
+        Some((-101, message, plate)) => {
             // CLI_GCODE_PATH_CONFLICTS does not identify either path in result.json.
             if let Some(job) = active.lock().await.as_mut() {
                 job.state["preflight"] = json!({"status":"blocked","physical_result":"not_observed",
                     "orca":{"path_conflicts":"detected","plate":plate,"return_code":-101}});
             }
             let location = plate.map_or_else(String::new, |n| format!(" on plate {n}"));
+            let reason = if message.is_empty() {
+                "G-code conflicts detected. Check object spacing and the prime tower position if one is present."
+            } else {
+                &message
+            };
             format!(
-                "OrcaSlicer refused the slice. G-code conflicts detected{location} (return code -101). Check object spacing and the prime tower position if one is present."
+                "OrcaSlicer refused the slice{location}: {reason} (return code -101); inspect build-log.json"
             )
         }
         Some((code, message, _)) if !message.is_empty() => format!(

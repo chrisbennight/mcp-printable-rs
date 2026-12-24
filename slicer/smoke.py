@@ -511,11 +511,16 @@ with tempfile.TemporaryDirectory() as directory:
                 assert not native["toolhead_clearance_verified"]
                 if name == "material-baseline":
                     estimate = native["first_layer_estimate"]
-                    assert estimate and estimate["nearest_object_box_gap_mm"] >= 0, native
+                    entry = f"Metadata/{Path(filename).stem}.json"
+                    assert estimate and estimate["source"] == entry, native
                     with zipfile.ZipFile(project / name / "model.gcode.3mf") as package:
-                        boxes = json.loads(package.read(estimate["source"]))["bbox_objects"]
+                        boxes = json.loads(package.read(entry))["bbox_objects"]
                     assert boxes[-1]["name"] == "wipe_tower"
                     assert estimate["tower_bbox_mm"] == boxes[-1]["bbox"]
+                    x0, y0, x1, y1 = boxes[-1]["bbox"]
+                    gap = min(math.hypot(max(left - x1, x0 - right, 0), max(front - y1, y0 - back, 0))
+                              for left, front, right, back in (item["bbox"] for item in boxes[:-1]))
+                    assert gap > 0 and math.isclose(estimate["nearest_object_box_gap_mm"], gap), native
                 assert evidence["coordinate_frame"] == "final_gcode" and evidence["units"] == "mm"
                 if require_towers:
                     if linear:

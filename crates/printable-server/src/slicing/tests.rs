@@ -498,7 +498,7 @@ async fn native_conflict_blocks_before_toolpath_export() {
         r#"#!/usr/bin/python3
 import pathlib,sys
 output=pathlib.Path(sys.argv[sys.argv.index('--outputdir')+1])
-(output/'result.json').write_text('{"return_code":-101,"plate_index":2}')
+(output/'result.json').write_text('{"return_code":-101,"plate_index":2,"error_string":"Conflicting paths near the rear edge"}')
 sys.exit(155)
 "#,
     );
@@ -510,7 +510,9 @@ sys.exit(155)
         state["preflight"]["orca"],
         json!({"path_conflicts":"detected","plate":2,"return_code":-101})
     );
-    assert!(state["error"].as_str().unwrap().contains("plate 2"));
+    let error = state["error"].as_str().unwrap();
+    assert!(error.contains("plate 2"));
+    assert!(error.contains("Conflicting paths near the rear edge"));
 }
 
 #[tokio::test]
