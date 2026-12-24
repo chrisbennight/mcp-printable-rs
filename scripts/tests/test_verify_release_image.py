@@ -10,7 +10,7 @@ from release_identity import ReleaseIdentity
 REVISION = "a" * 40
 SERVER_IMAGE = (
     "ghcr.io/chrisbennight/mcp-printable-rs:"
-    f"sha-{REVISION[:12]}@sha256:{'b' * 64}"
+    f"sha-{REVISION}@sha256:{'b' * 64}"
 )
 
 
@@ -44,7 +44,7 @@ class VerifyReleaseImageTests(unittest.TestCase):
                           "PRINTABLE_SLICER_BIN=/usr/local/bin/orca-headless",
                       ])
         config["Labels"]["org.printable.role"] = contract.role
-        image = ReleaseIdentity().repository("slicer") + f":sha-{REVISION[:12]}@sha256:{'b' * 64}"
+        image = ReleaseIdentity().repository("slicer") + f":sha-{REVISION}@sha256:{'b' * 64}"
         self.assertEqual(verify_release_image.verify("slicer", image, REVISION, document, []), [])
         valid_env = config["Env"][:]
         for invalid_env in (valid_env[:1], valid_env[:1] + ["PRINTABLE_SLICER_BIN=/opt/orca/AppRun"]):
@@ -64,7 +64,7 @@ class VerifyReleaseImageTests(unittest.TestCase):
         config.update(User=contract.user, Healthcheck={"Test": contract.healthcheck},
                       Entrypoint=contract.entrypoint, Env=list(contract.environment))
         config["Labels"]["org.printable.role"] = contract.role
-        image = ReleaseIdentity().repository("cad") + f":sha-{REVISION[:12]}@sha256:{'b' * 64}"
+        image = ReleaseIdentity().repository("cad") + f":sha-{REVISION}@sha256:{'b' * 64}"
         self.assertEqual(verify_release_image.verify("cad", image, REVISION, document, []), [])
         self.assertTrue(verify_release_image.verify("cad", SERVER_IMAGE, REVISION, document, []))
         config["User"] = "0"
@@ -77,7 +77,7 @@ class VerifyReleaseImageTests(unittest.TestCase):
         config.update(User=contract.user, Healthcheck={"Test": contract.healthcheck},
                       Entrypoint=contract.entrypoint, Env=list(contract.environment))
         config["Labels"]["org.printable.role"] = contract.role
-        image = ReleaseIdentity().repository("recon") + f":sha-{REVISION[:12]}@sha256:{'b' * 64}"
+        image = ReleaseIdentity().repository("recon") + f":sha-{REVISION}@sha256:{'b' * 64}"
         self.assertEqual(verify_release_image.verify("recon", image, REVISION, document, []), [])
         self.assertTrue(verify_release_image.verify("recon", SERVER_IMAGE, REVISION, document, []))
         config["Labels"]["org.printable.role"] = "cad-worker"
@@ -88,7 +88,7 @@ class VerifyReleaseImageTests(unittest.TestCase):
 
     def test_custom_registry_preserves_source_role_and_revision_checks(self):
         identity = ReleaseIdentity("registry.example:5443", "team/tools", "https://example.com/team/tools")
-        image = identity.repository("server") + f":sha-{REVISION[:12]}@sha256:{'b' * 64}"
+        image = identity.repository("server") + f":sha-{REVISION}@sha256:{'b' * 64}"
         document = server_document()
         document["Config"]["Labels"]["org.opencontainers.image.source"] = identity.source
         self.assertEqual(verify_release_image.verify("server", image, REVISION, document, [], identity), [])
