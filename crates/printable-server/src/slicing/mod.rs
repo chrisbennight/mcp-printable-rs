@@ -1229,8 +1229,13 @@ impl SliceWorker {
             let mut settings_substitutions = None;
             let mut native_warnings = None;
             let mut sliced_plates = BTreeSet::new();
-            let mut archive = package::open(&native_package).ok();
-            let native_settings = package::collision_settings(&output.join("model.gcode.3mf"));
+            let (mut archive, native_settings) = match package::open(&native_package) {
+                Ok(mut archive) => {
+                    let settings = package::collision_settings(&mut archive);
+                    (Some(archive), settings)
+                }
+                Err(error) => (None, Err(error)),
+            };
             let mut entries = std::fs::read_dir(&output)?.collect::<Result<Vec<_>, _>>()?;
             entries.sort_by_key(|entry| entry.file_name());
             let mut plates = BTreeMap::new();

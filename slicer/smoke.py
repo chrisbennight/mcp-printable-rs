@@ -504,6 +504,8 @@ with tempfile.TemporaryDirectory() as directory:
             assert state["final_layout"]["state"] in (("passed", "unmeasured", "failed") if constraint else ("passed", "unmeasured")), state["final_layout"]
             assert state["final_layout"]["authored_feature_preservation"] == "unverified_after_native_export"
             assert state["final_layout"]["material_assignment_preservation"] == "unverified_after_native_export"
+            assert sorted(state["preflight"]["plates"]) == paths
+            assert sorted(retained_preflight["plates"]) == paths
             for filename, evidence in state["preflight"]["plates"].items():
                 native = evidence["orca"]
                 assert native == retained_preflight["plates"][filename]["orca"]

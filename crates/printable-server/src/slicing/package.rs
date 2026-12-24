@@ -187,9 +187,8 @@ pub fn facts(path: &Path) -> Result<PackageFacts, ToolError> {
 
 /// Only the effective native bed fields needed by collision analysis. Other
 /// imported configuration, including printer connection data, stays internal.
-pub(super) fn collision_settings(path: &Path) -> Result<Value, ToolError> {
-    let mut archive = open(path)?;
-    let bytes = read_entry(&mut archive, SETTINGS_ENTRY, MAX_SETTINGS_BYTES)?;
+pub(super) fn collision_settings(archive: &mut ZipArchive<File>) -> Result<Value, ToolError> {
+    let bytes = read_entry(archive, SETTINGS_ENTRY, MAX_SETTINGS_BYTES)?;
     let settings: Value =
         serde_json::from_slice(&bytes).map_err(|_| invalid("has unreadable project settings"))?;
     let configured = |value: &Value| {
@@ -369,7 +368,7 @@ mod tests {
                 "extruder_bed_exclude_volumes":per_extruder,"bed_exclude_area":["0x0"]});
             let bytes = serde_json::to_vec(&settings).unwrap();
             let path = write(&dir, &fixture::package(&[(SETTINGS_ENTRY, &bytes)]));
-            let projected = collision_settings(&path).unwrap();
+            let projected = collision_settings(&mut open(&path).unwrap()).unwrap();
             assert_eq!(projected["bed_exclusion_volumes_configured"], active);
             assert_eq!(projected["bed_exclude_area"], json!(["0x0"]));
             assert!(projected.get("extruder_bed_exclude_volumes").is_none());
