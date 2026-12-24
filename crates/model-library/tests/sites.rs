@@ -930,6 +930,48 @@ async fn printables_turnstile_errors_classify_as_credentials_required_or_authent
             site: Site::Printables
         }
     );
+
+    // An HTTP 403 on an authenticated Printables request must not echo the token.
+    let echo_site = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/printables/graphql/"))
+        .and(body_partial_json(json!({"operationName": "ModelFiles"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"print": {
+                "id": "404582",
+                "name": "Romer G Keycaps",
+                "stls": [{"id": "1763198", "name": "D Key.stl", "fileSize": 100}]
+            }}
+        })))
+        .mount(&echo_site)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/printables/graphql/"))
+        .and(body_partial_json(
+            json!({"operationName": "GetDownloadLink"}),
+        ))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .set_body_json(json!({"error": "denied token SECRET_PRINTABLES_TOKEN"})),
+        )
+        .mount(&echo_site)
+        .await;
+    let echo_client = client(
+        &echo_site,
+        Credentials {
+            printables: Some(Token::new("SECRET_PRINTABLES_TOKEN".into()).unwrap()),
+            ..Credentials::default()
+        },
+    );
+    let echo_detail = echo_client.model(Site::Printables, "404582").await.unwrap();
+    let err = echo_client
+        .open_file(&echo_detail, "stl-1763198", 1024)
+        .await
+        .unwrap_err();
+    assert!(
+        !err.to_string().contains("SECRET_PRINTABLES_TOKEN"),
+        "{err}"
+    );
 }
 
 #[tokio::test]

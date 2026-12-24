@@ -314,6 +314,21 @@ pub(crate) async fn file_url(
         token.as_ref(),
     )
     .await?;
+    let turnstile_error = || {
+        if token.is_some() {
+            LibraryError::Authentication { site: SITE }
+        } else {
+            LibraryError::CredentialsRequired { site: SITE }
+        }
+    };
+    if answer
+        .error
+        .as_deref()
+        .is_some_and(|message| message.to_ascii_lowercase().contains("turnstile"))
+        && answer.data.get_download_link.is_none()
+    {
+        return Err(turnstile_error());
+    }
     let refusal = answer.refusal(LibraryError::IncompatibleResponse { site: SITE });
     let link = answer.data.get_download_link.ok_or(refusal)?;
     let refused = |errors: &[LinkError]| {
@@ -322,11 +337,7 @@ pub(crate) async fn file_url(
             .flat_map(|error| &error.messages)
             .any(|msg| msg.to_ascii_lowercase().contains("turnstile"));
         if turnstile {
-            return if token.is_some() {
-                LibraryError::Authentication { site: SITE }
-            } else {
-                LibraryError::CredentialsRequired { site: SITE }
-            };
+            return turnstile_error();
         }
         LibraryError::Forbidden {
             site: SITE,

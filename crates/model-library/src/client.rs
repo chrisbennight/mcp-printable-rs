@@ -466,8 +466,10 @@ impl Client {
             .headers()
             .get("cf-mitigated")
             .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"challenge"));
-        // MakerWorld errors can echo a bearer token or the signed file URL.
-        let body = if site == Site::MakerWorld {
+        // MakerWorld and authenticated Printables errors can echo a bearer
+        // token or signed file URL.
+        let suppress_body = site == Site::MakerWorld || (site == Site::Printables && sent);
+        let body = if suppress_body {
             Vec::new()
         } else {
             read_bounded(site, response).await.unwrap_or_default()
@@ -480,7 +482,7 @@ impl Client {
             Credential::Missing
         };
         match classify(site, status, credentials, challenged, &body) {
-            LibraryError::Forbidden { .. } if site == Site::MakerWorld => LibraryError::Forbidden {
+            LibraryError::Forbidden { .. } if suppress_body => LibraryError::Forbidden {
                 site,
                 reason: format!("{operation} returned HTTP {status}"),
             },

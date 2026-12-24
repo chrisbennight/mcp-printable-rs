@@ -102,7 +102,8 @@ impl PrintablesAccount {
             .and_then(|(store, passkey)| store.load(passkey.fingerprint()));
         let session = match (stored, token) {
             (Some(stored), Some(_))
-                if stored.seed_sha256 == seed_sha256 && !expired(&stored.session) =>
+                if stored.seed_sha256 == seed_sha256
+                    && (!expired(&stored.session) || stored.session.refresh_token.is_some()) =>
             {
                 Some(stored.session)
             }
@@ -132,10 +133,12 @@ impl PrintablesAccount {
     /// Whether Printables downloads can obtain a token, now or by signing in.
     pub(crate) fn downloads_available(&self) -> bool {
         self.passkey.is_some()
-            || self
-                .state
-                .try_lock()
-                .map_or(true, |state| state.session.is_some())
+            || self.state.try_lock().map_or(true, |state| {
+                state
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| !expired(session) || session.refresh_token.is_some())
+            })
     }
 
     pub(crate) fn can_sign_in(&self) -> bool {
@@ -203,17 +206,17 @@ impl PrintablesAccount {
                     self.keep(client, &mut state, session);
                     return Ok(state.generation);
                 }
-                Err(LibraryError::Authentication { .. }) => {
+                Err(LibraryError::Authentication { .. }) if self.passkey.is_some() => {
                     tracing::info!(
                         "Printables refresh token was rejected; falling back to passkey sign-in"
                     );
                 }
-                Err(error) if self.passkey.is_none() => {
+                Err(error @ LibraryError::Authentication { .. }) => {
                     self.forget(client, &mut state);
                     return Err(error.into());
                 }
                 Err(error) => {
-                    tracing::warn!(%error, "Printables token refresh failed; trying passkey sign-in");
+                    return Err(error.into());
                 }
             }
         }

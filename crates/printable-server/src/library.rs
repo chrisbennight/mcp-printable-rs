@@ -423,16 +423,20 @@ impl LibraryService {
                         .open_file(&detail, &file.file_id, max_file_bytes)
                         .await?
                 }
-                // Printables rejected the token: refresh or sign in again once and retry.
+                // Printables rejected the token: invalidate it, then refresh or
+                // sign in again once if automated renewal is available.
                 Err(
-                    LibraryError::Authentication {
+                    error @ (LibraryError::Authentication {
                         site: Site::Printables,
                     }
                     | LibraryError::CredentialsRequired {
                         site: Site::Printables,
-                    },
-                ) if self.printables.can_sign_in() => {
+                    }),
+                ) => {
                     self.printables.invalidate(&self.client, generation).await;
+                    if !self.printables.can_sign_in() {
+                        return Err(error.into());
+                    }
                     generation = self.printables.ensure(&self.client).await?;
                     self.client
                         .open_file(&detail, &file.file_id, max_file_bytes)

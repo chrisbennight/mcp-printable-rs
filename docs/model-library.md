@@ -112,12 +112,13 @@ Printables search and model details need no account, but file downloads
 | `PRINTABLE_LIBRARY_STATE_DIR` | Optional, shared with MakerWorld. Keeps the Printables access token and rotating OAuth refresh token across restarts with owner-only (`0600`) permissions |
 | `PRINTABLE_PRINTABLES_TOKEN` | Optional. A Prusa Account / Printables Bearer access token to start with. Without a passkey, it expires after about two hours and must be replaced manually |
 
-When `PRINTABLE_PRUSA_PASSKEY` is set, the server signs in to `account.prusa3d.com`
-using WebAuthn and OAuth 2.0 PKCE on the first Printables download, renews the
-short-lived access token headlessly with its rotating OAuth refresh token, and
-falls back to a fresh passkey sign-in if the refresh token is rejected.
-`status` reports `printables_sign_in` presence and expiry, never token or key
-values.
+When `PRINTABLE_PRUSA_PASSKEY` is set, the operator authorizes unattended
+server-side WebAuthn passkey assertions for their Prusa Account. The server
+signs in to `account.prusa3d.com` using WebAuthn and OAuth 2.0 PKCE on the
+first Printables download, renews the short-lived access token headlessly with
+its rotating OAuth refresh token, and falls back to a fresh passkey sign-in if
+the refresh token is rejected. `status` reports `printables_sign_in` presence
+and expiry, never token or key values.
 
 ## Use
 

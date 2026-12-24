@@ -76,6 +76,8 @@ struct RawPasskey {
     key_curve: Option<String>,
     #[serde(default)]
     counter: Option<CounterField>,
+    #[serde(default)]
+    discoverable: Option<DiscoverableField>,
 }
 
 #[derive(Deserialize)]
@@ -83,6 +85,22 @@ struct RawPasskey {
 enum CounterField {
     Number(u32),
     Text(String),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DiscoverableField {
+    Bool(bool),
+    Text(String),
+}
+
+impl DiscoverableField {
+    fn is_explicitly_false(&self) -> bool {
+        match self {
+            Self::Bool(value) => !*value,
+            Self::Text(text) => text.trim().eq_ignore_ascii_case("false"),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -98,9 +116,9 @@ impl PrusaPasskey {
     ///
     /// # Errors
     ///
-    /// Returns [`LibraryError::InvalidConfiguration`] if no valid P-256 ECDSA
-    /// credential for `account.prusa3d.com` is found or the PKCS#8 private key
-    /// cannot be loaded.
+    /// Returns [`LibraryError::InvalidConfiguration`] if no valid discoverable
+    /// P-256 ECDSA credential for `account.prusa3d.com` is found or the PKCS#8
+    /// private key cannot be loaded.
     pub fn parse(input: &str) -> Result<Self, LibraryError> {
         let invalid = || LibraryError::InvalidConfiguration("Prusa passkey");
         let trimmed = input.trim();
@@ -108,44 +126,52 @@ impl PrusaPasskey {
             return Err(invalid());
         }
         let raw_list = parse_raw_list(trimmed).ok_or_else(invalid)?;
-        let raw = raw_list
+        raw_list
             .into_iter()
-            .find(|cred| cred.rp_id.eq_ignore_ascii_case(PRUSA_RP_ID))
-            .ok_or_else(invalid)?;
+            .filter(|cred| cred.rp_id.eq_ignore_ascii_case(PRUSA_RP_ID))
+            .find_map(Self::from_raw)
+            .ok_or_else(invalid)
+    }
 
+    fn from_raw(raw: RawPasskey) -> Option<Self> {
+        if raw
+            .discoverable
+            .as_ref()
+            .is_some_and(DiscoverableField::is_explicitly_false)
+        {
+            return None;
+        }
         if let Some(alg) = raw.key_algorithm.as_deref()
             && !alg.eq_ignore_ascii_case("ECDSA")
         {
-            return Err(invalid());
+            return None;
         }
         if let Some(curve) = raw.key_curve.as_deref()
             && !curve.eq_ignore_ascii_case("P-256")
         {
-            return Err(invalid());
+            return None;
         }
 
-        let credential_id = decode_credential_id(&raw.credential_id).ok_or_else(invalid)?;
-        let user_handle = decode_base64_any(&raw.user_handle).ok_or_else(invalid)?;
-        let private_key_der =
-            Zeroizing::new(decode_base64_any(&raw.key_value).ok_or_else(invalid)?);
+        let credential_id = decode_credential_id(&raw.credential_id)?;
+        let user_handle = decode_base64_any(&raw.user_handle)?;
+        let private_key_der = Zeroizing::new(decode_base64_any(&raw.key_value)?);
         if credential_id.is_empty() || user_handle.is_empty() || private_key_der.is_empty() {
-            return Err(invalid());
+            return None;
         }
 
         let counter = match raw.counter {
             None => 0,
             Some(CounterField::Number(value)) => value,
-            Some(CounterField::Text(text)) => text.trim().parse::<u32>().map_err(|_| invalid())?,
+            Some(CounterField::Text(text)) => text.trim().parse::<u32>().ok()?,
         };
 
         // Validate the PKCS#8 P-256 private key up front so a malformed key is
         // rejected at configuration time.
         let rng = SystemRandom::new();
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &private_key_der, &rng)
-            .map_err(|_| invalid())?;
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &private_key_der, &rng).ok()?;
 
         let fingerprint = sha256_hex(&credential_id);
-        Ok(Self {
+        Some(Self {
             credential_id,
             user_handle,
             private_key_der,
@@ -575,12 +601,18 @@ fn parse_token_exchange(
         return Err(LibraryError::Challenged { site: SITE });
     }
     if !exchange.status.is_success() {
-        if matches!(
-            exchange.status,
-            StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED
-        ) && fallback_refresh.is_some()
-        {
-            return Err(LibraryError::Authentication { site: SITE });
+        if fallback_refresh.is_some() {
+            let is_rejected_grant = exchange.status == StatusCode::UNAUTHORIZED
+                || (exchange.status == StatusCode::BAD_REQUEST
+                    && serde_json::from_slice::<OAuthErrorResponse>(&exchange.body)
+                        .ok()
+                        .and_then(|err| err.error)
+                        .is_none_or(|code| {
+                            matches!(code.as_str(), "invalid_grant" | "invalid_token")
+                        }));
+            if is_rejected_grant {
+                return Err(LibraryError::Authentication { site: SITE });
+            }
         }
         return Err(sign_in_refusal(
             exchange,
@@ -726,16 +758,16 @@ fn extract_csrf_token(html: &str) -> Option<String> {
     let marker = "name=\"csrfmiddlewaretoken\"";
     let alt_marker = "name='csrfmiddlewaretoken'";
     let pos = html.find(marker).or_else(|| html.find(alt_marker))?;
-    let tail = &html[pos..html.len().min(pos + 256)];
-    extract_html_attr(tail, "value")
+    let end = html.floor_char_boundary(html.len().min(pos + 256));
+    extract_html_attr(&html[pos..end], "value")
 }
 
 fn extract_data_next(html: &str) -> Option<String> {
     let pos = html
         .find("js-passkey-login-btn")
         .or_else(|| html.find("data-next="))?;
-    let tail = &html[pos..html.len().min(pos + 512)];
-    let raw = extract_html_attr(tail, "data-next")?;
+    let end = html.floor_char_boundary(html.len().min(pos + 512));
+    let raw = extract_html_attr(&html[pos..end], "data-next")?;
     (!raw.is_empty()).then(|| raw.replace("&amp;", "&"))
 }
 
@@ -901,5 +933,64 @@ mod tests {
             PrusaPasskey::parse(&bad_key),
             Err(LibraryError::InvalidConfiguration(_))
         ));
+    }
+
+    #[test]
+    fn skips_unsupported_or_non_discoverable_entries_and_handles_multibyte_html() {
+        let (pkcs8, _) = test_pkcs8_and_pubkey();
+        let key_b64 = BASE64URL_NOPAD.encode(&pkcs8);
+        let multi = json!({
+            "fido2Credentials": [
+                {
+                    "credentialId": "11223344-5566-7788-99aa-bbccddeeff01",
+                    "keyAlgorithm": "RSA",
+                    "keyValue": "bm90LXZhbGlk",
+                    "userHandle": "dXNlcg",
+                    "rpId": "account.prusa3d.com"
+                },
+                {
+                    "credentialId": "11223344-5566-7788-99aa-bbccddeeff02",
+                    "keyAlgorithm": "ECDSA",
+                    "keyCurve": "P-256",
+                    "keyValue": key_b64,
+                    "userHandle": "dXNlcg",
+                    "rpId": "account.prusa3d.com",
+                    "discoverable": "false"
+                },
+                {
+                    "credentialId": "11223344-5566-7788-99aa-bbccddeeff03",
+                    "keyAlgorithm": "ECDSA",
+                    "keyCurve": "P-256",
+                    "keyValue": key_b64,
+                    "userHandle": "dXNlcg",
+                    "rpId": "account.prusa3d.com",
+                    "discoverable": "true"
+                }
+            ]
+        })
+        .to_string();
+        let passkey = PrusaPasskey::parse(&multi).expect("should select third valid entry");
+        assert_eq!(
+            passkey.fingerprint(),
+            sha256_hex(
+                Uuid::parse_str("11223344-5566-7788-99aa-bbccddeeff03")
+                    .unwrap()
+                    .as_bytes()
+            )
+        );
+
+        // Place a 4-byte UTF-8 character across the 256-byte and 512-byte cutoffs.
+        let pad_csrf = "a".repeat(220) + &"😀".repeat(20);
+        let html_csrf = format!(r#"<input name="csrfmiddlewaretoken" value="tok123">{pad_csrf}"#);
+        assert_eq!(extract_csrf_token(&html_csrf).as_deref(), Some("tok123"));
+
+        let pad_next = "b".repeat(480) + &"😀".repeat(20);
+        let html_next = format!(
+            r#"<button id="js-passkey-login-btn" data-next="/o/authorize/?a=1&amp;b=2">{pad_next}</button>"#
+        );
+        assert_eq!(
+            extract_data_next(&html_next).as_deref(),
+            Some("/o/authorize/?a=1&b=2")
+        );
     }
 }
