@@ -162,11 +162,21 @@ single-nozzle profiles refuse it. The worker passes the choice to Orca in manual
 mode and checks each toolpath and the package. If either differs, the slice
 fails without publishing them.
 
+With a configured printer, `loaded_on` can fill in each `nozzle` from the loaded
+spools. Give `printer_id` and `ams_mapping`, one tray ID per filament in request
+order, as `print.stage` takes it. The server reads the printer before
+slicing. It refuses when printers are not configured, the printer is
+disconnected or unreadable, a tray reports no spool or no nozzle (as for
+external spools), a filament track switch is installed, or a set `nozzle`
+disagrees. It never falls back to automatic.
+
 The completed `nozzles` field lists, for each sliced plate, one nozzle per
-filament in request order. `source` is `caller` or `orcaslicer`; the latter
-covers Orca's automatic choice and any map carried by a source 3MF, and is not
-checked against a printer. `printer.file_review` compares the file's required
-nozzle with the nozzle the mapped spool feeds.
+filament in request order. `source` is `caller`, `printer_lookup` or
+`orcaslicer`; the last covers Orca's automatic choice and any map carried by a
+source 3MF, and is not checked against a printer. After a lookup, the slice
+record keeps the printer, trays, nozzles and reading time. Spools can move
+later, so `printer.file_review` still compares the file's required nozzle with
+the nozzle the mapped spool feeds.
 
 `prepare` requires an existing `project_id`, a project-relative STL or 3MF
 `source`, a new `output_dir`, printer and process selections, ordered filament
