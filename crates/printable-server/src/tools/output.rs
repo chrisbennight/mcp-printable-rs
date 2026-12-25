@@ -1008,6 +1008,7 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
                 "preflight":{"type":"object","description":"Collision findings and modeled coverage; completion does not imply clearance."},
                 "source_layout":{"type":"object"},"final_layout":{"type":"object"},
                 "settings_substitutions":substitutions,"native_warnings":native_warnings,
+                "nozzles":{"type":"object","description":"Two-nozzle printers: each plate's nozzle per filament, and whether the caller or OrcaSlicer chose."},
                 "finished_unix_ms":{"type":"integer","minimum":0},"summary":{"type":"object"}}});
             let variants = if name == "slice_read" {
                 json!([

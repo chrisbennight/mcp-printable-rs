@@ -1520,3 +1520,80 @@ async fn review_never_certifies_conflicting_identity_or_incomplete_shared_spool_
         }
     }
 }
+
+#[tokio::test]
+async fn review_compares_each_required_nozzle_and_colour_with_the_mapped_spool() {
+    let server = MockServer::start().await;
+    let tray = |id: u32, colour: &str| json!({"id":id,"tray_type":"PLA","tray_color":colour});
+    // Unit 0 feeds the right nozzle and unit 1 the left, in Bambuddy's numbering.
+    get(
+        &server,
+        "/api/v1/printers/1/status",
+        json!({"id":1,"name":"Twin","connected":true,"state":"IDLE",
+            "ams":[{"id":0,"tray":[tray(0,"C12E1FFF"),tray(1,"FFFFFFFF")]},{"id":1,"tray":[tray(0,"000000FF")]}],
+            "ams_extruder_map":{"0":0,"1":1}}),
+    )
+    .await;
+    get(
+        &server,
+        "/api/v1/printers/",
+        json!([{"id":1,"name":"Twin","model":"H2D","is_active":true}]),
+    )
+    .await;
+    get(
+        &server,
+        "/api/v1/library/files/9",
+        json!({"id":9,"filename":"test.gcode.3mf","file_type":"gcode.3mf"}),
+    )
+    .await;
+    // Red needs the left nozzle; black and white need the right one.
+    get(
+        &server,
+        "/api/v1/library/files/9/filament-requirements",
+        json!({"filaments":[{"slot_id":1,"color":"#C12E1F","nozzle_id":1},
+            {"slot_id":2,"color":"#00000000","nozzle_id":0},
+            {"slot_id":3,"color":"#FFFFFF","nozzle_id":0},
+            {"slot_id":4,"nozzle_id":0}]}),
+    )
+    .await;
+    let temp = tempfile::tempdir().unwrap();
+    let ws = Arc::new(printable_workspace::Workspace::open(Some(temp.path()), None).unwrap());
+    let review = service(&server)
+        .control(
+            serde_json::from_value(
+                json!({"action":"review","params":{"source":{"kind":"library","id":9},
+                "printer_id":1,"ams_mapping":[0,4,1,-1],
+                "requirements":[{"slot_id":1,"color":"c12e1fff"}]}}),
+            )
+            .unwrap(),
+            &ws,
+        )
+        .await
+        .unwrap();
+    validate("printer", &review);
+    let results = |check: &str| {
+        review["materials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|material| {
+                material["findings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|finding| finding["check"] == check)
+            })
+            .map(|finding| finding["result"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        results("slice_nozzle"),
+        ["mismatch", "mismatch", "match", "unknown"]
+    );
+    // A transparent black does not match an opaque black spool.
+    assert_eq!(
+        results("slice_color"),
+        ["match", "mismatch", "match", "unknown"]
+    );
+    assert_eq!(results("color"), ["match"]);
+}

@@ -6,6 +6,7 @@ mod definitions;
 pub mod layout;
 pub mod model;
 pub(crate) mod native_warnings;
+mod nozzles;
 pub mod package;
 pub mod paint;
 pub mod placement;
@@ -287,6 +288,7 @@ struct SliceOutputs {
     preflight: Value,
     settings_substitutions: Option<SettingsSubstitutions>,
     native_warnings: Option<NativeWarnings>,
+    nozzles: Option<Value>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -765,6 +767,22 @@ impl SliceWorker {
                 "process and filament profiles must explicitly support the selected printer/nozzle profile",
             ));
         }
+        let two_nozzles = printer["nozzle_diameter"]
+            .as_array()
+            .is_some_and(|nozzles| nozzles.len() == 2);
+        let chosen = params
+            .filaments
+            .iter()
+            .filter(|x| x.nozzle.is_some())
+            .count();
+        if chosen != 0 && chosen != params.filaments.len() {
+            return Err(invalid("set nozzle on every filament or on none"));
+        }
+        if chosen != 0 && !two_nozzles {
+            return Err(invalid(
+                "choosing a nozzle requires a printer profile with two nozzles",
+            ));
+        }
         if printer["machine_start_gcode"]
             .as_str()
             .is_none_or(str::is_empty)
@@ -870,7 +888,14 @@ impl SliceWorker {
         tokio::spawn(async move {
             let admission = permit;
             let result = worker
-                .execute(&staging, &local_source, &params, &colours, &cancel)
+                .execute(
+                    &staging,
+                    &local_source,
+                    &params,
+                    &colours,
+                    two_nozzles,
+                    &cancel,
+                )
                 .await;
             let mut active = worker.active.lock().await;
             let mut terminal = active
@@ -895,6 +920,9 @@ impl SliceWorker {
                     if let Some(warnings) = &native_warnings {
                         data["native_warnings"] = warnings.clone();
                     }
+                    if let Some(nozzles) = &outputs.nozzles {
+                        data["nozzles"] = nozzles.clone();
+                    }
                     match provenance::store(
                         &worker.workspace,
                         provenance::Kind::Slice,
@@ -911,6 +939,9 @@ impl SliceWorker {
                             }
                             if let Some(warnings) = native_warnings {
                                 terminal["native_warnings"] = warnings;
+                            }
+                            if let Some(nozzles) = outputs.nozzles {
+                                terminal["nozzles"] = nozzles;
                             }
                         }
                         Err(error) => {
@@ -981,6 +1012,7 @@ impl SliceWorker {
         source: &Path,
         params: &PrepareParams,
         colours: &[Option<String>],
+        two_nozzles: bool,
         cancel: &CancellationToken,
     ) -> Result<SliceOutputs, ToolError> {
         use std::os::unix::process::CommandExt;
@@ -1109,6 +1141,19 @@ impl SliceWorker {
                     .join(";"),
             );
         }
+        // Preparation admits a choice for every filament or for none.
+        let requested: Option<Vec<_>> = params.filaments.iter().map(|x| x.nozzle).collect();
+        if let Some(nozzles) = &requested {
+            command
+                .args(["--filament-map-mode", "Manual", "--filament-map"])
+                .arg(
+                    nozzles
+                        .iter()
+                        .map(|nozzle| nozzle.orca().to_string())
+                        .collect::<Vec<_>>()
+                        .join(","),
+                );
+        }
         command
             .arg(source)
             .current_dir(staging)
@@ -1224,7 +1269,14 @@ impl SliceWorker {
         let clearance = params.clearance.clone();
         let deadline = clearance.deadline();
         let cancellation = cancel.clone();
+        let slots = params.filaments.len();
         tokio::task::spawn_blocking(move || {
+            // Checked before publication, so a wrong map leaves nothing to print.
+            let nozzles = if two_nozzles {
+                nozzles::report(&output, requested.as_deref(), slots)?
+            } else {
+                None
+            };
             let mut artifacts = BTreeMap::new();
             let mut settings_substitutions = None;
             let mut native_warnings = None;
@@ -1350,6 +1402,7 @@ impl SliceWorker {
                 preflight,
                 settings_substitutions,
                 native_warnings,
+                nozzles,
             })
         })
         .await

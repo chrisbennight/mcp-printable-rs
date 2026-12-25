@@ -258,6 +258,7 @@ with tempfile.TemporaryDirectory() as directory:
                          if model == "capture-template" else [filament])
             if model == "h2d-stl":
                 filaments.append({"name": "Bambu PETG HF @BBL H2D 0.4 nozzle"})
+                filaments = [{**item, "nozzle": "right"} for item in filaments]
             source = {"x1c-reslice": "x1c/model.gcode.3mf", "legacy-reslice": legacy.name}.get(model, "source.stl")
             state = request("prepare", {**handle, "source": source,
                 "build_plate": "High Temp Plate" if model == "x1c" else "Textured PEI Plate",
@@ -294,6 +295,7 @@ with tempfile.TemporaryDirectory() as directory:
                 assert hashlib.sha256(legacy.read_bytes()).hexdigest() == legacy_hash
             if model == "h2d-stl":
                 assert "; filament_type = PLA;PETG" in gcode, "uncoloured H2D input lost the second material"
+                assert "; filament_map = 2,2" in gcode, "chosen nozzles did not reach the STL slice"
             if model == "x1c-reslice":
                 assert '; filament_settings_id = "AliZ PLA @P1-X1"' in gcode, (
                     "selected shared filament did not reach Orca")
@@ -832,13 +834,13 @@ with tempfile.TemporaryDirectory() as directory:
                        "No surface roughness, fit performance, adhesion or dissimilar-material bond is established."]}
         (project / "native-preparation-evidence.json").write_text(json.dumps(evidence, indent=2))
         print("Native flat-top comparison estimates, ironing paths, separate relief ridges, fitting dimensions and support-interface transitions passed", json.dumps(evidence))
-        def h2d_trial(name, source):
+        def h2d_trial(name, source, chosen=(None, None)):
             handle = {"project_id": "native-slice", "output_dir": name}
             state = request("prepare", {**handle, "source": source, "plate": 1,
                 "build_plate": "Textured PEI Plate", "printer": {"name": "Bambu Lab H2D 0.4 nozzle"},
                 "process": {"name": "0.20mm Standard @BBL H2D"},
-                "filaments": [{"name": "Bambu PLA Basic @BBL H2D"},
-                              {"name": "Bambu PETG HF @BBL H2D 0.4 nozzle"}],
+                "filaments": [{"name": "Bambu PLA Basic @BBL H2D", "nozzle": chosen[0]},
+                              {"name": "Bambu PETG HF @BBL H2D 0.4 nozzle", "nozzle": chosen[1]}],
                 "auto_arrange": False, "timeout_seconds": 300})
             deadline = time.monotonic() + 360
             while state["status"] == "running" and time.monotonic() < deadline:
@@ -849,8 +851,13 @@ with tempfile.TemporaryDirectory() as directory:
                 raise RuntimeError(f"H2D slice failed: {state}; {log.read_text() if log.exists() else 'no log'}")
             toolpath = next(key for key in state["artifacts"] if key.endswith(".gcode"))
             lines = (project / name / toolpath).read_text().splitlines()
-            assert {"; filament_type = PLA;PETG", "; filament_map = 2,1",
-                    "; filament_nozzle_map = 1,0"} <= set(lines), name
+            # Automatic grouping puts the first filament right and the second left.
+            first, second = (1, 2) if chosen[0] else (2, 1)
+            assert {"; filament_type = PLA;PETG", f"; filament_map = {first},{second}",
+                    f"; filament_nozzle_map = {first - 1},{second - 1}"} <= set(lines), name
+            nozzles = [{1: "left", 2: "right"}[value] for value in (first, second)]
+            assert state["nozzles"]["source"] == ("caller" if chosen[0] else "orcaslicer"), state["nozzles"]
+            assert state["nozzles"]["plates"] == {toolpath: nozzles}, state["nozzles"]
             tool_commands = {line.split(maxsplit=1)[0] for line in lines if line.startswith("T")}
             assert {"T0", "T1"} <= tool_commands, (name, tool_commands)
             prefix = "; flush_volumes_matrix = "
@@ -861,7 +868,7 @@ with tempfile.TemporaryDirectory() as directory:
             with zipfile.ZipFile(package_path) as package:
                 layout = ET.fromstring(package.read("Metadata/model_settings.config"))
                 nozzle_map = layout.find("./plate/metadata[@key='filament_maps']")
-                assert nozzle_map is not None and nozzle_map.get("value") == "2 1", name
+                assert nozzle_map is not None and nozzle_map.get("value") == f"{first} {second}", name
                 objects = [{node.get("key"): node.get("value") for node in obj.findall("metadata")}
                            for obj in layout.findall("object")]
                 assignments = {obj.get("name"): obj.get("extruder") for obj in objects}
@@ -874,6 +881,7 @@ with tempfile.TemporaryDirectory() as directory:
             return used_purge, stored_purge
 
         h2d_trial("h2d-two-filaments", material_source.name)
+        h2d_trial("h2d-chosen-nozzles", material_source.name, ("left", "right"))
         authored_source = project / "h2d-authored-purge.3mf"
         authored_purge = [0, 501, 371, 0, 0, 549, 447, 0]
         config_path = "Metadata/project_settings.config"

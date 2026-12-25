@@ -155,6 +155,19 @@ when a colour changes. A slot without a colour keeps the source 3MF's colour.
 Colour is a slot setting, not a filament profile setting, so a `filament_colour`
 override is refused.
 
+On a printer profile with two nozzles, each filament selection may also set
+`nozzle` to `left` or `right`, for example when each spool can only feed one
+side. No printer connection is needed. Set it on every filament or on none;
+single-nozzle profiles refuse it. The worker passes the choice to Orca in manual
+mode and checks each toolpath and the package. If either differs, the slice
+fails without publishing them.
+
+The completed `nozzles` field lists, for each sliced plate, one nozzle per
+filament in request order. `source` is `caller` or `orcaslicer`; the latter
+covers Orca's automatic choice and any map carried by a source 3MF, and is not
+checked against a printer. `printer.file_review` compares the file's required
+nozzle with the nozzle the mapped spool feeds.
+
 `prepare` requires an existing `project_id`, a project-relative STL or 3MF
 `source`, a new `output_dir`, printer and process selections, ordered filament
 selections, and an explicit physical `build_plate`. Convert STEP through

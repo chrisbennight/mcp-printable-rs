@@ -64,6 +64,11 @@ Matte and silk variants are not interchangeable with ordinary PLA merely because
 the polymer name matches. Matte appearance can conceal layers while reducing
 layer adhesion.
 
+On a two-nozzle printer whose spools each feed one side, set `nozzle` (`left`
+or `right`) on every filament selection from the user's answer or reported
+printer information. Report the `nozzles` in the completed slice. An
+`orcaslicer` source was not checked against a printer.
+
 ## Inspect the geometry and choose orientation
 
 Use the current public schemas from `printable://contracts` and selected action

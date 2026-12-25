@@ -46,7 +46,9 @@ For the example setup, pass this to `slice_read`:
 Repeat discovery for `process` and `filament` with the selected `printer` name.
 Use returned names, not an inferred abbreviation. Multi-material selections are
 ordered by source filament index. Colors belong to those slots; AMS tray mapping
-is a later printer choice.
+is a later printer choice. On a two-nozzle printer, set `nozzle` on every
+filament when each spool can only feed one side; see
+[native slicing](../slicing.md).
 
 ## Prepare the package
 
