@@ -3,17 +3,19 @@
 
 use std::{fs::File, io::Read, path::Path};
 
+use quick_xml::{Reader, events::Event};
 use serde::Serialize;
 use serde_json::Value;
 use zip::ZipArchive;
 
-use crate::error::ToolError;
+use crate::{error::ToolError, nozzle::Nozzle};
 
 const MAX_ENTRIES: usize = 100_000;
 const MAX_SETTINGS_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_FILAMENTS: usize = 64;
 pub const MAX_THUMBNAIL_BYTES: u64 = 16 * 1024 * 1024;
 const SETTINGS_ENTRY: &str = "Metadata/project_settings.config";
+const SLICE_INFO_ENTRY: &str = "Metadata/slice_info.config";
 
 /// Facts read from a sliced package without trusting its sizes.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -210,6 +212,42 @@ pub(super) fn collision_settings(archive: &mut ZipArchive<File>) -> Result<Value
         "bed_exclude_area":settings["bed_exclude_area"],
         "bed_exclusion_volumes_configured":volumes_configured,
     }))
+}
+
+/// The filament-to-nozzle map the package records for each sliced plate. This
+/// is what printers and Bambuddy read.
+pub(super) fn filament_maps(path: &Path) -> Result<Vec<Vec<Nozzle>>, ToolError> {
+    let bytes = read_entry(&mut open(path)?, SLICE_INFO_ENTRY, MAX_SETTINGS_BYTES)?;
+    let unreadable = || invalid("has unreadable slice information");
+    let mut reader = Reader::from_reader(bytes.as_slice());
+    let mut buffer = Vec::new();
+    let mut maps = Vec::new();
+    loop {
+        match reader
+            .read_event_into(&mut buffer)
+            .map_err(|_| unreadable())?
+        {
+            Event::Start(element) | Event::Empty(element)
+                if element.name().as_ref() == b"metadata" =>
+            {
+                let attribute = |name: &str| {
+                    element
+                        .try_get_attribute(name)
+                        .ok()
+                        .flatten()
+                        .map(|a| String::from_utf8_lossy(&a.value).into_owned())
+                };
+                if attribute("key").as_deref() == Some("filament_maps") {
+                    let value = attribute("value").ok_or_else(unreadable)?;
+                    let map = value.split_whitespace().map(Nozzle::from_orca);
+                    maps.push(map.collect::<Option<_>>().ok_or_else(unreadable)?);
+                }
+            }
+            Event::Eof => return Ok(maps),
+            _ => {}
+        }
+        buffer.clear();
+    }
 }
 
 /// The full-size thumbnail of one plate, as stored PNG bytes.

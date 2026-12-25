@@ -883,3 +883,134 @@ async fn previews_yield_to_slices_and_slices_wait_for_previews() {
     assert_eq!(started["status"], "running");
     assert!(preview.await.unwrap().is_ok());
 }
+
+/// A stand-in that records `chosen` nozzles when the caller chooses none, and
+/// writes `toolpath` and `package` in place of a choice when they are given.
+fn two_nozzle_fixture(root: &Path, toolpath: &str, package: &str) -> Arc<SliceWorker> {
+    let single = fixture(root, false);
+    std::fs::write(
+        root.join("profiles/machine/profile.json"),
+        json!({"type":"machine","name":"printer","instantiation":"true",
+            "machine_start_gcode":"G28","nozzle_diameter":["0.4","0.4"]})
+        .to_string(),
+    )
+    .unwrap();
+    write_program(
+        &single.binary,
+        format!(
+            r#"#!/usr/bin/python3
+import json,pathlib,sys,zipfile
+pathlib.Path({argv:?}).write_text(json.dumps(sys.argv))
+out=pathlib.Path(sys.argv[sys.argv.index('--outputdir')+1])
+chosen=sys.argv[sys.argv.index('--filament-map')+1] if '--filament-map' in sys.argv else '2,1'
+toolpath={toolpath:?} or chosen
+package={package:?} or chosen
+(out/'plate_1.gcode').write_text('; filament_map = '+toolpath+'\nM83\n')
+with zipfile.ZipFile(out/'model.gcode.3mf','w') as z:
+    z.writestr('Metadata/slice_info.config','<config><plate><metadata key="filament_maps" value="'+package.replace(',',' ')+'"/></plate></config>')
+"#,
+            argv = root.join("slicer-argv.json").to_str().unwrap(),
+        ),
+    );
+    Arc::new(SliceWorker::new(
+        Arc::clone(&single.workspace),
+        Profiles::load(&root.join("profiles")).unwrap(),
+        single.binary.clone(),
+    ))
+}
+
+fn two_filaments(nozzles: [Option<&str>; 2]) -> PrepareParams {
+    let mut request = params();
+    request.filaments = nozzles
+        .map(|nozzle| serde_json::from_value(json!({"name":"filament","nozzle":nozzle})).unwrap())
+        .to_vec();
+    request
+}
+
+#[tokio::test]
+async fn chosen_and_automatic_nozzles_are_reported() {
+    for (nozzles, expected) in [
+        (
+            [Some("left"), Some("right")],
+            json!({"source":"caller","plates":{"plate_1.gcode":["left","right"]}}),
+        ),
+        (
+            [None, None],
+            json!({"source":"orcaslicer","plates":{"plate_1.gcode":["right","left"]},
+                "note":"OrcaSlicer chose these nozzles; they were not checked against a printer."}),
+        ),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let worker = two_nozzle_fixture(directory.path(), "", "");
+        worker.prepare(two_filaments(nozzles)).await.unwrap();
+        let state = terminal(&worker).await;
+        assert_eq!(state["status"], "completed", "{state}");
+        assert_eq!(state["nozzles"], expected);
+        let argv: Vec<String> = serde_json::from_slice(
+            &std::fs::read(directory.path().join("slicer-argv.json")).unwrap(),
+        )
+        .unwrap();
+        let flags = argv
+            .windows(4)
+            .find(|w| w[0] == "--filament-map-mode")
+            .map(<[_]>::to_vec);
+        assert_eq!(
+            flags,
+            nozzles[0].map(
+                |_| ["--filament-map-mode", "Manual", "--filament-map", "1,2"]
+                    .map(str::to_owned)
+                    .to_vec()
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_slice_that_ignores_the_chosen_nozzles_publishes_nothing() {
+    for (toolpath, package) in [("2,1", ""), ("", "2,1")] {
+        let directory = tempfile::tempdir().unwrap();
+        let worker = two_nozzle_fixture(directory.path(), toolpath, package);
+        worker
+            .prepare(two_filaments([Some("left"), Some("right")]))
+            .await
+            .unwrap();
+        let state = terminal(&worker).await;
+        assert_eq!(state["status"], "failed", "{state}");
+        assert!(
+            state["error"]
+                .as_str()
+                .unwrap()
+                .contains("does not use the requested nozzles")
+        );
+        assert!(
+            worker
+                .workspace
+                .stat_artifact("projects/part/slice/model.gcode.3mf")
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn partial_and_single_nozzle_choices_are_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let single = fixture(directory.path(), false);
+    let error = single
+        .prepare(two_filaments([Some("left"), Some("right")]))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("two nozzles"), "{error}");
+
+    let directory = tempfile::tempdir().unwrap();
+    let twin = two_nozzle_fixture(directory.path(), "", "");
+    let error = twin
+        .prepare(two_filaments([Some("left"), None]))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("every filament"), "{error}");
+    assert!(
+        twin.workspace
+            .read_generated_bytes("projects/part/slice/state.json")
+            .is_err()
+    );
+}

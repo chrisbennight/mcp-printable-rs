@@ -17,6 +17,7 @@ pub mod health;
 pub mod jobs;
 pub mod library;
 pub mod mcp;
+pub mod nozzle;
 pub mod printers;
 pub mod projects;
 pub mod provenance;

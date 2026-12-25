@@ -50,6 +50,9 @@ pub struct FilamentSelection {
     /// Slot colour as hex RGB or RGBA, such as #0A2CE3; an AMS tray value such as 0A2CE3FF
     /// is also accepted. Omitted colours keep the source 3MF's colour.
     pub colour: Option<String>,
+    /// Nozzle for this slot on a two-nozzle printer. Set it on every filament or on none,
+    /// which lets OrcaSlicer choose.
+    pub nozzle: Option<crate::nozzle::Nozzle>,
 }
 
 impl FilamentSelection {
@@ -1163,6 +1166,7 @@ mod tests {
     #[test]
     fn filament_colours_normalize_hex_and_reject_other_text() {
         let selection = |colour: Option<&str>| FilamentSelection {
+            nozzle: None,
             name: "filament".into(),
             overrides: BTreeMap::new(),
             colour: colour.map(str::to_owned),

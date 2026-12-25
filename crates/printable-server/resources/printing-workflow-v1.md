@@ -38,6 +38,10 @@ unknown and mismatched material, nozzle and model information. Default responses
 are compact; request selected sections or detail only when needed. Review is an
 observation, not a reservation or a guarantee of physical safety.
 
+On a two-nozzle printer, `slice_nozzle` compares the nozzle the file requires
+with the nozzle the mapped spool feeds. On a mismatch, do not stage: map a spool
+on the required side, or slice again with `nozzle` set on every filament.
+
 Stage explicitly with the target printer, project plate and ordered AMS mapping.
 Use reported tray IDs rather than assuming the printer's display labels or a
 particular AMS variant. External spools use `use_ams: false` and the target's

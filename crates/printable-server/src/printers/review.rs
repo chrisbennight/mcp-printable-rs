@@ -3,7 +3,7 @@ use super::{
     materials::{Material, Unavailable},
     observations::{Activity, DIAGNOSTICS_NOTE, activity, now_ms, state_note},
 };
-use crate::error::ToolError;
+use crate::{error::ToolError, nozzle::Nozzle};
 use bambuddy_api::{
     BambuddyApi,
     job_types::{Calibration, FilamentRequirement},
@@ -122,6 +122,22 @@ fn compare(check: &str, expected: Option<&str>, observed: Option<&str>) -> Findi
         explanation: "Comparison uses reported metadata; missing values are unknown".into(),
     }
 }
+/// `#RRGGBB` and `RRGGBBFF` name the same opaque colour; other alpha values differ.
+fn compare_colour(check: &str, expected: Option<&str>, observed: Option<&str>) -> Finding {
+    let key = |value: &str| {
+        let hex = value.trim().trim_start_matches('#').to_ascii_uppercase();
+        if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            format!("{hex}FF")
+        } else {
+            hex
+        }
+    };
+    let mut finding = compare(check, expected, observed);
+    if finding.result == MatchResult::Mismatch && expected.map(key) == observed.map(key) {
+        finding.result = MatchResult::Match;
+    }
+    finding
+}
 fn evidence(check: &str, result: MatchResult, observed: Value, explanation: &str) -> Finding {
     Finding {
         check: check.into(),
@@ -193,7 +209,11 @@ fn material_findings(request: &MaterialRequirement, material: Option<&Material>)
         ),
     ] {
         if wanted.is_some() {
-            let mut finding = compare(name, wanted, actual);
+            let mut finding = if name == "color" {
+                compare_colour(name, wanted, actual)
+            } else {
+                compare(name, wanted, actual)
+            };
             if matches!(name, "brand" | "subtype")
                 && material.is_some_and(|m| !m.conflicts.is_empty())
             {
@@ -483,7 +503,10 @@ impl PrinterService {
             let req=slice.iter().find(|r|r.slot_id==slot).cloned();
             let mut findings=p.requirements.iter().filter(|r|r.slot_id==slot).flat_map(|r|material_findings(r,material.as_ref())).collect::<Vec<_>>();
             if let Some(r)=&req {
-                findings.push(compare("slice_color",r.color.as_deref(),material.as_ref().and_then(|m|m.color.as_deref())));
+                findings.push(compare_colour("slice_color",r.color.as_deref(),material.as_ref().and_then(|m|m.color.as_deref())));
+                let required=r.nozzle_id.and_then(|id|Nozzle::from_bambuddy(id.into()));
+                let feeds=material.as_ref().and_then(|m|m.detail.as_ref()).and_then(|d|d.extruder).and_then(Nozzle::from_bambuddy);
+                findings.push(compare("slice_nozzle",required.map(Nozzle::name),feeds.map(Nozzle::name)));
                 if let Some(polymer)=&r.material_type{findings.push(compare("slice_material",Some(polymer),material.as_ref().and_then(|m|m.material_type.as_deref())));}
                 if let Some(filament)=r.tray_info_idx.as_ref().filter(|s|!s.is_empty()){findings.push(compare("slice_filament_id",Some(filament),material.as_ref().and_then(|m|m.filament_id.as_deref())));}
             }
