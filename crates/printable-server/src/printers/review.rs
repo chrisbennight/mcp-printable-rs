@@ -506,7 +506,7 @@ impl PrinterService {
                 findings.push(compare_colour("slice_color",r.color.as_deref(),material.as_ref().and_then(|m|m.color.as_deref())));
                 let required=r.nozzle_id.and_then(|id|Nozzle::from_bambuddy(id.into()));
                 let feeds=material.as_ref().and_then(|m|m.detail.as_ref()).and_then(|d|d.extruder).and_then(Nozzle::from_bambuddy);
-                findings.push(compare("slice_nozzle",required.map(Nozzle::name),feeds.map(Nozzle::name)));
+                if required.is_some()||feeds.is_some(){findings.push(compare("slice_nozzle",required.map(Nozzle::name),feeds.map(Nozzle::name)));}
                 if let Some(polymer)=&r.material_type{findings.push(compare("slice_material",Some(polymer),material.as_ref().and_then(|m|m.material_type.as_deref())));}
                 if let Some(filament)=r.tray_info_idx.as_ref().filter(|s|!s.is_empty()){findings.push(compare("slice_filament_id",Some(filament),material.as_ref().and_then(|m|m.filament_id.as_deref())));}
             }

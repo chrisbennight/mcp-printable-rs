@@ -53,7 +53,7 @@ pub(super) fn report(
         json!({"source":"caller","plates":plates})
     } else {
         json!({"source":"orcaslicer","plates":plates,
-            "note":"OrcaSlicer chose these nozzles; they were not checked against a printer."})
+            "note":"The request did not choose nozzles; these were not checked against a printer."})
     }))
 }
 

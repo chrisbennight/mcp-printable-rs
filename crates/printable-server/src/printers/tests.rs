@@ -1553,7 +1553,7 @@ async fn review_compares_each_required_nozzle_and_colour_with_the_mapped_spool()
         json!({"filaments":[{"slot_id":1,"color":"#C12E1F","nozzle_id":1},
             {"slot_id":2,"color":"#00000000","nozzle_id":0},
             {"slot_id":3,"color":"#FFFFFF","nozzle_id":0},
-            {"slot_id":4}]}),
+            {"slot_id":4,"nozzle_id":0}]}),
     )
     .await;
     let temp = tempfile::tempdir().unwrap();

@@ -937,7 +937,7 @@ async fn chosen_and_automatic_nozzles_are_reported() {
         (
             [None, None],
             json!({"source":"orcaslicer","plates":{"plate_1.gcode":["right","left"]},
-                "note":"OrcaSlicer chose these nozzles; they were not checked against a printer."}),
+                "note":"The request did not choose nozzles; these were not checked against a printer."}),
         ),
     ] {
         let directory = tempfile::tempdir().unwrap();
