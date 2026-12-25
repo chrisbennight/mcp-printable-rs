@@ -2,6 +2,7 @@
 
 mod delivery;
 pub mod ledger;
+mod lookup;
 mod operations;
 mod print_jobs;
 mod records;
@@ -23,6 +24,7 @@ pub(crate) fn action_output_schema(name: &str, action: &str) -> Option<Value> {
 }
 mod materials;
 mod observations;
+pub(crate) use lookup::fill_loaded_nozzles;
 
 use std::{sync::Arc, time::Duration};
 

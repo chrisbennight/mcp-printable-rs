@@ -19,6 +19,7 @@ pub(super) fn report(
     output: &Path,
     requested: Option<&[Nozzle]>,
     slots: usize,
+    chosen_by: &str,
 ) -> Result<Option<Value>, ToolError> {
     let ignored = || {
         ToolError::Slice(
@@ -50,7 +51,7 @@ pub(super) fn report(
         return Ok(None);
     }
     Ok(Some(if requested.is_some() {
-        json!({"source":"caller","plates":plates})
+        json!({"source":chosen_by,"plates":plates})
     } else {
         json!({"source":"orcaslicer","plates":plates,
             "note":"The request did not choose nozzles; these were not checked against a printer."})

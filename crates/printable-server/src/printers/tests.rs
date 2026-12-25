@@ -1597,3 +1597,90 @@ async fn review_compares_each_required_nozzle_and_colour_with_the_mapped_spool()
     );
     assert_eq!(results("color"), ["match"]);
 }
+
+#[tokio::test]
+async fn slicing_takes_nozzles_from_loaded_trays_or_refuses() {
+    let server = MockServer::start().await;
+    let tray = |id: u32| json!({"id":id,"tray_type":"PLA"});
+    let status = |id: u64, connected: bool, switch: bool| {
+        json!({"id":id,"name":"Twin","connected":connected,
+            "ams":[{"id":0,"tray":[tray(0),{"id":1}]},{"id":1,"tray":[tray(0)]}],
+            "vt_tray":[tray(254)],
+            "fila_switch":{"installed":switch},
+            "ams_extruder_map":{"0":0,"1":1}})
+    };
+    for (id, connected, switch) in [(1, true, false), (2, false, false), (3, true, true)] {
+        get(
+            &server,
+            &format!("/api/v1/printers/{id}/status"),
+            status(id, connected, switch),
+        )
+        .await;
+    }
+    let service = service(&server);
+    let prepare = |printer_id: u64, trays: &[i32], nozzles: [Option<&str>; 2]| {
+        serde_json::from_value::<crate::slicing::SliceRequest>(json!({"action":"prepare","params":{
+            "project_id":"part","source":"part.stl","output_dir":"slice",
+            "build_plate":"Textured PEI Plate","printer":{"name":"printer"},"process":{"name":"process"},
+            "filaments":nozzles.map(|nozzle| json!({"name":"filament","nozzle":nozzle})),
+            "loaded_on":{"printer_id":printer_id,"ams_mapping":trays}}}))
+        .unwrap()
+    };
+
+    // Unit 1 feeds the left nozzle and unit 0 the right.
+    let mut request = prepare(1, &[4, 0], [None, Some("right")]);
+    fill_loaded_nozzles(Some(&service), &mut request)
+        .await
+        .unwrap();
+    let filled = serde_json::to_value(&request).unwrap();
+    assert_eq!(filled["params"]["filaments"][0]["nozzle"], "left");
+    assert_eq!(filled["params"]["filaments"][1]["nozzle"], "right");
+    assert!(filled["params"]["loaded_on"]["read_at_unix_ms"].is_u64());
+
+    for (printers, printer_id, trays, nozzles, reason) in [
+        (None, 1, &[4, 0][..], [None, None], "not configured"),
+        (
+            Some(&service),
+            1,
+            &[4],
+            [None, None],
+            "one tray ID per filament",
+        ),
+        (Some(&service), 2, &[4, 0], [None, None], "disconnected"),
+        (Some(&service), 3, &[4, 0], [None, None], "track switch"),
+        (
+            Some(&service),
+            1,
+            &[4, 1],
+            [None, None],
+            "no spool is reported in tray 1",
+        ),
+        (
+            Some(&service),
+            1,
+            &[4, 254],
+            [None, None],
+            "which nozzle tray 254 feeds",
+        ),
+        (
+            Some(&service),
+            1,
+            &[4, 0],
+            [Some("right"), None],
+            "feeds the left nozzle",
+        ),
+    ] {
+        let mut request = prepare(printer_id, trays, nozzles);
+        let error = fill_loaded_nozzles(printers.map(|service| &**service), &mut request)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(reason), "{error}");
+    }
+    // An unreadable printer keeps the printer service's own error.
+    let mut request = prepare(9, &[4, 0], [None, None]);
+    assert!(matches!(
+        fill_loaded_nozzles(Some(&service), &mut request).await,
+        Err(ToolError::Printer(_))
+    ));
+}

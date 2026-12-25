@@ -40,7 +40,8 @@ observation, not a reservation or a guarantee of physical safety.
 
 On a two-nozzle printer, `slice_nozzle` compares the nozzle the file requires
 with the nozzle the mapped spool feeds. On a mismatch, do not stage: map a spool
-on the required side, or slice again with `nozzle` set on every filament.
+on the required side, or slice again with `nozzle` set on every filament or with
+`loaded_on` naming the trays.
 
 Stage explicitly with the target printer, project plate and ordered AMS mapping.
 Use reported tray IDs rather than assuming the printer's display labels or a

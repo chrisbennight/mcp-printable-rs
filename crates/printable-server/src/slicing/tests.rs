@@ -966,6 +966,33 @@ async fn chosen_and_automatic_nozzles_are_reported() {
 }
 
 #[tokio::test]
+async fn looked_up_nozzles_are_reported_and_retained_with_the_reading() {
+    let directory = tempfile::tempdir().unwrap();
+    let worker = two_nozzle_fixture(directory.path(), "", "");
+    let mut request = two_filaments([Some("left"), Some("right")]);
+    request.loaded_on = Some(
+        serde_json::from_value(json!({"printer_id":1,"ams_mapping":[4,0],"read_at_unix_ms":5}))
+            .unwrap(),
+    );
+    worker.prepare(request).await.unwrap();
+    let state = terminal(&worker).await;
+    assert_eq!(state["status"], "completed", "{state}");
+    assert_eq!(state["nozzles"]["source"], "printer_lookup");
+    let reference = serde_json::from_value(state["provenance"].clone()).unwrap();
+    let record = provenance::read(
+        &worker.workspace,
+        &reference,
+        provenance::Kind::Slice,
+        "part",
+    )
+    .unwrap();
+    assert_eq!(
+        record.data["request"]["loaded_on"],
+        json!({"printer_id":1,"ams_mapping":[4,0],"read_at_unix_ms":5})
+    );
+}
+
+#[tokio::test]
 async fn a_slice_that_ignores_the_chosen_nozzles_publishes_nothing() {
     for (toolpath, package) in [("2,1", ""), ("", "2,1")] {
         let directory = tempfile::tempdir().unwrap();

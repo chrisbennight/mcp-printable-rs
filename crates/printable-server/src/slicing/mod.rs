@@ -202,6 +202,10 @@ pub struct PrepareParams {
     pub process: ProfileSelection,
     /// Ordered material slots, matching the source plate's filament indices.
     pub filaments: Vec<FilamentSelection>,
+    /// Instead of naming each nozzle, take it from the spool loaded on a
+    /// configured printer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loaded_on: Option<LoadedOn>,
     /// Orca plate index, one-based; zero slices every plate.
     #[serde(default = "default_plate")]
     pub plate: u16,
@@ -223,6 +227,17 @@ pub struct PrepareParams {
 }
 fn default_plate() -> u16 {
     1
+}
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoadedOn {
+    pub printer_id: u64,
+    /// One tray ID per filament, in request order, as in print.stage.
+    pub ams_mapping: Vec<i32>,
+    /// When the server read the printer. Any caller value is replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub read_at_unix_ms: Option<u64>,
 }
 fn default_timeout() -> u64 {
     1800
@@ -1270,10 +1285,15 @@ impl SliceWorker {
         let deadline = clearance.deadline();
         let cancellation = cancel.clone();
         let slots = params.filaments.len();
+        let chosen_by = if params.loaded_on.is_some() {
+            "printer_lookup"
+        } else {
+            "caller"
+        };
         tokio::task::spawn_blocking(move || {
             // Checked before publication, so a wrong map leaves nothing to print.
             let nozzles = if two_nozzles {
-                nozzles::report(&output, requested.as_deref(), slots)?
+                nozzles::report(&output, requested.as_deref(), slots, chosen_by)?
             } else {
                 None
             };

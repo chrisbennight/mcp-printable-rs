@@ -276,12 +276,17 @@ impl PrintableServer {
         }
 
         if operation == "printable_slice" {
-            let result = match serde_json::from_value(args) {
-                Ok(request) => {
-                    crate::slicing::forward(self.settings.slicer_endpoint.as_deref(), request).await
-                }
-                Err(error) => Err(ToolError::Validation(error.to_string())),
-            };
+            let result: Result<Value, ToolError> = async {
+                let mut request = serde_json::from_value(args)
+                    .map_err(|error| ToolError::Validation(error.to_string()))?;
+                crate::printers::fill_loaded_nozzles(
+                    self.settings.printers.as_deref(),
+                    &mut request,
+                )
+                .await?;
+                crate::slicing::forward(self.settings.slicer_endpoint.as_deref(), request).await
+            }
+            .await;
             return Ok(match result {
                 Ok(value) => {
                     let mut result =
@@ -928,7 +933,7 @@ mod tests {
     /// the budget is updated, and the pull request that raises one states why.
     const CONTRACT_BUDGETS: &[(&str, usize, usize)] = &[
         ("skill", 613, 0),
-        ("slice", 14_092, 0),
+        ("slice", 14_529, 0),
         ("slice_read", 2_455, 0),
         ("printer", 7_551, 0),
         ("print", 9_863, 0),
@@ -964,7 +969,7 @@ mod tests {
     const DESCRIPTION_BUDGET: usize = 600;
     /// Bytes of every advertised tool entry together: names, descriptions,
     /// annotations and schemas.
-    const CATALOG_BUDGET: usize = 206_304;
+    const CATALOG_BUDGET: usize = 206_741;
 
     #[test]
     fn advertised_contracts_stay_within_their_size_budgets() {
