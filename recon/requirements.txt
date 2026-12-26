@@ -30,7 +30,7 @@ numpy==2.4.6
 omegaconf==2.4.0
 packaging==26.3
 pillow==13.0.0
-pyparsing==3.3.3
+pyparsing==3.3.4
 python-dateutil==2.9.0.post0
 PyYAML==6.0.3
 regex==2026.9.29
