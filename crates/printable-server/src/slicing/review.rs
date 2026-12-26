@@ -2,12 +2,13 @@ use super::{SliceHandle, invalid, slice_error};
 use crate::error::ToolError;
 use image::{Rgb, RgbImage};
 use printable_geom::print_collision::MAX_PRINT_COORDINATE_MM;
+use printable_workspace::ManagedScratch;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{BufRead, BufReader, BufWriter, Write},
+    io::{BufRead, BufReader, Write},
     path::Path,
     time::{Duration, Instant},
 };
@@ -706,7 +707,7 @@ pub(super) fn parse_for_preflight(
 pub fn render(
     source: &Path,
     request: &ReviewParams,
-    segments: Option<&Path>,
+    segments: Option<&ManagedScratch>,
 ) -> Result<(Vec<u8>, Value), ToolError> {
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(request.timeout_seconds))
@@ -727,7 +728,7 @@ fn check_deadline(deadline: Instant) -> Result<(), ToolError> {
 fn render_before(
     source: &Path,
     request: &ReviewParams,
-    segments: Option<&Path>,
+    segments: Option<&ManagedScratch>,
     deadline: Instant,
 ) -> Result<(Vec<u8>, Value), ToolError> {
     if request.first_layer == 0 || request.last_layer < request.first_layer || request.size == 0 {
@@ -845,10 +846,8 @@ fn render_before(
         .write_to(&mut output, image::ImageFormat::Png)
         .map_err(|_| slice_error("cannot encode toolpath review"))?;
     check_deadline(deadline)?;
-    if let Some(path) = segments {
-        let mut writer = BufWriter::new(std::fs::File::create_new(path)?);
-        serde_json::to_writer(&mut writer, &parser.segments)?;
-        writer.flush()?;
+    if let Some(scratch) = segments {
+        export_segments(scratch, &parser.segments, deadline)?;
         check_deadline(deadline)?;
     }
     let projection = if angles.is_some() {
@@ -863,6 +862,32 @@ fn render_before(
         "path_length_mm_by_feature":parser.lengths,"legend_rgb":legend,"estimates":{"time":parser.estimated_time,"filament_grams":parser.estimated_filament},
         "arc_sampling_max_path_mm":0.2,"physical_result":"not_observed"}),
     ))
+}
+
+fn export_segments(
+    scratch: &ManagedScratch,
+    segments: &[Segment],
+    deadline: Instant,
+) -> Result<(), ToolError> {
+    let mut file = scratch.create_file("segments.json")?;
+    let mut block = vec![b'['];
+    for (index, segment) in segments.iter().enumerate() {
+        check_deadline(deadline)?;
+        if index > 0 {
+            block.push(b',');
+        }
+        serde_json::to_writer(&mut block, segment)?;
+        if index + 1 == segments.len() {
+            block.push(b']');
+        } else if block.len() < 1024 * 1024 {
+            continue;
+        }
+        let _guard = scratch.admit_growth(block.len() as u64)?;
+        check_deadline(deadline)?;
+        file.write_all(&block)?;
+        block.clear();
+    }
+    Ok(())
 }
 
 fn draw_line(
@@ -1099,6 +1124,28 @@ mod tests {
         parser.deadline = Some(Instant::now());
         let error = parser.line("G3 X0 I-1500 E1", &request).unwrap_err();
         assert!(error.to_string().contains("processing deadline"));
+    }
+
+    #[test]
+    fn segment_export_stops_before_writing_past_budget_or_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = printable_workspace::Workspace::open(Some(dir.path()), None).unwrap();
+        let scratch = workspace.scratch(0, "review").unwrap();
+        let expired = workspace.scratch(0, "review").unwrap();
+        let mut parser = Parser::new();
+        for line in ["; CHANGE_LAYER", "M83", "G1 X10 E1"] {
+            parser.line(line, &review_request()).unwrap();
+        }
+        let error = export_segments(&expired, &parser.segments, Instant::now()).unwrap_err();
+        assert!(error.to_string().contains("processing deadline"));
+        workspace.configure_storage_budget(Some(1)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let error = export_segments(&scratch, &parser.segments, deadline).unwrap_err();
+        assert_eq!(error.code(), "storage_budget_exceeded");
+        for dir in [scratch, expired] {
+            let file = dir.open_file("segments.json").unwrap();
+            assert_eq!(file.metadata().unwrap().len(), 0);
+        }
     }
 
     #[test]
