@@ -461,6 +461,7 @@ fn worker_readiness() -> Value {
             "engine": {"enum": ["CadQuery", "OrcaSlicer"]},
             "version": {"type": ["string", "null"]},
             "native_capture": {"type": "boolean"},
+            "native_toolpath_capture": {"type": "boolean"},
             "profile_counts": {"anyOf": [
                 {"type": "null"},
                 object(json!({"printer": {"type":"integer", "minimum": 0}, "process": {"type":"integer", "minimum": 0}, "filament": {"type":"integer", "minimum": 0}}), &["printer", "process", "filament"])

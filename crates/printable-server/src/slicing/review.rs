@@ -54,6 +54,38 @@ pub struct ReviewCamera {
     azimuth: f64,
     /// Degrees above the bed, -90 to 90.
     elevation: f64,
+    #[serde(default)]
+    coloring: Coloring,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Coloring {
+    #[default]
+    Feature,
+    Filament,
+}
+
+impl ReviewCamera {
+    pub(super) fn request(&self, size: u32) -> Result<Value, ToolError> {
+        if !self.azimuth.is_finite() || !(-90.0..=90.0).contains(&self.elevation) {
+            return Err(invalid(
+                "review needs finite azimuth and elevation within -90 to 90 degrees",
+            ));
+        }
+        // Orca takes a world-to-camera quaternion. Its identity looks down the Z axis.
+        let (sx, cx) = ((self.elevation - 90.).to_radians() / 2.).sin_cos();
+        let (sz, cz) = (-self.azimuth.to_radians() / 2.).sin_cos();
+        let camera = super::capture::Camera {
+            orientation: Some([cx * cz, sx * cz, -sx * sz, cx * sz]),
+            ..Default::default()
+        };
+        Ok(
+            json!({"format_version":1,"plates":[],"objects":[],"camera":camera,"width":size,"height":size,
+            "visibility":{"beds":false,"plate_identifiers":false,"prime_towers":false},
+            "select_lines":true,"coloring":self.coloring}),
+        )
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -704,16 +736,11 @@ pub(super) fn parse_for_preflight(
     })
 }
 
-pub fn render(
-    source: &Path,
-    request: &ReviewParams,
-    segments: Option<&ManagedScratch>,
-) -> Result<(Vec<u8>, Value), ToolError> {
-    let deadline = Instant::now()
+pub(super) fn deadline(request: &ReviewParams) -> Result<Instant, ToolError> {
+    Instant::now()
         .checked_add(Duration::from_secs(request.timeout_seconds))
         .filter(|_| request.timeout_seconds > 0)
-        .ok_or_else(|| invalid("review timeout must be positive and runtime-representable"))?;
-    render_before(source, request, segments, deadline)
+        .ok_or_else(|| invalid("review timeout must be positive and runtime-representable"))
 }
 
 fn check_deadline(deadline: Instant) -> Result<(), ToolError> {
@@ -725,7 +752,7 @@ fn check_deadline(deadline: Instant) -> Result<(), ToolError> {
     Ok(())
 }
 
-fn render_before(
+pub(super) fn render_before(
     source: &Path,
     request: &ReviewParams,
     segments: Option<&ManagedScratch>,
@@ -736,28 +763,15 @@ fn render_before(
             "review requires a one-based ordered layer range and a positive image size",
         ));
     }
-    let angles = request
-        .camera
-        .as_ref()
-        .map(|camera| {
-            if !camera.azimuth.is_finite() || !(-90.0..=90.0).contains(&camera.elevation) {
-                return Err(invalid(
-                    "review needs finite azimuth and elevation within -90 to 90 degrees",
-                ));
-            }
-            Ok((
-                camera.azimuth.to_radians().sin_cos(),
-                camera.elevation.to_radians().sin_cos(),
-            ))
+    let mut selection = segments
+        .filter(|_| request.camera.is_some())
+        .map(|scratch| {
+            scratch
+                .create_file("source.lines")
+                .map(|file| (scratch, file))
         })
         .transpose()?;
-    let project = |[x, y, z]: [f64; 3]| {
-        let Some(((sa, ca), (se, ce))) = angles else {
-            return [x, y, z];
-        };
-        let away = y * ca - x * sa;
-        [x * ca + y * sa, away * se + z * ce, z * se - away * ce]
-    };
+    let mut block = Vec::new();
     let mut parser = Parser::new();
     parser.deadline = Some(deadline);
     let mut reader = BufReader::new(std::fs::File::open(source)?);
@@ -769,7 +783,24 @@ fn render_before(
         if n == 0 {
             break;
         }
+        let before = parser.segments.len();
         parser.line(&line, request)?;
+        if let Some((scratch, file)) = &mut selection {
+            // Every physical line has one flag, including comments and sampled arcs.
+            block.push(match parser.segments.get(before) {
+                None => 0,
+                Some(s) if s.travel => 2,
+                Some(_) => 1,
+            });
+            if block.len() == 1024 * 1024 {
+                write_block(scratch, file, &mut block, deadline)?;
+            }
+        }
+    }
+    if let Some((scratch, file)) = &mut selection
+        && !block.is_empty()
+    {
+        write_block(scratch, file, &mut block, deadline)?;
     }
     if parser.segments.is_empty() {
         return Err(slice_error(
@@ -778,38 +809,37 @@ fn render_before(
     }
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
-    let mut low = [f64::INFINITY; 2];
-    let mut high = [f64::NEG_INFINITY; 2];
     for segment in &parser.segments {
         check_deadline(deadline)?;
         for point in [segment.from, segment.to] {
-            let projected = project(point);
-            for i in 0..2 {
-                low[i] = low[i].min(projected[i]);
-                high[i] = high[i].max(projected[i]);
-            }
             for i in 0..3 {
                 min[i] = min[i].min(point[i]);
                 max[i] = max[i].max(point[i]);
             }
         }
     }
+    if let Some(scratch) = segments.filter(|_| request.export_segments) {
+        export_segments(scratch, &parser.segments, deadline)?;
+        check_deadline(deadline)?;
+    }
+    let mut evidence = json!({"kind":"actual_toolpath","units":"mm","layers":parser.layer_count,
+        "selected_layers":[request.first_layer,request.last_layer],"segments":parser.segments.len(),"bounds_mm":{"min":min,"max":max},
+        "path_length_mm_by_feature":parser.lengths,"estimates":{"time":parser.estimated_time,"filament_grams":parser.estimated_filament},
+        "arc_sampling_max_path_mm":0.2,"physical_result":"not_observed"});
+    if request.camera.is_some() {
+        return Ok((Vec::new(), evidence));
+    }
     let size = request.size;
     let edge = size.saturating_sub(1) as f64;
     let margin = (edge / 8.).min(16.);
-    let scale = (edge - 2. * margin) / (high[0] - low[0]).max(high[1] - low[1]).max(0.01);
-    let map = |point| {
-        let point = project(point);
-        (
-            [
-                (margin + (point[0] - low[0]) * scale).round() as i32,
-                (edge - margin - (point[1] - low[1]) * scale).round() as i32,
-            ],
-            point[2],
-        )
+    let scale = (edge - 2. * margin) / (max[0] - min[0]).max(max[1] - min[1]).max(0.01);
+    let map = |point: [f64; 3]| {
+        [
+            (margin + (point[0] - min[0]) * scale).round() as i32,
+            (edge - margin - (point[1] - min[1]) * scale).round() as i32,
+        ]
     };
     let mut image = RgbImage::from_pixel(size, size, Rgb([20, 24, 30]));
-    let mut depth = angles.map(|_| vec![f64::NEG_INFINITY; image.as_raw().len() / 3]);
     let palette = [
         [61, 174, 233],
         [255, 179, 71],
@@ -832,13 +862,7 @@ fn render_before(
         } else {
             palette[index % palette.len()]
         });
-        draw_line(
-            &mut image,
-            depth.as_deref_mut(),
-            map(segment.from),
-            map(segment.to),
-            Rgb(color),
-        );
+        draw_line(&mut image, map(segment.from), map(segment.to), Rgb(color));
     }
     let mut output = std::io::Cursor::new(Vec::new());
     check_deadline(deadline)?;
@@ -846,22 +870,22 @@ fn render_before(
         .write_to(&mut output, image::ImageFormat::Png)
         .map_err(|_| slice_error("cannot encode toolpath review"))?;
     check_deadline(deadline)?;
-    if let Some(scratch) = segments {
-        export_segments(scratch, &parser.segments, deadline)?;
-        check_deadline(deadline)?;
-    }
-    let projection = if angles.is_some() {
-        "orthographic"
-    } else {
-        "top_xy"
-    };
-    Ok((
-        output.into_inner(),
-        json!({"kind":"actual_toolpath","projection":projection,"units":"mm","layers":parser.layer_count,
-        "selected_layers":[request.first_layer,request.last_layer],"segments":parser.segments.len(),"bounds_mm":{"min":min,"max":max},
-        "path_length_mm_by_feature":parser.lengths,"legend_rgb":legend,"estimates":{"time":parser.estimated_time,"filament_grams":parser.estimated_filament},
-        "arc_sampling_max_path_mm":0.2,"physical_result":"not_observed"}),
-    ))
+    evidence["projection"] = json!("top_xy");
+    evidence["legend_rgb"] = json!(legend);
+    Ok((output.into_inner(), evidence))
+}
+
+fn write_block(
+    scratch: &ManagedScratch,
+    file: &mut std::fs::File,
+    block: &mut Vec<u8>,
+    deadline: Instant,
+) -> Result<(), ToolError> {
+    let _guard = scratch.admit_growth(block.len() as u64)?;
+    check_deadline(deadline)?;
+    file.write_all(block)?;
+    block.clear();
+    Ok(())
 }
 
 fn export_segments(
@@ -882,52 +906,25 @@ fn export_segments(
         } else if block.len() < 1024 * 1024 {
             continue;
         }
-        let _guard = scratch.admit_growth(block.len() as u64)?;
-        check_deadline(deadline)?;
-        file.write_all(&block)?;
-        block.clear();
+        write_block(scratch, &mut file, &mut block, deadline)?;
     }
     Ok(())
 }
 
-fn draw_line(
-    image: &mut RgbImage,
-    mut depth: Option<&mut [f64]>,
-    (from, start): ([i32; 2], f64),
-    (to, end): ([i32; 2], f64),
-    color: Rgb<u8>,
-) {
+fn draw_line(image: &mut RgbImage, from: [i32; 2], to: [i32; 2], color: Rgb<u8>) {
     let [mut x, mut y] = from;
     let dx = (to[0] - x).abs();
     let sx = if x < to[0] { 1 } else { -1 };
     let dy = -(to[1] - y).abs();
     let sy = if y < to[1] { 1 } else { -1 };
-    let steps = dx.max(-dy);
-    let mut step = 0;
     let mut error = dx + dy;
     loop {
         if x >= 0 && y >= 0 && (x as u32) < image.width() && (y as u32) < image.height() {
-            let visible = depth.as_deref_mut().is_none_or(|buffer| {
-                let z = if steps == 0 {
-                    start.max(end)
-                } else {
-                    start + (end - start) * f64::from(step) / f64::from(steps)
-                };
-                let stored = &mut buffer[y as usize * image.width() as usize + x as usize];
-                if z < *stored {
-                    return false;
-                }
-                *stored = z;
-                true
-            });
-            if visible {
-                image.put_pixel(x as u32, y as u32, color);
-            }
+            image.put_pixel(x as u32, y as u32, color);
         }
         if x == to[0] && y == to[1] {
             break;
         }
-        step += 1;
         let twice = 2 * error;
         if twice >= dy {
             error += dy;
@@ -1064,7 +1061,8 @@ mod tests {
         let mut request = review_request();
         for size in [1, 16, 32] {
             request.size = size;
-            let (png, evidence) = render(source.path(), &request, None).unwrap();
+            let (png, evidence) =
+                render_before(source.path(), &request, None, deadline(&request).unwrap()).unwrap();
             assert_eq!(evidence["projection"], "top_xy");
             let image = image::load_from_memory(&png).unwrap().to_rgb8();
             assert_eq!(image.dimensions(), (size, size));
@@ -1074,26 +1072,32 @@ mod tests {
     }
 
     #[test]
-    fn angled_view_keeps_nearer_moves_visible_when_farther_moves_come_last() {
-        let source = tempfile::NamedTempFile::new().unwrap();
-        // Both lines project to the same pixels when viewed from -Y at 45 degrees.
-        std::fs::write(
-            source.path(),
-            b"; CHANGE_LAYER\nM83\nG1 Z2\nG1 X10 E1\nT1\nG1 Y2 Z0\nG1 X0 E1\n",
-        )
-        .unwrap();
+    fn native_selection_tracks_source_lines_through_arcs_and_filters() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = printable_workspace::Workspace::open(Some(dir.path()), None).unwrap();
+        let scratch = workspace.scratch(0, "review").unwrap();
+        let source = dir.path().join("source.gcode");
+        std::fs::write(&source,b"; CHANGE_LAYER\nM83\n; FEATURE: Support\nG1 X10 E1\nG2 X0 I-5 J0 E1\nG1 Y2\nT1\nG1 X5 E1\n; CHANGE_LAYER\nG1 X6 E1").unwrap();
         let mut request = review_request();
         request.camera = Some(ReviewCamera {
             azimuth: 0.,
             elevation: 45.,
+            coloring: Coloring::Feature,
         });
-        let (png, evidence) = render(source.path(), &request, None).unwrap();
-        assert_eq!(evidence["segments"], 2);
-        let image = image::load_from_memory(&png).unwrap().to_rgb8();
-        assert!(image.pixels().any(|p| p.0 == [61, 174, 233]));
-        assert!(!image.pixels().any(|p| p.0 == [255, 179, 71]));
-        request.camera.as_mut().unwrap().elevation = 91.;
-        assert!(render(source.path(), &request, None).is_err());
+        request.include_travel = true;
+        request.material = Some(0);
+        request.features = vec!["Support".into()];
+        render_before(
+            &source,
+            &request,
+            Some(&scratch),
+            deadline(&request).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(scratch.path().join("source.lines")).unwrap(),
+            [0, 0, 0, 1, 1, 2, 0, 0, 0, 0]
+        );
     }
 
     #[test]

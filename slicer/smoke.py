@@ -20,7 +20,7 @@ from PIL import Image
 from capture_fixture import COLORS, create_banded_fixture, create_fixture, verify_bed_surface, verify_camera_replay, verify_capture
 from preparation_fixture import create_software_profiles, extruded_fixture, linear_deposition_paths, object_material_assignments, tower_paths
 
-ENGINE_SOURCE_REVISION = "9464172e6d7798cf6c7a141387b192884994584a"
+ENGINE_SOURCE_REVISION = "79d61e47701cf6517c4b1437a6a229a4140a6722"
 
 
 def verify_thumbnail(payload, name):

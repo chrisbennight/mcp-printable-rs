@@ -436,8 +436,10 @@ features that answer this model's risks: bed contact, first supported underside,
 thin walls or text, top fill/ironing, relief peaks and material transitions.
 Open the actual preview images through the client's file mechanism. Review
 requires a positive processing budget and can filter features/materials.
-For angled toolpaths add `"camera": {"azimuth": 45, "elevation": 45}` to the review
-parameters. For custom analysis use `"export_segments": true`. After checkpointing
+If `status.slicer.native_toolpath_capture` is true, add
+`"camera": {"azimuth": 45, "elevation": 45}` to the review parameters for Orca’s
+angled preview. Use `camera.coloring` to choose between `feature` and `filament`.
+For custom analysis use `"export_segments": true`. After checkpointing
 the scene, `blender_execute` can read the selected JSON moves at `segment_file.path`
 under `workspace_root`, alongside project CAD files, without a local download.
 These images cannot establish nozzle clearance or mechanical strength.

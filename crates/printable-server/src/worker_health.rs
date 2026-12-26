@@ -39,6 +39,8 @@ pub struct WorkerReadiness {
     pub profile_counts: Option<ProfileCounts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_capture: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_toolpath_capture: Option<bool>,
 }
 
 impl WorkerReadiness {
@@ -57,6 +59,7 @@ impl WorkerReadiness {
             version,
             profile_counts: None,
             native_capture: None,
+            native_toolpath_capture: None,
         }
     }
 

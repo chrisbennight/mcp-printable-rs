@@ -118,7 +118,7 @@ unknown identity or normalization cannot establish placement preservation.
 
 [Orca's tower documentation](https://github.com/OrcaSlicer/OrcaSlicer/wiki/multimaterial_settings_prime_tower)
 distinguishes Type 1 and Type 2 controls. Bambu uses Type 1. The packaged fork's
-[shared integration](https://github.com/chrisbennight/OrcaSlicer/blob/9464172e6d7798cf6c7a141387b192884994584a/src/libslic3r/GCode.hpp)
+[shared integration](https://github.com/chrisbennight/OrcaSlicer/blob/79d61e47701cf6517c4b1437a6a229a4140a6722/src/libslic3r/GCode.hpp)
 also consumes tower rotation; verify its generated paths instead of treating
 upstream type labels as complete applicability evidence. Cone stabilization
 and rotation are not universal stability fixes. Tower bed attachment, structural
