@@ -18,7 +18,7 @@ fonttools==4.66.1
 h11==0.16.0
 hf-xet==1.8.2
 httpcore2==2.18.1
-httpx2==2.18.1
+httpx2==2.18.2
 huggingface_hub==2.8.0
 idna==3.20
 imageio==2.38.2
