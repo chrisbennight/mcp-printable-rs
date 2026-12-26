@@ -662,13 +662,11 @@ impl SliceWorker {
             let (bytes, mut evidence) =
                 review::render(snapshot.path(), &params, segments.as_ref())?;
             let review_id = random_hex_id()?;
-            if let Some(scratch) = segments {
-                let path = format!("{output}/review-{review_id}-segments.json");
-                evidence["segment_file"] = json!(workspace.commit_generated_artifact(
-                    &path,
-                    &scratch.path().join("segments.json"),
-                    false
-                )?);
+            let segment_path = segments
+                .as_ref()
+                .map(|scratch| scratch.path().join("segments.json"));
+            if let Some(file) = &segment_path {
+                evidence["segment_sha256"] = json!(hash_file(file)?);
             }
             let image_path = format!("{output}/review-{review_id}.png");
             let artifact = workspace.write_generated_bytes(&image_path, &bytes, false)?;
@@ -697,6 +695,11 @@ impl SliceWorker {
                 false,
             )?;
             evidence["metadata_path"] = json!(metadata_path);
+            if let Some(file) = segment_path {
+                let path = format!("{output}/review-{review_id}-segments.json");
+                evidence["segment_file"] =
+                    json!(workspace.commit_generated_artifact(&path, &file, false)?);
+            }
             Ok(evidence)
         })
         .await

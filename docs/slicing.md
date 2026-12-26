@@ -308,8 +308,10 @@ orthographic view of the same paths. Azimuth turns from −Y toward +X and
 elevation measures degrees above the bed (−90 to 90). At crossings the nearest
 line wins. Lines show tool centers and do not model bead width or clearance.
 
-Add `"export_segments": true` to get `segment_file.path` in the shared workspace.
-Its JSON array follows the same layer, feature, material and travel selection.
+Add `"export_segments": true` to receive `segment_file.path` in the response.
+Before reusing the workspace file, compare its SHA-256 with `segment_sha256`
+in the retained review.
+The exported JSON array follows the same layer, feature, material and travel selection.
 Each move has `from` and `to` XYZ coordinates in millimeters, `layer`, `feature`,
 `material` and `travel`. Arcs use the same samples as the image.
 

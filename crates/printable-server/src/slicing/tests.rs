@@ -581,6 +581,7 @@ async fn completion_retains_source_and_rejects_duplicate_or_changed_review() {
         .workspace
         .read_artifact(reviewed["segment_file"]["path"].as_str().unwrap())
         .unwrap();
+    assert_eq!(reviewed["segment_sha256"], provenance::digest(&bytes));
     let moves: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(
         moves.as_array().unwrap().len(),
