@@ -302,8 +302,18 @@ processing budget.
 Completed artifacts include G-code and a `.gcode.3mf` package. Download them using
 the shared `artifact` workflow and verify their recorded hashes. `review` reads
 an exact G-code artifact from a completed slice, verifies its hash and renders a
-selected layer range as a PNG with retained metadata. These are actual toolpaths,
-not a Blender beauty render. The preview supports the implemented XY motion and
+selected layer range as a PNG with retained metadata. The default view is
+top-down. Add `"camera": {"azimuth": 45, "elevation": 45}` to `params` for an
+orthographic view of the same paths. Azimuth turns from −Y toward +X and
+elevation measures degrees above the bed (−90 to 90). At crossings the nearest
+line wins. Lines show tool centers and do not model bead width or clearance.
+
+Add `"export_segments": true` to get `segment_file.path` in the shared workspace.
+Its JSON array follows the same layer, feature, material and travel selection.
+Each move has `from` and `to` XYZ coordinates in millimeters, `layer`, `feature`,
+`material` and `travel`. Arcs use the same samples as the image.
+
+The preview supports the implemented XY motion and
 arc commands; unsupported modes fail rather than yielding a misleading image.
 XYZ origin resets retain physical placement, while extruder resets remain
 independent. Excluded arcs update position without generating preview samples.

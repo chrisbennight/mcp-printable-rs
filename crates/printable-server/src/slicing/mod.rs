@@ -655,8 +655,18 @@ impl SliceWorker {
                     ));
                 }
             }
-            let (bytes, mut evidence) = review::render(snapshot.path(), &params)?;
+            // Stage the export beside the private snapshot so they share one cleanup lease.
+            let segments = params
+                .export_segments
+                .then(|| snapshot.path().with_extension("segments.json"));
+            let (bytes, mut evidence) =
+                review::render(snapshot.path(), &params, segments.as_deref())?;
             let review_id = random_hex_id()?;
+            if let Some(file) = segments {
+                let path = format!("{output}/review-{review_id}-segments.json");
+                evidence["segment_file"] =
+                    json!(workspace.commit_generated_artifact(&path, &file, false)?);
+            }
             let image_path = format!("{output}/review-{review_id}.png");
             let artifact = workspace.write_generated_bytes(&image_path, &bytes, false)?;
             evidence["source_sha256"] = json!(expected_hash);

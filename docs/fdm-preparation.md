@@ -134,7 +134,7 @@ envelopes and native diagnostics to flag collisions and correct or reject an
 unsafe recommendation. An older slicer leaving clearance to its operator does
 not transfer that analysis to Printable's user.
 
-The current XY review is not a swept-toolhead check. When a required check is
+Toolpath images cannot establish toolhead clearance. When a required check is
 unavailable, the agent retains the files, states the missing analysis and
 withholds a print-ready recommendation. The backend now retains
 [collision findings](slicing.md#collision-findings) from final native toolpaths:

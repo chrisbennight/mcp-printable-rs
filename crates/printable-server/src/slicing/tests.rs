@@ -570,11 +570,24 @@ async fn completion_retains_source_and_rejects_duplicate_or_changed_review() {
         features: vec![],
         material: None,
         include_travel: false,
+        camera: Some(serde_json::from_value(json!({"azimuth":45,"elevation":45})).unwrap()),
+        export_segments: true,
         size: 128,
         timeout_seconds: 30,
     };
     let reviewed = worker.review(request()).await.unwrap();
-    assert!(reviewed["segments"].as_u64().unwrap() > 0);
+    assert_eq!(reviewed["projection"], "orthographic");
+    let (_, bytes) = worker
+        .workspace
+        .read_artifact(reviewed["segment_file"]["path"].as_str().unwrap())
+        .unwrap();
+    let moves: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        moves.as_array().unwrap().len(),
+        reviewed["segments"].as_u64().unwrap() as usize
+    );
+    assert_eq!(moves[0]["layer"], 1);
+    assert_eq!(moves[0]["to"], json!([10.0, 0.0, 0.0]));
     let contract = crate::resources::contracts::read(
         "printable://contracts/slice/review",
         crate::tools::workflows::Availability::default(),
