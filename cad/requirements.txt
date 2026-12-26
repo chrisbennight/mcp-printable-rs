@@ -24,7 +24,7 @@ numba==0.67.0
 numpy==2.4.6
 packaging==26.3
 pillow==13.0.0
-propcache==0.5.2
+propcache==0.5.4
 pyparsing==3.3.2
 python-dateutil==2.9.0.post0
 PyYAML==6.0.3
