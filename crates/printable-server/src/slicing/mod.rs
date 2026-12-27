@@ -49,7 +49,7 @@ pub const ENGINE_SOURCE_REVISION: &str = "79d61e47701cf6517c4b1437a6a229a4140a67
 pub async fn forward(endpoint: Option<&str>, request: SliceRequest) -> Result<Value, ToolError> {
     let operation = match &request {
         SliceRequest::Capture(_) => Some("native Orca capture"),
-        SliceRequest::Review(params) if params.camera.is_some() => Some("native toolpath review"),
+        SliceRequest::Review(_) => Some("toolpath review"),
         SliceRequest::InspectLayout(_) => Some("source layout inspection"),
         SliceRequest::InspectPaint(_) => Some("native Orca paint inspection"),
         SliceRequest::Compare(_) => Some("preparation comparison"),
