@@ -121,10 +121,11 @@ impl PublishedFiles {
         }
     }
 
-    pub async fn publish(&self, params: PublishParams) -> Result<FileValue, ToolError> {
-        self.prune_expired();
-        let workspace = Arc::clone(&self.workspace);
-        let snapshot = tokio::task::spawn_blocking(move || {
+    pub(crate) async fn snapshot(
+        workspace: Arc<Workspace>,
+        params: PublishParams,
+    ) -> Result<(Snapshot, [u8; 32]), ToolError> {
+        tokio::task::spawn_blocking(move || {
             let snapshot = workspace.snapshot_artifact(&params.path)?;
             let mut file = std::fs::File::open(snapshot.path())?;
             let mut digest = Sha256::new();
@@ -136,11 +137,15 @@ impl PublishedFiles {
                 }
                 digest.update(&chunk[..read]);
             }
-            Ok::<_, ToolError>((snapshot, digest.finalize()))
+            Ok::<_, ToolError>((snapshot, digest.finalize().into()))
         })
         .await
-        .map_err(|error| ToolError::Io(std::io::Error::other(error.to_string())))??;
-        let (snapshot, digest) = snapshot;
+        .map_err(|error| ToolError::Io(std::io::Error::other(error.to_string())))?
+    }
+
+    pub async fn publish(&self, params: PublishParams) -> Result<FileValue, ToolError> {
+        self.prune_expired();
+        let (snapshot, digest) = Self::snapshot(Arc::clone(&self.workspace), params).await?;
 
         loop {
             let id = random_hex_id()?;

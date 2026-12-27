@@ -23,6 +23,7 @@ loopback-library = []
 bambuddy-api = { path = "../bambuddy-api" }
 model-library = { path = "../model-library" }
 url = "2"
+rusty-s3 = { version = "0.12.0", default-features = false, features = ["rustcrypto"] }
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt", "io"] }
 futures-util = { version = "0.3", default-features = false }
@@ -31,7 +32,7 @@ tower = { version = "0.5", features = ["limit", "util"] }
 tower-http = { version = "0.7", features = ["trace", "limit"] }
 rmcp = { version = "3.13", default-features = false, features = ["server", "transport-streamable-http-server"] }
 # HTTP self-probe and validated HTTP URL parsing.
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
 # Reads Retry-After dates from embedding and re-ranking services.
 httpdate = "1"
 # Reads the print start times Bambuddy reports.

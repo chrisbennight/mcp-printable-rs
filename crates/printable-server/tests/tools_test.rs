@@ -553,6 +553,7 @@ fn settings(blender_host: &str, blender_port: u16) -> Settings {
         geometry_worker_bin: Some(test_geometry_worker()),
         geometry_worker_memory_bytes: 1024 * 1024 * 1024,
         file_upload_max_bytes: 1024 * 1024 * 1024,
+        s3: None,
         file_upload_max_staged: 20,
         mcp_bearer: BearerSecret::parse(
             concat!(
@@ -11085,4 +11086,165 @@ async fn photo_objects_are_rebuilt_as_checked_solids_unless_the_raw_surface_is_k
         .read_generated_bytes("objects/raw.stl")
         .unwrap();
     assert_eq!(written.len(), 84 + 50 * 10);
+}
+
+#[tokio::test]
+async fn s3_artifact_round_trip_and_recovery() {
+    use axum::{
+        Router,
+        body::Bytes,
+        extract::{Path as RoutePath, State},
+        routing::put,
+    };
+    type Objects = Arc<std::sync::Mutex<std::collections::HashMap<String, Bytes>>>;
+    let objects = Objects::default();
+    let routes =
+        Router::new()
+            .route(
+                "/{*key}",
+                put(
+                    |State(objects): State<Objects>,
+                     RoutePath(key): RoutePath<String>,
+                     body: Bytes| async move {
+                        objects.lock().unwrap().insert(key, body);
+                    },
+                )
+                .get(
+                    |State(objects): State<Objects>, RoutePath(key): RoutePath<String>| async move {
+                        objects
+                            .lock()
+                            .unwrap()
+                            .get(&key)
+                            .cloned()
+                            .ok_or(axum::http::StatusCode::NOT_FOUND)
+                    },
+                ),
+            )
+            .with_state(objects.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = workspace(Some(tmp.path()));
+    let mut config = settings("127.0.0.1", 9);
+    config.s3 = Settings::from_lookup(|key| match key {
+        "PRINTABLE_MCP_BEARER" => Some("0".repeat(64)),
+        "PRINTABLE_S3_ENDPOINT" => Some(endpoint.clone()),
+        "PRINTABLE_S3_BUCKET"
+        | "PRINTABLE_S3_REGION"
+        | "PRINTABLE_S3_PREFIX"
+        | "PRINTABLE_S3_ACCESS_KEY_ID"
+        | "PRINTABLE_S3_SECRET_ACCESS_KEY" => Some("fixture".into()),
+        _ => None,
+    })
+    .unwrap()
+    .s3;
+    config.file_upload_max_bytes = 5;
+    let server = PrintableServer::new(
+        Arc::clone(&ws),
+        Arc::new(client("127.0.0.1", 9)),
+        Arc::new(config),
+    );
+    let call = async |action: &str, params: Value, success: bool| {
+        let name = if action == "stat" {
+            "artifact_read"
+        } else {
+            "artifact"
+        };
+        let result = server
+            .invoke_tool(
+                CallToolRequestParams::new(name).with_arguments(
+                    json!({"action":action,"params":params})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.is_error, Some(!success), "{action}");
+        if success {
+            let schema = printable_server::tools::output::schema(name);
+            assert!(
+                jsonschema::is_valid(
+                    &Value::Object((*schema).clone()),
+                    result.structured_content.as_ref().unwrap()
+                ),
+                "{action}"
+            );
+        }
+        if success && action.starts_with("prepare_") {
+            assert!(
+                !serde_json::to_string(&result.content)
+                    .unwrap()
+                    .contains("X-Amz-Signature")
+            );
+        }
+        result.structured_content.unwrap_or_default()
+    };
+    let original = "solid";
+    let hash = sha256_hex(original.as_bytes());
+    let mut meta = json!({"name":"part.stl","size":6,"sha256":hash});
+    call("prepare_upload", meta.clone(), false).await;
+    meta["size"] = json!(5);
+    let prepared = call("prepare_upload", meta, true).await;
+    let put = &prepared["upload"];
+    assert_eq!(put["method"], "PUT");
+    assert_eq!(put["headers"]["content-length"], "5");
+    assert_eq!(put["headers"]["content-type"], "application/octet-stream");
+    assert!(put["url"].as_str().unwrap().contains("X-Amz-Signature="));
+    let http = reqwest::Client::new();
+    let upload = async |body: &'static str| {
+        assert!(
+            http.put(put["url"].as_str().unwrap())
+                .header(
+                    "content-type",
+                    put["headers"]["content-type"].as_str().unwrap()
+                )
+                .body(body)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+        );
+    };
+    let ingest = json!({"file":prepared["file"],"path":"part.stl"});
+    upload("wrong").await;
+    call("ingest_s3", ingest.clone(), false).await;
+    assert!(!tmp.path().join("part.stl").exists());
+    upload(original).await;
+    call(
+        "ingest_s3",
+        json!({"file":prepared["file"],"path":"../part.stl"}),
+        false,
+    )
+    .await;
+    call("ingest_s3", ingest.clone(), true).await;
+    // Discard the first response and inspect the destination before deciding whether to retry.
+    let path = json!({"path":"part.stl"});
+    assert_eq!(call("stat", path.clone(), true).await["size_bytes"], 5);
+    let published = call("publish_s3", path, true).await;
+    let file = &published["file"];
+    assert_eq!(file["size"], 5);
+    assert_eq!(file["sha256"], hash);
+    assert!(file.get("url").is_none());
+    call("prepare_download", json!({"file":prepared["file"]}), false).await;
+    let mut foreign = published.clone();
+    foreign["file"]["bucket"] = json!("another");
+    call("prepare_download", foreign, false).await;
+    call("prepare_download", published.clone(), true).await;
+    ws.write_artifact("part.stl", b"edited", true).unwrap();
+    let renewed = call("prepare_download", published, true).await;
+    assert_eq!(renewed["download"]["method"], "GET");
+    let response = http
+        .get(renewed["download"]["url"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.bytes().await.unwrap(), original);
+    call("ingest_s3", ingest.clone(), false).await;
+    assert_eq!(ws.read_artifact("part.stl").unwrap().1, b"edited");
+    let mut replace = ingest;
+    replace["overwrite"] = json!(true);
+    assert_eq!(call("ingest_s3", replace, true).await["sha256"], hash);
+    task.abort();
 }

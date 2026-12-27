@@ -23,6 +23,7 @@ pub mod projects;
 pub mod provenance;
 pub mod recon;
 pub mod resources;
+pub mod s3;
 pub mod server;
 pub mod shutdown;
 pub mod slicing;

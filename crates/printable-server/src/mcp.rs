@@ -244,8 +244,25 @@ impl PrintableServer {
             });
         }
 
-        if operation == INGEST_TOOL || operation == "printable_workspace_transfer_status" {
+        if operation.starts_with("s3_")
+            || operation == INGEST_TOOL
+            || operation == "printable_workspace_transfer_status"
+        {
             let result: Result<Value, ToolError> = async {
+                if operation.starts_with("s3_") {
+                    let storage = self.settings.s3.as_ref().ok_or_else(|| {
+                        ToolError::Validation("S3 transfers are not configured".into())
+                    })?;
+                    return storage
+                        .dispatch(
+                            operation,
+                            args,
+                            &self.workspace,
+                            &self.incoming_files,
+                            self.settings.file_upload_max_bytes,
+                        )
+                        .await;
+                }
                 if operation == INGEST_TOOL {
                     let request: IngestParams = serde_json::from_value(args).map_err(|e| {
                         crate::file_ingest::ingest_error(
@@ -266,8 +283,13 @@ impl PrintableServer {
             .await;
             return Ok(match result {
                 Ok(value) => {
-                    let mut result =
-                        CallToolResult::success(vec![ContentBlock::text(value.to_string())]);
+                    let text = match operation {
+                        "s3_prepare_upload" | "s3_prepare_download" => {
+                            "Temporary S3 transfer details are in structuredContent.".to_owned()
+                        }
+                        _ => value.to_string(),
+                    };
+                    let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
                     result.structured_content = Some(value);
                     result
                 }
@@ -962,14 +984,14 @@ mod tests {
         ("photo_read", 847, 0),
         ("library", 1_583, 0),
         ("library_read", 1_335, 0),
-        ("artifact", 4_138, 0),
+        ("artifact", 5_855, 0),
         ("artifact_read", 2_273, 0),
     ];
     /// Characters in one tool's description.
     const DESCRIPTION_BUDGET: usize = 600;
     /// Bytes of every advertised tool entry together: names, descriptions,
     /// annotations and schemas.
-    const CATALOG_BUDGET: usize = 207_470;
+    const CATALOG_BUDGET: usize = 209_273;
 
     #[test]
     fn advertised_contracts_stay_within_their_size_budgets() {
