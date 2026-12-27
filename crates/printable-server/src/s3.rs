@@ -184,8 +184,11 @@ impl Storage {
         let size = file.metadata.size.to_string();
         let mut put = self.signer.put_object(Some(&self.credentials), &file.key);
         put.headers_mut().insert("content-length", size.as_str());
+        // Some HTTP clients otherwise mark raw bytes as form data.
+        let content_type = "application/octet-stream";
+        put.headers_mut().insert("content-type", content_type);
         Ok(
-            json!({"file":file,"upload":grant("PUT",put.sign(LIFETIME),json!({"content-length":size}))}),
+            json!({"file":file,"upload":grant("PUT",put.sign(LIFETIME),json!({"content-length":size,"content-type":content_type}))}),
         )
     }
 
@@ -219,7 +222,9 @@ impl Storage {
         tokio::task::spawn_blocking(move || drop(snapshot))
             .await
             .map_err(|_| unavailable())?;
-        if !result.is_ok_and(|r| r.status().is_success()) {
+        let status = result.map_err(|_| unavailable())?.status();
+        if !status.is_success() {
+            tracing::warn!(status = status.as_u16(), "S3 PUT failed");
             return Err(unavailable());
         }
         Ok(json!({"file":file}))
@@ -237,6 +242,7 @@ impl Storage {
             .await
             .map_err(|_| unavailable())?;
         if response.status() != reqwest::StatusCode::OK {
+            tracing::warn!(status = response.status().as_u16(), "S3 GET failed");
             return Err(unavailable());
         }
         Ok(axum::body::Body::from_stream(response.bytes_stream()))

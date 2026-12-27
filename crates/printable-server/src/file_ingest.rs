@@ -539,7 +539,12 @@ impl IncomingFiles {
         let permit = Arc::clone(&self.capacity)
             .try_acquire_owned()
             .map_err(|_| ToolError::TooManyUploads(self.max_staged))?;
-        let body = source.await?;
+        let body = tokio::time::timeout(IDLE_TIMEOUT, source)
+            .await
+            .map_err(|_| ToolError::FileUpload {
+                code: "file_transfer_failed",
+                message: "timed out waiting for the file".into(),
+            })??;
         let workspace = Arc::clone(&self.workspace);
         let max_bytes = self.max_bytes;
         let received = receive(
@@ -941,6 +946,20 @@ mod tests {
             body,
         )
         .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_for_headers_releases_the_shared_slot_at_the_idle_deadline() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = Arc::new(Workspace::open(Some(root.path()), None).unwrap());
+        let files = IncomingFiles::with_capacity(workspace, 1024, 1);
+        let started = tokio::time::Instant::now();
+        let result = files
+            .ingest_stream(std::future::pending(), "part.stl".into(), false, 3, [0; 32])
+            .await;
+        assert!(result.is_err());
+        assert_eq!(started.elapsed(), IDLE_TIMEOUT);
+        authorize(&files, "part.stl");
     }
 
     #[tokio::test]

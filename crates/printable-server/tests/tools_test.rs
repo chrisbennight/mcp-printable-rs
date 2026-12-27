@@ -11191,11 +11191,16 @@ async fn s3_artifact_round_trip_and_recovery() {
     let put = &prepared["upload"];
     assert_eq!(put["method"], "PUT");
     assert_eq!(put["headers"]["content-length"], "5");
+    assert_eq!(put["headers"]["content-type"], "application/octet-stream");
     assert!(put["url"].as_str().unwrap().contains("X-Amz-Signature="));
     let http = reqwest::Client::new();
     let upload = async |body: &'static str| {
         assert!(
             http.put(put["url"].as_str().unwrap())
+                .header(
+                    "content-type",
+                    put["headers"]["content-type"].as_str().unwrap()
+                )
                 .body(body)
                 .send()
                 .await

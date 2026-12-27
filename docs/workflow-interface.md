@@ -426,8 +426,8 @@ credentials and keep them out of logs and saved records.
    original `name`, byte count `size`, lowercase hexadecimal `sha256` and
    optionally `mimeType`. The result separates `file` from `upload`.
    Send the raw bytes to `upload.url` with its `method` and `headers`,
-   including the exact content length. A PUT can replace this input until
-   its grant expires.
+   including the exact content length and binary content type.
+   A PUT can replace this input until its grant expires.
 2. Call `ingest_s3` with the returned `file` object and a workspace `path`
    in `params`. Set `overwrite: true` only to replace an existing file.
    Printable checks the streamed bytes against the size and hash before
