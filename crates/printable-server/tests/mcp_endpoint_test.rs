@@ -71,6 +71,7 @@ fn test_settings(blender_port: u16) -> Settings {
         geometry_worker_bin: None,
         geometry_worker_memory_bytes: 1024 * 1024 * 1024,
         file_upload_max_bytes: 1024 * 1024 * 1024,
+        s3: None,
         file_upload_max_staged: 20,
         mcp_bearer: BearerSecret::parse(TEST_MCP_BEARER.to_string()).expect("test bearer is valid"),
         allowed_hosts: vec!["127.0.0.1".to_string(), "localhost".to_string()],

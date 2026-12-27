@@ -499,6 +499,10 @@ fn job_progress(params: JobGetRequest) -> Result<ResolvedCall, ToolError> {
 routed_request! {
     enum ArtifactRequest {
         Write Write(WriteParams) => "printable_workspace_write",
+        Write PrepareUpload(crate::s3::Upload) => "s3_prepare_upload",
+        Write IngestS3(crate::s3::Ingest) => "s3_ingest",
+        Write PublishS3(PublishParams) => "s3_publish",
+        Write PrepareDownload(crate::s3::Download) => "s3_prepare_download",
         Write Publish(PublishParams) => "printable_workspace_publish",
         Write Ingest(crate::file_ingest::IngestParams) => "printable_workspace_ingest",
         Write UploadBegin(WriteBeginParams) => "printable_workspace_write_begin",
@@ -1198,7 +1202,7 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "artifact",
-        description: "Change workspace files: write small files, ingest an original uploaded file URI, upload in chunks, publish immutable files and clean up storage. For gateway uploads use ingest without splitting or repackaging the file; completed uploads are not retained or replayed. Recover a lost response by inspecting the known destination with artifact_read and comparing its size and hash. Writes and chunks accept at most 1 MiB decoded; publish video for delivery.",
+        description: "Change workspace files: write small files, ingest an original uploaded file URI, upload in chunks, publish immutable files and clean up storage. When S3 is configured use prepare_upload, ingest_s3, publish_s3 and prepare_download. For gateway uploads use ingest without splitting or repackaging the file; completed uploads are not retained or replayed. Recover a lost response by inspecting the known destination with artifact_read and comparing its size and hash. Writes and chunks accept at most 1 MiB decoded; publish video for delivery.",
         schema: workflow_schema_of::<ArtifactRequest>,
         annotations: write_annotations,
     },

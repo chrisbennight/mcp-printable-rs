@@ -2377,6 +2377,7 @@ dependencies = [
  "reqwest",
  "rmcp",
  "rusqlite",
+ "rusty-s3",
  "schemars",
  "serde",
  "serde_json",
@@ -3116,6 +3117,20 @@ dependencies = [
  "quick-error 1.2.3",
  "tempfile",
  "wait-timeout",
+]
+
+[[package]]
+name = "rusty-s3"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c091b4ca9c4d51c1a959fa746cc74f5a612a2242070a4ae7b14e22b04c71f8c"
+dependencies = [
+ "hmac",
+ "jiff",
+ "percent-encoding",
+ "sha2",
+ "url",
+ "zeroize",
 ]
 
 [[package]]

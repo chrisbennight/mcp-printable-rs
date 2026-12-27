@@ -514,42 +514,98 @@ impl IncomingFiles {
             if let Some(error) = validation_error {
                 return Err(ingest_error(error.into(), Some(false)));
             }
-            let artifact = workspace
-                .commit_generated_artifact_bounded(
-                    &params.path,
-                    received.file.path(),
-                    params.overwrite,
-                    max_bytes,
-                )
-                .map_err(|error| {
-                    // These typed validation, admission and destination rejections
-                    // precede publication. Generic I/O can follow publication or sync.
-                    let publication_attempted = !matches!(
-                        error,
-                        WsError::Unconfined
-                            | WsError::PathEscapes
-                            | WsError::ReservedPath
-                            | WsError::SymlinkRefused
-                            | WsError::RefusingSymlinkReplace
-                            | WsError::UnsupportedArtifactType
-                            | WsError::NotRegularFile
-                            | WsError::AlreadyExists(_)
-                            | WsError::NotFound(_)
-                            | WsError::WriteTooLarge
-                            | WsError::ChangedWhileReading
-                            | WsError::StorageBudgetExceeded
-                            | WsError::StorageAccountingIncomplete
-                            | WsError::InvalidScratchId
-                    );
-                    ingest_error(error.into(), Some(publication_attempted))
-                })?;
-            Ok(IngestResult {
-                artifact,
-                sha256: received.sha256.clone(),
-            })
+            Self::commit(
+                &workspace,
+                received,
+                &params.path,
+                params.overwrite,
+                max_bytes,
+            )
         })
         .await
         .map_err(|error| ingest_error(ToolError::Io(std::io::Error::other(error)), None))?
+    }
+
+    pub(crate) async fn ingest_stream(
+        &self,
+        source: impl Future<Output = Result<Body, ToolError>>,
+        path: String,
+        overwrite: bool,
+        size: u64,
+        digest: [u8; 32],
+    ) -> Result<IngestResult, ToolError> {
+        self.workspace.validate_public_mutation_path(&path)?;
+        self.prune();
+        let permit = Arc::clone(&self.capacity)
+            .try_acquire_owned()
+            .map_err(|_| ToolError::TooManyUploads(self.max_staged))?;
+        let body = source.await?;
+        let workspace = Arc::clone(&self.workspace);
+        let max_bytes = self.max_bytes;
+        let received = receive(
+            body,
+            Some(size),
+            Some(digest),
+            &CancellationToken::new(),
+            max_bytes,
+            Arc::clone(&workspace),
+        )
+        .await
+        .map_err(|status| match status {
+            StatusCode::INSUFFICIENT_STORAGE => {
+                ToolError::Workspace(WsError::StorageBudgetExceeded)
+            }
+            StatusCode::PAYLOAD_TOO_LARGE | StatusCode::UNPROCESSABLE_ENTITY => {
+                ToolError::Validation("file size or SHA-256 mismatch".into())
+            }
+            _ => ToolError::FileUpload {
+                code: "file_transfer_failed",
+                message: "could not stage the file".into(),
+            },
+        })?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            Self::commit(&workspace, received, &path, overwrite, max_bytes)
+        })
+        .await
+        .map_err(|error| ingest_error(ToolError::Io(std::io::Error::other(error)), None))?
+    }
+
+    fn commit(
+        workspace: &Workspace,
+        received: Received,
+        path: &str,
+        overwrite: bool,
+        max_bytes: u64,
+    ) -> Result<IngestResult, ToolError> {
+        let artifact = workspace
+            .commit_generated_artifact_bounded(path, received.file.path(), overwrite, max_bytes)
+            .map_err(|error| {
+                // These typed validation, admission and destination rejections
+                // precede publication. Generic I/O can follow publication or sync.
+                let publication_attempted = !matches!(
+                    error,
+                    WsError::Unconfined
+                        | WsError::PathEscapes
+                        | WsError::ReservedPath
+                        | WsError::SymlinkRefused
+                        | WsError::RefusingSymlinkReplace
+                        | WsError::UnsupportedArtifactType
+                        | WsError::NotRegularFile
+                        | WsError::AlreadyExists(_)
+                        | WsError::NotFound(_)
+                        | WsError::WriteTooLarge
+                        | WsError::ChangedWhileReading
+                        | WsError::StorageBudgetExceeded
+                        | WsError::StorageAccountingIncomplete
+                        | WsError::InvalidScratchId
+                );
+                ingest_error(error.into(), Some(publication_attempted))
+            })?;
+        Ok(IngestResult {
+            artifact,
+            sha256: received.sha256,
+        })
     }
 
     fn prune(&self) {
@@ -682,7 +738,7 @@ pub async fn upload(
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
     tokio::spawn(async move {
-        let result = receive(body, &transfer, files.max_bytes, Arc::clone(&files.workspace)).await;
+        let result = receive(body, transfer.expected_size, transfer.expected_digest, &transfer.cancellation, files.max_bytes, Arc::clone(&files.workspace)).await;
         let mut state = Arc::clone(&transfer.state).lock_owned().await;
         // Finalization can own the last staging reference after cancellation.
         // Resource destruction and terminal retirement belong on the blocking pool.
@@ -714,11 +770,13 @@ pub async fn upload(
 
 async fn receive(
     mut body: Body,
-    transfer: &Transfer,
+    expected_size: Option<u64>,
+    expected_digest: Option<[u8; 32]>,
+    cancellation: &CancellationToken,
     max_bytes: u64,
     workspace: Arc<Workspace>,
 ) -> Result<Received, StatusCode> {
-    let reservation = transfer.expected_size.unwrap_or(max_bytes);
+    let reservation = expected_size.unwrap_or(max_bytes);
     let (staged, mut writer) = tokio::task::spawn_blocking(move || {
         let scratch = workspace
             .scratch(reservation, "native_upload")
@@ -749,7 +807,7 @@ async fn receive(
         let mut digest = Sha256::new();
         loop {
             let frame = tokio::select! {
-                _ = transfer.cancellation.cancelled() => return Err(StatusCode::GONE),
+                _ = cancellation.cancelled() => return Err(StatusCode::GONE),
                 frame = tokio::time::timeout(
                     IDLE_TIMEOUT,
                     std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)),
@@ -761,11 +819,7 @@ async fn receive(
                 size = size
                     .checked_add(bytes.len() as u64)
                     .ok_or(StatusCode::PAYLOAD_TOO_LARGE)?;
-                if size > max_bytes
-                    || transfer
-                        .expected_size
-                        .is_some_and(|expected| size > expected)
-                {
+                if size > max_bytes || expected_size.is_some_and(|expected| size > expected) {
                     return Err(StatusCode::PAYLOAD_TOO_LARGE);
                 }
                 digest.update(&bytes);
@@ -781,12 +835,8 @@ async fn receive(
             }
         }
         let hash: [u8; 32] = digest.finalize().into();
-        if transfer
-            .expected_size
-            .is_some_and(|expected| size != expected)
-            || transfer
-                .expected_digest
-                .is_some_and(|expected| expected != hash)
+        if expected_size.is_some_and(|expected| size != expected)
+            || expected_digest.is_some_and(|expected| expected != hash)
         {
             return Err(StatusCode::UNPROCESSABLE_ENTITY);
         }

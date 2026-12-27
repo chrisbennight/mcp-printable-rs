@@ -96,6 +96,7 @@ pub struct Settings {
     pub geometry_worker_bin: Option<PathBuf>,
     /// Address-space budget for each isolated exact assembly CSG worker.
     pub geometry_worker_memory_bytes: u64,
+    pub s3: Option<std::sync::Arc<crate::s3::Storage>>,
     pub file_upload_max_bytes: u64,
     pub file_upload_max_staged: usize,
     /// Shared bearer required on every MCP transport request.
@@ -137,6 +138,8 @@ pub enum SettingsError {
     FileUploadLimitInvalid,
     #[error("PRINTABLE_FILE_UPLOAD_MAX_STAGED must be a positive supported transfer count")]
     FileUploadCapacityInvalid,
+    #[error("invalid or incomplete PRINTABLE_S3 configuration")]
+    InvalidS3,
     #[error("PRINTABLE_MCP_BEARER is required")]
     McpBearerMissing,
     #[error("PRINTABLE_MCP_BEARER must contain exactly 64 lowercase hexadecimal characters")]
@@ -240,6 +243,7 @@ impl Settings {
             render_job_queue_depth: render_job_queue_depth(&get)?,
             geometry_worker_bin: nonempty(&get, "PRINTABLE_GEOMETRY_WORKER_BIN").map(PathBuf::from),
             geometry_worker_memory_bytes: geometry_worker_memory_bytes(&get)?,
+            s3: crate::s3::Storage::configure(&get)?,
             file_upload_max_bytes: file_upload_max_bytes(&get)?,
             file_upload_max_staged: file_upload_max_staged(&get)?,
             mcp_bearer: mcp_bearer(&get)?,
@@ -264,7 +268,9 @@ fn read_bearer_file(path: &str) -> Result<String, SettingsError> {
     Ok(value)
 }
 
-fn download_base_url(raw: Option<String>) -> Result<Option<reqwest::Url>, SettingsError> {
+pub(crate) fn download_base_url(
+    raw: Option<String>,
+) -> Result<Option<reqwest::Url>, SettingsError> {
     let Some(raw) = raw else {
         return Ok(None);
     };

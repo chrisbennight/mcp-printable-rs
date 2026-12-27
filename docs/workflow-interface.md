@@ -103,7 +103,7 @@ Existing handler-level range, state, and file checks still run before mutation.
 | `library_read` | `search`, `get` (read-only search of public model sites); advertised only when [model sites](model-library.md) are enabled |
 | `printer` | `list`, `status`, `refresh_status`, `materials`, `history`, `record_list`, `archive_list`, `file_review` (read-only printers, record and archive lists, and printer-ready file checks) |
 | `print` | `import`, `stage`, `start`, `update`, `control`, `cancel`, `pause`, `resume`, `stop`, `clear_plate`, `snapshot`, `record_status` (reads one print record and retains its queue observation as delivery evidence) |
-| `artifact` | `write`, `publish`, `ingest`, `upload_begin`, `upload_chunk`, `upload_commit`, `cleanup` |
+| `artifact` | `write`, `publish`, `ingest`, `prepare_upload`, `ingest_s3`, `publish_s3`, `prepare_download`, `upload_begin`, `upload_chunk`, `upload_commit`, `cleanup` |
 | `artifact_read` | `stat`, `list`, `read`, `transfer_status`, `usage`, `cleanup_preview` (read-only file metadata, contents, transfers and storage use) |
 
 ### Moved actions
@@ -402,6 +402,47 @@ size and hash establish the current bytes. A missing artifact or upload entry
 does not establish historical failure: publication might still be running or a
 later request might have changed or removed the destination. Avoid automatically
 repeating an uncertain mutation.
+
+### Transfer an original through S3
+
+The optional S3 actions on `artifact` work with ordinary MCP clients. Native
+transfers and small writes remain available. To enable S3, supply the
+[server settings](../.env.example) to the server process only, using a
+Compose override if needed. Set `PRINTABLE_S3_ENDPOINT` to an HTTPS origin
+(loopback HTTP for tests), plus the region, bucket, prefix and access key
+settings. If clients use a different origin for the same store, set
+`PRINTABLE_S3_SIGNING_ENDPOINT`. The provider must support path-style
+requests and single-object PUT for the artifact size.
+
+Use a dedicated private prefix per authenticated workspace. All clients of
+one server share its bearer and workspace. Grant the server read and write
+access there, keep other writers out and configure object expiration.
+The server issues client PUTs only under `inputs/` and GETs only under
+`outputs/` within that prefix. The links are reusable for five minutes.
+Expiration of a link leaves the object in storage. Treat the links as
+credentials and keep them out of logs and saved records.
+
+1. Call `artifact` with `action: "prepare_upload"`. In `params`, supply the
+   original `name`, byte count `size`, lowercase hexadecimal `sha256` and
+   optionally `mimeType`. The result separates `file` from `upload`.
+   Send the raw bytes to `upload.url` with its `method` and `headers`,
+   including the exact content length. A PUT can replace this input until
+   its grant expires.
+2. Call `ingest_s3` with the returned `file` object and a workspace `path`
+   in `params`. Set `overwrite: true` only to replace an existing file.
+   Printable checks the streamed bytes against the size and hash before
+   committing. The native upload size, concurrent staging and workspace
+   budget limits apply. If the response is lost, inspect the path with
+   `artifact_read.stat` and compare the size and hash from `publish_s3`
+   with the original before considering another write.
+3. Call `publish_s3` with `params` containing the workspace `path`. Keep the
+   returned `file` object. It identifies a new snapshot that survives later
+   changes to that path.
+4. Call `prepare_download` with that `file` in `params`. Use the returned
+   `download` grant (`method`, `url`, `headers`, `expires_in_seconds`).
+   Compare the downloaded size and SHA-256 with the saved reference.
+   Repeat this step to renew access while the snapshot exists. Signing a
+   URL does not check whether the storage provider still has the object.
 
 ### Native transfer lifecycle
 

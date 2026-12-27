@@ -49,7 +49,7 @@ fn main() -> ExitCode {
         }
     };
 
-    init_tracing();
+    init_tracing(settings.s3.is_some());
 
     if cli.transport != "streamable-http" {
         eprintln!(
@@ -91,9 +91,18 @@ fn main() -> ExitCode {
 
 /// Initialize tracing from `RUST_LOG` (default `info`). Logging configuration
 /// stays outside application settings.
-fn init_tracing() {
+fn init_tracing(s3_enabled: bool) {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    // Transport traces can include complete MCP results and signed request URLs.
+    let transport = s3_enabled.then(|| {
+        tracing_subscriber::filter::Targets::new()
+            .with_default(tracing::Level::TRACE)
+            .with_targets(
+                ["rmcp", "reqwest", "hyper", "h2"].map(|target| (target, tracing::Level::INFO)),
+            )
+    });
     let _ = tracing_subscriber::registry()
+        .with(transport)
         .with(filter)
         .with(fmt::layer().with_target(true))
         .try_init();

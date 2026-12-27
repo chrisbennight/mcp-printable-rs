@@ -1493,21 +1493,40 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
                     )
                 ])
             } else {
+                let file = schemars::schema_for!(crate::s3::File);
+                let grant = |method: &str| {
+                    object(
+                        json!({
+                            "method":{"const":method}, "url":{"type":"string"},
+                            "headers":{"type":"object","additionalProperties":{"type":"string"}},
+                            "expires_in_seconds":{"type":"integer","minimum":1}
+                        }),
+                        &["method", "url", "headers", "expires_in_seconds"],
+                    )
+                };
                 json!([
                     artifact(),
                     cleanup,
+                    object(
+                        json!({"file":file,"upload":grant("PUT")}),
+                        &["file", "upload"]
+                    ),
+                    object(
+                        json!({"file":file,"download":grant("GET")}),
+                        &["file", "download"]
+                    ),
                     object(json!({"upload_id": {"type": "string"}}), &["upload_id"]),
                     object(
                         json!({"bytes_written": {"type": "integer", "minimum": 0}}),
                         &["bytes_written"]
                     ),
                     object(
-                        json!({"file": object(json!({
+                        json!({"file": {"anyOf":[file, object(json!({
                 "uri": {"type": "string"}, "name": {"type": "string"},
                 "mimeType": {"type": "string"}, "size": {"type": "integer", "minimum": 0},
                 "digest": object(json!({"algorithm": {"const": "sha-256"},
                     "value": {"type": "string", "pattern": "^[A-Za-z0-9_-]{43}$"}}), &["algorithm", "value"])
-            }), &["uri", "name", "mimeType", "size", "digest"])}),
+            }), &["uri", "name", "mimeType", "size", "digest"])]}}),
                         &["file"]
                     )
                 ])
@@ -1838,6 +1857,10 @@ mod tests {
                     ("write", vec![artifact.clone()]),
                     ("publish", vec![fields(&["file"])]),
                     ("ingest", vec![artifact.clone()]),
+                    ("prepare_upload", vec![fields(&["file", "upload"])]),
+                    ("ingest_s3", vec![artifact.clone()]),
+                    ("publish_s3", vec![fields(&["file"])]),
+                    ("prepare_download", vec![fields(&["file", "download"])]),
                     ("upload_begin", vec![fields(&["upload_id"])]),
                     ("upload_chunk", vec![fields(&["bytes_written"])]),
                     ("upload_commit", vec![artifact.clone()]),
