@@ -637,7 +637,9 @@ impl SliceWorker {
             .await?;
         let workspace = Arc::clone(&self.workspace);
         let slice_provenance = state.get("provenance").cloned();
-        let deadline = review::deadline(&params)?;
+        let limit = review::processing_limit(&params)?;
+        let _cancel = limit.cancellation.clone().drop_guard();
+        let selection_limit = limit.clone();
         let native_request = params
             .camera
             .as_ref()
@@ -650,8 +652,14 @@ impl SliceWorker {
         let (snapshot, params, staging, mut bytes, mut evidence) =
             tokio::task::spawn_blocking(move || -> Result<_, ToolError> {
                 let _permit = lease;
+                selection_limit.check()?;
                 let snapshot = workspace.snapshot_artifact(&path)?;
-                if hash_file(snapshot.path())? != expected_hash {
+                if processing::copy_and_hash(
+                    &mut std::fs::File::open(snapshot.path())?,
+                    &mut std::io::sink(),
+                    &selection_limit,
+                )? != expected_hash
+                {
                     return Err(slice_error(
                         "toolpath changed since slicing; prepare a new revision",
                     ));
@@ -677,23 +685,21 @@ impl SliceWorker {
                 let staging = (params.export_segments || params.camera.is_some())
                     .then(|| workspace.scratch(0, "review"))
                     .transpose()?;
-                let (bytes, mut evidence) =
-                    review::render_before(snapshot.path(), &params, staging.as_ref(), deadline)?;
+                let (bytes, mut evidence) = review::render_before(
+                    snapshot.path(),
+                    &params,
+                    staging.as_ref(),
+                    &selection_limit,
+                )?;
                 evidence["slice_provenance"] = json!(slice_provenance);
                 Ok((snapshot, params, staging, bytes, evidence))
             })
             .await
             .map_err(|_| slice_error("toolpath selection task failed"))??;
-        let limit = processing::ProcessingLimit {
-            deadline,
-            cancellation: CancellationToken::new(),
-            operation: "toolpath review",
-        };
-        let _cancel = limit.cancellation.clone().drop_guard();
         limit.check()?;
         if let Some(request) = &native_request {
             let scratch = staging.as_ref().expect("native review staging");
-            tokio::time::timeout_at(deadline.into(), async {
+            tokio::time::timeout_at(limit.deadline.into(), async {
                 if self.probe_engine().await.native_toolpath_capture != Some(true) {
                     return Err(ToolError::NativeCaptureUnavailable(
                         "this Orca build cannot capture selected G-code moves".into(),

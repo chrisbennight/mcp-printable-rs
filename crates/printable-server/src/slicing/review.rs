@@ -1,4 +1,4 @@
-use super::{SliceHandle, invalid, slice_error};
+use super::{SliceHandle, invalid, processing::ProcessingLimit, slice_error};
 use crate::error::ToolError;
 use image::{Rgb, RgbImage};
 use printable_geom::print_collision::MAX_PRINT_COORDINATE_MM;
@@ -100,7 +100,7 @@ struct Segment {
 }
 
 struct Parser {
-    deadline: Option<Instant>,
+    limit: Option<ProcessingLimit>,
     position: [f64; 4],
     coordinate_offset: [f64; 3],
     relative: bool,
@@ -149,7 +149,7 @@ pub(super) fn native_bambu_total_time(line: &str) -> Option<&str> {
 impl Parser {
     fn new() -> Self {
         Self {
-            deadline: None,
+            limit: None,
             position: [0.; 4],
             coordinate_offset: [0.; 3],
             relative: false,
@@ -433,8 +433,8 @@ impl Parser {
                     let steps = (radius * sweep.abs() / 0.2).ceil().max(1.) as usize;
                     let mut previous = from;
                     for step in 1..=steps {
-                        if let Some(deadline) = self.deadline {
-                            check_deadline(deadline)?;
+                        if let Some(limit) = &self.limit {
+                            limit.check()?;
                         }
                         let fraction = step as f64 / steps as f64;
                         let angle = start + sweep * fraction;
@@ -681,7 +681,11 @@ pub(super) fn parse_for_preflight(
             .expect("preflight parser")
             .known_position = [true; 3];
     }
-    parser.deadline = Some(deadline);
+    parser.limit = Some(ProcessingLimit {
+        deadline,
+        cancellation: cancel.clone(),
+        operation: "toolpath preflight",
+    });
     let mut reader = BufReader::new(std::fs::File::open(source)?);
     let mut line = String::new();
     let mut complete = true;
@@ -737,27 +741,23 @@ pub(super) fn parse_for_preflight(
     })
 }
 
-pub(super) fn deadline(request: &ReviewParams) -> Result<Instant, ToolError> {
-    Instant::now()
+pub(super) fn processing_limit(request: &ReviewParams) -> Result<ProcessingLimit, ToolError> {
+    let deadline = Instant::now()
         .checked_add(Duration::from_secs(request.timeout_seconds))
         .filter(|_| request.timeout_seconds > 0)
-        .ok_or_else(|| invalid("review timeout must be positive and runtime-representable"))
-}
-
-fn check_deadline(deadline: Instant) -> Result<(), ToolError> {
-    if Instant::now() >= deadline {
-        return Err(slice_error(
-            "toolpath review exceeded its processing deadline; select fewer layers or features",
-        ));
-    }
-    Ok(())
+        .ok_or_else(|| invalid("review timeout must be positive and runtime-representable"))?;
+    Ok(ProcessingLimit {
+        deadline,
+        cancellation: CancellationToken::new(),
+        operation: "toolpath review",
+    })
 }
 
 pub(super) fn render_before(
     source: &Path,
     request: &ReviewParams,
     segments: Option<&ManagedScratch>,
-    deadline: Instant,
+    limit: &ProcessingLimit,
 ) -> Result<(Vec<u8>, Value), ToolError> {
     if request.first_layer == 0 || request.last_layer < request.first_layer || request.size == 0 {
         return Err(invalid(
@@ -774,11 +774,11 @@ pub(super) fn render_before(
         .transpose()?;
     let mut block = Vec::new();
     let mut parser = Parser::new();
-    parser.deadline = Some(deadline);
+    parser.limit = Some(limit.clone());
     let mut reader = BufReader::new(std::fs::File::open(source)?);
     let mut line = String::new();
     loop {
-        check_deadline(deadline)?;
+        limit.check()?;
         line.clear();
         let n = reader.read_line(&mut line)?;
         if n == 0 {
@@ -794,14 +794,14 @@ pub(super) fn render_before(
                 Some(_) => 1,
             });
             if block.len() == 1024 * 1024 {
-                write_block(scratch, file, &mut block, deadline)?;
+                write_block(scratch, file, &mut block, limit)?;
             }
         }
     }
     if let Some((scratch, file)) = &mut selection
         && !block.is_empty()
     {
-        write_block(scratch, file, &mut block, deadline)?;
+        write_block(scratch, file, &mut block, limit)?;
     }
     if parser.segments.is_empty() {
         return Err(slice_error(
@@ -811,7 +811,7 @@ pub(super) fn render_before(
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
     for segment in &parser.segments {
-        check_deadline(deadline)?;
+        limit.check()?;
         for point in [segment.from, segment.to] {
             for i in 0..3 {
                 min[i] = min[i].min(point[i]);
@@ -824,8 +824,8 @@ pub(super) fn render_before(
         "path_length_mm_by_feature":parser.lengths,"estimates":{"time":parser.estimated_time,"filament_grams":parser.estimated_filament},
         "arc_sampling_max_path_mm":0.2,"physical_result":"not_observed"});
     if let Some(scratch) = segments.filter(|_| request.export_segments) {
-        evidence["segment_sha256"] = json!(export_segments(scratch, &parser.segments, deadline)?);
-        check_deadline(deadline)?;
+        evidence["segment_sha256"] = json!(export_segments(scratch, &parser.segments, limit)?);
+        limit.check()?;
     }
     if request.camera.is_some() {
         return Ok((Vec::new(), evidence));
@@ -851,7 +851,7 @@ pub(super) fn render_before(
     ];
     let mut legend = BTreeMap::new();
     for segment in &parser.segments {
-        check_deadline(deadline)?;
+        limit.check()?;
         let key = if segment.travel {
             "travel".into()
         } else {
@@ -866,11 +866,11 @@ pub(super) fn render_before(
         draw_line(&mut image, map(segment.from), map(segment.to), Rgb(color));
     }
     let mut output = std::io::Cursor::new(Vec::new());
-    check_deadline(deadline)?;
+    limit.check()?;
     image
         .write_to(&mut output, image::ImageFormat::Png)
         .map_err(|_| slice_error("cannot encode toolpath review"))?;
-    check_deadline(deadline)?;
+    limit.check()?;
     evidence["projection"] = json!("top_xy");
     evidence["legend_rgb"] = json!(legend);
     Ok((output.into_inner(), evidence))
@@ -880,10 +880,10 @@ fn write_block(
     scratch: &ManagedScratch,
     file: &mut std::fs::File,
     block: &mut Vec<u8>,
-    deadline: Instant,
+    limit: &ProcessingLimit,
 ) -> Result<(), ToolError> {
     let _guard = scratch.admit_growth(block.len() as u64)?;
-    check_deadline(deadline)?;
+    limit.check()?;
     file.write_all(block)?;
     block.clear();
     Ok(())
@@ -892,13 +892,13 @@ fn write_block(
 fn export_segments(
     scratch: &ManagedScratch,
     segments: &[Segment],
-    deadline: Instant,
+    limit: &ProcessingLimit,
 ) -> Result<String, ToolError> {
     let mut file = scratch.create_file("segments.json")?;
     let mut digest = Sha256::new();
     let mut block = vec![b'['];
     for (index, segment) in segments.iter().enumerate() {
-        check_deadline(deadline)?;
+        limit.check()?;
         if index > 0 {
             block.push(b',');
         }
@@ -909,7 +909,7 @@ fn export_segments(
             continue;
         }
         digest.update(&block);
-        write_block(scratch, &mut file, &mut block, deadline)?;
+        write_block(scratch, &mut file, &mut block, limit)?;
     }
     Ok(digest
         .finalize()
@@ -1068,8 +1068,13 @@ mod tests {
         let mut request = review_request();
         for size in [1, 16, 32] {
             request.size = size;
-            let (png, evidence) =
-                render_before(source.path(), &request, None, deadline(&request).unwrap()).unwrap();
+            let (png, evidence) = render_before(
+                source.path(),
+                &request,
+                None,
+                &processing_limit(&request).unwrap(),
+            )
+            .unwrap();
             assert_eq!(evidence["projection"], "top_xy");
             let image = image::load_from_memory(&png).unwrap().to_rgb8();
             assert_eq!(image.dimensions(), (size, size));
@@ -1098,7 +1103,7 @@ mod tests {
             &source,
             &request,
             Some(&scratch),
-            deadline(&request).unwrap(),
+            &processing_limit(&request).unwrap(),
         )
         .unwrap();
         assert_eq!(
@@ -1132,7 +1137,14 @@ mod tests {
         parser.line("M83", &request).unwrap();
         parser.line("G3 X3000 I1500 E1", &request).unwrap();
         assert!(parser.segments.len() > 20000);
-        parser.deadline = Some(Instant::now());
+        let mut limit = processing_limit(&request).unwrap();
+        parser.limit = Some(limit.clone());
+        drop(limit.cancellation.clone().drop_guard());
+        let error = parser.line("G3 X0 I-1500 E1", &request).unwrap_err();
+        assert!(error.to_string().contains("cancelled"));
+        limit = processing_limit(&request).unwrap();
+        limit.deadline = Instant::now();
+        parser.limit = Some(limit);
         let error = parser.line("G3 X0 I-1500 E1", &request).unwrap_err();
         assert!(error.to_string().contains("processing deadline"));
     }
@@ -1147,11 +1159,13 @@ mod tests {
         for line in ["; CHANGE_LAYER", "M83", "G1 X10 E1"] {
             parser.line(line, &review_request()).unwrap();
         }
-        let error = export_segments(&expired, &parser.segments, Instant::now()).unwrap_err();
+        let mut limit = processing_limit(&review_request()).unwrap();
+        limit.deadline = Instant::now();
+        let error = export_segments(&expired, &parser.segments, &limit).unwrap_err();
         assert!(error.to_string().contains("processing deadline"));
         workspace.configure_storage_budget(Some(1)).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let error = export_segments(&scratch, &parser.segments, deadline).unwrap_err();
+        limit.deadline = Instant::now() + Duration::from_secs(30);
+        let error = export_segments(&scratch, &parser.segments, &limit).unwrap_err();
         assert_eq!(error.code(), "storage_budget_exceeded");
         for dir in [scratch, expired] {
             let file = dir.open_file("segments.json").unwrap();
@@ -1162,8 +1176,9 @@ mod tests {
     #[test]
     fn review_processing_deadline_is_enforced_without_sleeping() {
         let source = tempfile::NamedTempFile::new().unwrap();
-        let error =
-            render_before(source.path(), &review_request(), None, Instant::now()).unwrap_err();
+        let mut limit = processing_limit(&review_request()).unwrap();
+        limit.deadline = Instant::now();
+        let error = render_before(source.path(), &review_request(), None, &limit).unwrap_err();
         assert!(error.to_string().contains("processing deadline"));
     }
     #[test]
