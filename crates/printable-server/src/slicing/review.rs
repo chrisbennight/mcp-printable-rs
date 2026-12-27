@@ -6,6 +6,7 @@ use printable_workspace::ManagedScratch;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader, Write},
@@ -818,14 +819,14 @@ pub(super) fn render_before(
             }
         }
     }
-    if let Some(scratch) = segments.filter(|_| request.export_segments) {
-        export_segments(scratch, &parser.segments, deadline)?;
-        check_deadline(deadline)?;
-    }
     let mut evidence = json!({"kind":"actual_toolpath","units":"mm","layers":parser.layer_count,
         "selected_layers":[request.first_layer,request.last_layer],"segments":parser.segments.len(),"bounds_mm":{"min":min,"max":max},
         "path_length_mm_by_feature":parser.lengths,"estimates":{"time":parser.estimated_time,"filament_grams":parser.estimated_filament},
         "arc_sampling_max_path_mm":0.2,"physical_result":"not_observed"});
+    if let Some(scratch) = segments.filter(|_| request.export_segments) {
+        evidence["segment_sha256"] = json!(export_segments(scratch, &parser.segments, deadline)?);
+        check_deadline(deadline)?;
+    }
     if request.camera.is_some() {
         return Ok((Vec::new(), evidence));
     }
@@ -892,8 +893,9 @@ fn export_segments(
     scratch: &ManagedScratch,
     segments: &[Segment],
     deadline: Instant,
-) -> Result<(), ToolError> {
+) -> Result<String, ToolError> {
     let mut file = scratch.create_file("segments.json")?;
+    let mut digest = Sha256::new();
     let mut block = vec![b'['];
     for (index, segment) in segments.iter().enumerate() {
         check_deadline(deadline)?;
@@ -906,9 +908,14 @@ fn export_segments(
         } else if block.len() < 1024 * 1024 {
             continue;
         }
+        digest.update(&block);
         write_block(scratch, &mut file, &mut block, deadline)?;
     }
-    Ok(())
+    Ok(digest
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 fn draw_line(image: &mut RgbImage, from: [i32; 2], to: [i32; 2], color: Rgb<u8>) {

@@ -679,10 +679,6 @@ impl SliceWorker {
                     .transpose()?;
                 let (bytes, mut evidence) =
                     review::render_before(snapshot.path(), &params, staging.as_ref(), deadline)?;
-                if let Some(scratch) = staging.as_ref().filter(|_| params.export_segments) {
-                    evidence["segment_sha256"] =
-                        json!(hash_file(&scratch.path().join("segments.json"))?);
-                }
                 evidence["slice_provenance"] = json!(slice_provenance);
                 Ok((snapshot, params, staging, bytes, evidence))
             })
