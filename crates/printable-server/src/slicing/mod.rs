@@ -44,11 +44,12 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_LOG: usize = 1024 * 1024;
 pub const ENGINE_VERSION: &str = "2.5.4";
-pub const ENGINE_SOURCE_REVISION: &str = "9464172e6d7798cf6c7a141387b192884994584a";
+pub const ENGINE_SOURCE_REVISION: &str = "79d61e47701cf6517c4b1437a6a229a4140a6722";
 
 pub async fn forward(endpoint: Option<&str>, request: SliceRequest) -> Result<Value, ToolError> {
     let operation = match &request {
         SliceRequest::Capture(_) => Some("native Orca capture"),
+        SliceRequest::Review(_) => Some("toolpath review"),
         SliceRequest::InspectLayout(_) => Some("source layout inspection"),
         SliceRequest::InspectPaint(_) => Some("native Orca paint inspection"),
         SliceRequest::Compare(_) => Some("preparation comparison"),
@@ -404,6 +405,12 @@ impl SliceWorker {
                     .as_ref()
                     .is_some_and(|text| text.contains("--capture-workspace")),
         );
+        readiness.native_toolpath_capture = Some(
+            readiness.native_capture == Some(true)
+                && output
+                    .as_ref()
+                    .is_some_and(|text| text.contains("select_lines")),
+        );
         readiness
     }
 
@@ -630,40 +637,130 @@ impl SliceWorker {
             .await?;
         let workspace = Arc::clone(&self.workspace);
         let slice_provenance = state.get("provenance").cloned();
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let snapshot = workspace.snapshot_artifact(&path)?;
-            if hash_file(snapshot.path())? != expected_hash {
-                return Err(slice_error(
-                    "toolpath changed since slicing; prepare a new revision",
-                ));
-            }
-            if let Some(reference) = &slice_provenance {
-                let reference: provenance::RecordRef = serde_json::from_value(reference.clone())?;
-                let retained = provenance::read(
-                    &workspace,
-                    &reference,
-                    provenance::Kind::Slice,
-                    &params.slice.project_id,
-                )?;
-                if retained.data["slice"] != json!(params.slice)
-                    || retained.data["artifacts"][&params.toolpath]["sha256"] != expected_hash
-                    || retained.data["artifacts"][&params.toolpath]["artifact"]["path"] != path
+        let limit = review::processing_limit(&params)?;
+        let _cancel = limit.cancellation.clone().drop_guard();
+        let selection_limit = limit.clone();
+        let native_request = params
+            .camera
+            .as_ref()
+            .map(|camera| camera.request(params.size))
+            .transpose()?;
+        let admission = Arc::new(permit);
+        let lease = Arc::clone(&admission);
+        let original_path = path.clone();
+        let source_hash = expected_hash.clone();
+        let (snapshot, params, staging, mut bytes, mut evidence) =
+            tokio::task::spawn_blocking(move || -> Result<_, ToolError> {
+                let _permit = lease;
+                selection_limit.check()?;
+                let snapshot = workspace.snapshot_artifact(&path)?;
+                if processing::copy_and_hash(
+                    &mut std::fs::File::open(snapshot.path())?,
+                    &mut std::io::sink(),
+                    &selection_limit,
+                )? != expected_hash
                 {
-                    return Err(invalid(
-                        "slice state does not match its retained provenance",
+                    return Err(slice_error(
+                        "toolpath changed since slicing; prepare a new revision",
                     ));
                 }
+                if let Some(reference) = &slice_provenance {
+                    let reference: provenance::RecordRef =
+                        serde_json::from_value(reference.clone())?;
+                    let retained = provenance::read(
+                        &workspace,
+                        &reference,
+                        provenance::Kind::Slice,
+                        &params.slice.project_id,
+                    )?;
+                    if retained.data["slice"] != json!(params.slice)
+                        || retained.data["artifacts"][&params.toolpath]["sha256"] != expected_hash
+                        || retained.data["artifacts"][&params.toolpath]["artifact"]["path"] != path
+                    {
+                        return Err(invalid(
+                            "slice state does not match its retained provenance",
+                        ));
+                    }
+                }
+                let staging = (params.export_segments || params.camera.is_some())
+                    .then(|| workspace.scratch(0, "review"))
+                    .transpose()?;
+                let (bytes, mut evidence) = review::render_before(
+                    snapshot.path(),
+                    &params,
+                    staging.as_ref(),
+                    &selection_limit,
+                )?;
+                evidence["slice_provenance"] = json!(slice_provenance);
+                Ok((snapshot, params, staging, bytes, evidence))
+            })
+            .await
+            .map_err(|_| slice_error("toolpath selection task failed"))??;
+        limit.check()?;
+        if let Some(request) = &native_request {
+            let scratch = staging.as_ref().expect("native review staging");
+            tokio::time::timeout_at(limit.deadline.into(), async {
+                if self.probe_engine().await.native_toolpath_capture != Some(true) {
+                    return Err(ToolError::NativeCaptureUnavailable(
+                        "this Orca build cannot capture selected G-code moves".into(),
+                    ));
+                }
+                capture::run_capture(
+                    &self.binary,
+                    &self.workspace,
+                    &params.slice.project_id,
+                    scratch,
+                    snapshot.path(),
+                    request,
+                    Some(snapshot.child_lease()?),
+                )
+                .await
+            })
+            .await
+            .map_err(|_| {
+                slice_error("native toolpath review exceeded its processing deadline")
+            })??;
+        }
+        let workspace = Arc::clone(&self.workspace);
+        tokio::task::spawn_blocking(move || {
+            let _lease = admission;
+            if let Some(request) = native_request {
+                let scratch = staging.as_ref().expect("native review staging");
+                let (png, mut native) = capture::read_capture(
+                    scratch.path(),
+                    snapshot.path(),
+                    &source_hash,
+                    params.size,
+                    params.size,
+                    &limit,
+                )?;
+                let legend = native
+                    .as_object_mut()
+                    .and_then(|map| map.remove("legend_rgb"))
+                    .unwrap_or_default();
+                if native["kind"] != "native_orca_toolpaths"
+                    || native["representation"] != "gcode_extrusions"
+                    || native["coloring"] != request["coloring"]
+                    || native["camera"]["projection"] != "orthographic"
+                    || legend.as_object().is_none_or(|map| map.is_empty())
+                {
+                    return Err(slice_error(
+                        "native capture did not return the requested G-code view",
+                    ));
+                }
+                bytes = png;
+                evidence["projection"] = json!("orthographic");
+                evidence["legend_rgb"] = legend;
+                evidence["native"] = native;
             }
-            let (bytes, mut evidence) = review::render(snapshot.path(), &params)?;
+            limit.check()?;
             let review_id = random_hex_id()?;
             let image_path = format!("{output}/review-{review_id}.png");
             let artifact = workspace.write_generated_bytes(&image_path, &bytes, false)?;
-            evidence["source_sha256"] = json!(expected_hash);
+            evidence["source_sha256"] = json!(source_hash);
             evidence["slice"] = json!(params.slice);
-            evidence["toolpath"] = json!(path);
+            evidence["toolpath"] = json!(original_path);
             evidence["image"] = json!(artifact);
-            evidence["slice_provenance"] = json!(slice_provenance);
             evidence["request"] = json!(params);
             let image_sha256 = provenance::digest(&bytes);
             let retained_image = format!(".printable/evidence/review_media/{review_id}.png");
@@ -684,6 +781,12 @@ impl SliceWorker {
                 false,
             )?;
             evidence["metadata_path"] = json!(metadata_path);
+            if let Some(scratch) = staging.as_ref().filter(|_| params.export_segments) {
+                let file = scratch.path().join("segments.json");
+                let path = format!("{output}/review-{review_id}-segments.json");
+                evidence["segment_file"] =
+                    json!(workspace.commit_generated_artifact(&path, &file, false)?);
+            }
             Ok(evidence)
         })
         .await

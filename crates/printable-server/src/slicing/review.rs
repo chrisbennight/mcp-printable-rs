@@ -1,13 +1,15 @@
-use super::{SliceHandle, invalid, slice_error};
+use super::{SliceHandle, invalid, processing::ProcessingLimit, slice_error};
 use crate::error::ToolError;
 use image::{Rgb, RgbImage};
 use printable_geom::print_collision::MAX_PRINT_COORDINATE_MM;
+use printable_workspace::ManagedScratch;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     path::Path,
     time::{Duration, Instant},
 };
@@ -27,6 +29,12 @@ pub struct ReviewParams {
     pub material: Option<usize>,
     #[serde(default)]
     pub include_travel: bool,
+    /// Orthographic view in degrees. Omit for top XY.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera: Option<ReviewCamera>,
+    /// Write selected XYZ moves to segment_file for Blender Python.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub export_segments: bool,
     #[serde(default = "default_size")]
     pub size: u32,
     /// Positive caller-selected processing budget; defaults to thirty seconds.
@@ -40,8 +48,50 @@ fn default_size() -> u32 {
     768
 }
 
-#[derive(Clone)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewCamera {
+    /// From -Y toward +X.
+    azimuth: f64,
+    /// Degrees above the bed, -90 to 90.
+    elevation: f64,
+    #[serde(default)]
+    coloring: Coloring,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Coloring {
+    #[default]
+    Feature,
+    Filament,
+}
+
+impl ReviewCamera {
+    pub(super) fn request(&self, size: u32) -> Result<Value, ToolError> {
+        if !self.azimuth.is_finite() || !(-90.0..=90.0).contains(&self.elevation) {
+            return Err(invalid(
+                "review needs finite azimuth and elevation within -90 to 90 degrees",
+            ));
+        }
+        // Orca takes a world-to-camera quaternion. Its identity looks down the Z axis.
+        let (sx, cx) = ((self.elevation - 90.).to_radians() / 2.).sin_cos();
+        let (sz, cz) = (-self.azimuth.to_radians() / 2.).sin_cos();
+        let camera = super::capture::Camera {
+            orientation: Some([cx * cz, sx * cz, -sx * sz, cx * sz]),
+            ..Default::default()
+        };
+        Ok(
+            json!({"format_version":1,"plates":[],"objects":[],"camera":camera,"width":size,"height":size,
+            "visibility":{"beds":false,"plate_identifiers":false,"prime_towers":false},
+            "select_lines":true,"coloring":self.coloring}),
+        )
+    }
+}
+
+#[derive(Clone, Serialize)]
 struct Segment {
+    layer: u32,
     from: [f64; 3],
     to: [f64; 3],
     feature: String,
@@ -50,7 +100,7 @@ struct Segment {
 }
 
 struct Parser {
-    deadline: Option<Instant>,
+    limit: Option<ProcessingLimit>,
     position: [f64; 4],
     coordinate_offset: [f64; 3],
     relative: bool,
@@ -99,7 +149,7 @@ pub(super) fn native_bambu_total_time(line: &str) -> Option<&str> {
 impl Parser {
     fn new() -> Self {
         Self {
-            deadline: None,
+            limit: None,
             position: [0.; 4],
             coordinate_offset: [0.; 3],
             relative: false,
@@ -383,8 +433,8 @@ impl Parser {
                     let steps = (radius * sweep.abs() / 0.2).ceil().max(1.) as usize;
                     let mut previous = from;
                     for step in 1..=steps {
-                        if let Some(deadline) = self.deadline {
-                            check_deadline(deadline)?;
+                        if let Some(limit) = &self.limit {
+                            limit.check()?;
                         }
                         let fraction = step as f64 / steps as f64;
                         let angle = start + sweep * fraction;
@@ -586,6 +636,7 @@ impl Parser {
             })
             .or_default() += length;
         self.segments.push(Segment {
+            layer: self.layer,
             from,
             to,
             feature: self.feature.clone(),
@@ -615,6 +666,8 @@ pub(super) fn parse_for_preflight(
         features: Vec::new(),
         material: None,
         include_travel: true,
+        camera: None,
+        export_segments: false,
         size: 1,
         timeout_seconds: 1,
     };
@@ -628,7 +681,11 @@ pub(super) fn parse_for_preflight(
             .expect("preflight parser")
             .known_position = [true; 3];
     }
-    parser.deadline = Some(deadline);
+    parser.limit = Some(ProcessingLimit {
+        deadline,
+        cancellation: cancel.clone(),
+        operation: "toolpath preflight",
+    });
     let mut reader = BufReader::new(std::fs::File::open(source)?);
     let mut line = String::new();
     let mut complete = true;
@@ -684,45 +741,67 @@ pub(super) fn parse_for_preflight(
     })
 }
 
-pub fn render(source: &Path, request: &ReviewParams) -> Result<(Vec<u8>, Value), ToolError> {
+pub(super) fn processing_limit(request: &ReviewParams) -> Result<ProcessingLimit, ToolError> {
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(request.timeout_seconds))
         .filter(|_| request.timeout_seconds > 0)
         .ok_or_else(|| invalid("review timeout must be positive and runtime-representable"))?;
-    render_before(source, request, deadline)
+    Ok(ProcessingLimit {
+        deadline,
+        cancellation: CancellationToken::new(),
+        operation: "toolpath review",
+    })
 }
 
-fn check_deadline(deadline: Instant) -> Result<(), ToolError> {
-    if Instant::now() >= deadline {
-        return Err(slice_error(
-            "toolpath review exceeded its processing deadline; select fewer layers or features",
-        ));
-    }
-    Ok(())
-}
-
-fn render_before(
+pub(super) fn render_before(
     source: &Path,
     request: &ReviewParams,
-    deadline: Instant,
+    segments: Option<&ManagedScratch>,
+    limit: &ProcessingLimit,
 ) -> Result<(Vec<u8>, Value), ToolError> {
     if request.first_layer == 0 || request.last_layer < request.first_layer || request.size == 0 {
         return Err(invalid(
             "review requires a one-based ordered layer range and a positive image size",
         ));
     }
+    let mut selection = segments
+        .filter(|_| request.camera.is_some())
+        .map(|scratch| {
+            scratch
+                .create_file("source.lines")
+                .map(|file| (scratch, file))
+        })
+        .transpose()?;
+    let mut block = Vec::new();
     let mut parser = Parser::new();
-    parser.deadline = Some(deadline);
+    parser.limit = Some(limit.clone());
     let mut reader = BufReader::new(std::fs::File::open(source)?);
     let mut line = String::new();
     loop {
-        check_deadline(deadline)?;
+        limit.check()?;
         line.clear();
         let n = reader.read_line(&mut line)?;
         if n == 0 {
             break;
         }
+        let before = parser.segments.len();
         parser.line(&line, request)?;
+        if let Some((scratch, file)) = &mut selection {
+            // Every physical line has one flag, including comments and sampled arcs.
+            block.push(match parser.segments.get(before) {
+                None => 0,
+                Some(s) if s.travel => 2,
+                Some(_) => 1,
+            });
+            if block.len() == 1024 * 1024 {
+                write_block(scratch, file, &mut block, limit)?;
+            }
+        }
+    }
+    if let Some((scratch, file)) = &mut selection
+        && !block.is_empty()
+    {
+        write_block(scratch, file, &mut block, limit)?;
     }
     if parser.segments.is_empty() {
         return Err(slice_error(
@@ -732,13 +811,24 @@ fn render_before(
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
     for segment in &parser.segments {
-        check_deadline(deadline)?;
+        limit.check()?;
         for point in [segment.from, segment.to] {
             for i in 0..3 {
                 min[i] = min[i].min(point[i]);
                 max[i] = max[i].max(point[i]);
             }
         }
+    }
+    let mut evidence = json!({"kind":"actual_toolpath","units":"mm","layers":parser.layer_count,
+        "selected_layers":[request.first_layer,request.last_layer],"segments":parser.segments.len(),"bounds_mm":{"min":min,"max":max},
+        "path_length_mm_by_feature":parser.lengths,"estimates":{"time":parser.estimated_time,"filament_grams":parser.estimated_filament},
+        "arc_sampling_max_path_mm":0.2,"physical_result":"not_observed"});
+    if let Some(scratch) = segments.filter(|_| request.export_segments) {
+        evidence["segment_sha256"] = json!(export_segments(scratch, &parser.segments, limit)?);
+        limit.check()?;
+    }
+    if request.camera.is_some() {
+        return Ok((Vec::new(), evidence));
     }
     let size = request.size;
     let edge = size.saturating_sub(1) as f64;
@@ -761,7 +851,7 @@ fn render_before(
     ];
     let mut legend = BTreeMap::new();
     for segment in &parser.segments {
-        check_deadline(deadline)?;
+        limit.check()?;
         let key = if segment.travel {
             "travel".into()
         } else {
@@ -776,18 +866,56 @@ fn render_before(
         draw_line(&mut image, map(segment.from), map(segment.to), Rgb(color));
     }
     let mut output = std::io::Cursor::new(Vec::new());
-    check_deadline(deadline)?;
+    limit.check()?;
     image
         .write_to(&mut output, image::ImageFormat::Png)
         .map_err(|_| slice_error("cannot encode toolpath review"))?;
-    check_deadline(deadline)?;
-    Ok((
-        output.into_inner(),
-        json!({"kind":"actual_toolpath","projection":"top_xy","units":"mm","layers":parser.layer_count,
-        "selected_layers":[request.first_layer,request.last_layer],"segments":parser.segments.len(),"bounds_mm":{"min":min,"max":max},
-        "path_length_mm_by_feature":parser.lengths,"legend_rgb":legend,"estimates":{"time":parser.estimated_time,"filament_grams":parser.estimated_filament},
-        "arc_sampling_max_path_mm":0.2,"physical_result":"not_observed"}),
-    ))
+    limit.check()?;
+    evidence["projection"] = json!("top_xy");
+    evidence["legend_rgb"] = json!(legend);
+    Ok((output.into_inner(), evidence))
+}
+
+fn write_block(
+    scratch: &ManagedScratch,
+    file: &mut std::fs::File,
+    block: &mut Vec<u8>,
+    limit: &ProcessingLimit,
+) -> Result<(), ToolError> {
+    let _guard = scratch.admit_growth(block.len() as u64)?;
+    limit.check()?;
+    file.write_all(block)?;
+    block.clear();
+    Ok(())
+}
+
+fn export_segments(
+    scratch: &ManagedScratch,
+    segments: &[Segment],
+    limit: &ProcessingLimit,
+) -> Result<String, ToolError> {
+    let mut file = scratch.create_file("segments.json")?;
+    let mut digest = Sha256::new();
+    let mut block = vec![b'['];
+    for (index, segment) in segments.iter().enumerate() {
+        limit.check()?;
+        if index > 0 {
+            block.push(b',');
+        }
+        serde_json::to_writer(&mut block, segment)?;
+        if index + 1 == segments.len() {
+            block.push(b']');
+        } else if block.len() < 1024 * 1024 {
+            continue;
+        }
+        digest.update(&block);
+        write_block(scratch, &mut file, &mut block, limit)?;
+    }
+    Ok(digest
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 fn draw_line(image: &mut RgbImage, from: [i32; 2], to: [i32; 2], color: Rgb<u8>) {
@@ -832,6 +960,8 @@ mod tests {
             features: vec![],
             material: None,
             include_travel: false,
+            camera: None,
+            export_segments: false,
             size: 128,
             timeout_seconds: 30,
         }
@@ -938,12 +1068,48 @@ mod tests {
         let mut request = review_request();
         for size in [1, 16, 32] {
             request.size = size;
-            let (png, evidence) = render(source.path(), &request).unwrap();
+            let (png, evidence) = render_before(
+                source.path(),
+                &request,
+                None,
+                &processing_limit(&request).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(evidence["projection"], "top_xy");
             let image = image::load_from_memory(&png).unwrap().to_rgb8();
             assert_eq!(image.dimensions(), (size, size));
             assert_eq!(evidence["segments"], 1);
             assert!(image.pixels().any(|pixel| pixel.0 != [20, 24, 30]));
         }
+    }
+
+    #[test]
+    fn native_selection_tracks_source_lines_through_arcs_and_filters() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = printable_workspace::Workspace::open(Some(dir.path()), None).unwrap();
+        let scratch = workspace.scratch(0, "review").unwrap();
+        let source = dir.path().join("source.gcode");
+        std::fs::write(&source,b"; CHANGE_LAYER\nM83\n; FEATURE: Support\nG1 X10 E1\nG2 X0 I-5 J0 E1\nG1 Y2\nT1\nG1 X5 E1\n; CHANGE_LAYER\nG1 X6 E1").unwrap();
+        let mut request = review_request();
+        request.camera = Some(ReviewCamera {
+            azimuth: 0.,
+            elevation: 45.,
+            coloring: Coloring::Feature,
+        });
+        request.include_travel = true;
+        request.material = Some(0);
+        request.features = vec!["Support".into()];
+        render_before(
+            &source,
+            &request,
+            Some(&scratch),
+            &processing_limit(&request).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(scratch.path().join("source.lines")).unwrap(),
+            [0, 0, 0, 1, 1, 2, 0, 0, 0, 0]
+        );
     }
 
     #[test]
@@ -971,33 +1137,53 @@ mod tests {
         parser.line("M83", &request).unwrap();
         parser.line("G3 X3000 I1500 E1", &request).unwrap();
         assert!(parser.segments.len() > 20000);
-        parser.deadline = Some(Instant::now());
+        let mut limit = processing_limit(&request).unwrap();
+        parser.limit = Some(limit.clone());
+        drop(limit.cancellation.clone().drop_guard());
+        let error = parser.line("G3 X0 I-1500 E1", &request).unwrap_err();
+        assert!(error.to_string().contains("cancelled"));
+        limit = processing_limit(&request).unwrap();
+        limit.deadline = Instant::now();
+        parser.limit = Some(limit);
         let error = parser.line("G3 X0 I-1500 E1", &request).unwrap_err();
         assert!(error.to_string().contains("processing deadline"));
     }
 
     #[test]
+    fn segment_export_stops_before_writing_past_budget_or_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = printable_workspace::Workspace::open(Some(dir.path()), None).unwrap();
+        let scratch = workspace.scratch(0, "review").unwrap();
+        let expired = workspace.scratch(0, "review").unwrap();
+        let mut parser = Parser::new();
+        for line in ["; CHANGE_LAYER", "M83", "G1 X10 E1"] {
+            parser.line(line, &review_request()).unwrap();
+        }
+        let mut limit = processing_limit(&review_request()).unwrap();
+        limit.deadline = Instant::now();
+        let error = export_segments(&expired, &parser.segments, &limit).unwrap_err();
+        assert!(error.to_string().contains("processing deadline"));
+        workspace.configure_storage_budget(Some(1)).unwrap();
+        limit.deadline = Instant::now() + Duration::from_secs(30);
+        let error = export_segments(&scratch, &parser.segments, &limit).unwrap_err();
+        assert_eq!(error.code(), "storage_budget_exceeded");
+        for dir in [scratch, expired] {
+            let file = dir.open_file("segments.json").unwrap();
+            assert_eq!(file.metadata().unwrap().len(), 0);
+        }
+    }
+
+    #[test]
     fn review_processing_deadline_is_enforced_without_sleeping() {
         let source = tempfile::NamedTempFile::new().unwrap();
-        let error = render_before(source.path(), &review_request(), Instant::now()).unwrap_err();
+        let mut limit = processing_limit(&review_request()).unwrap();
+        limit.deadline = Instant::now();
+        let error = render_before(source.path(), &review_request(), None, &limit).unwrap_err();
         assert!(error.to_string().contains("processing deadline"));
     }
     #[test]
     fn review_tracks_relative_extrusion_resets_arcs_layers_and_features() {
-        let request = ReviewParams {
-            slice: SliceHandle {
-                project_id: "part".into(),
-                output_dir: "slice".into(),
-            },
-            toolpath: "plate_1.gcode".into(),
-            first_layer: 1,
-            last_layer: 1,
-            features: vec![],
-            material: None,
-            include_travel: false,
-            size: 128,
-            timeout_seconds: 30,
-        };
+        let request = review_request();
         let mut parser = Parser::new();
         for line in [
             "G90",

@@ -570,11 +570,61 @@ async fn completion_retains_source_and_rejects_duplicate_or_changed_review() {
         features: vec![],
         material: None,
         include_travel: false,
+        camera: Some(serde_json::from_value(json!({"azimuth":45,"elevation":45})).unwrap()),
+        export_segments: true,
         size: 128,
         timeout_seconds: 30,
     };
-    let reviewed = worker.review(request()).await.unwrap();
-    assert!(reviewed["segments"].as_u64().unwrap() > 0);
+    assert_eq!(
+        worker.review(request()).await.unwrap_err().code(),
+        "native_capture_unavailable"
+    );
+    let reviewed = worker
+        .review(review::ReviewParams {
+            camera: None,
+            ..request()
+        })
+        .await
+        .unwrap();
+    assert_eq!(reviewed["projection"], "top_xy");
+    std::fs::write(
+        directory.path().join("view.png"),
+        package::fixture::png(128, 128),
+    )
+    .unwrap();
+    write_program(
+        &worker.binary,
+        r#"#!/usr/bin/python3
+import json,pathlib,sys
+if '--help' in sys.argv:
+ print("OrcaSlicer-2.5.4 --slice --export-3mf --capture-workspace select_lines")
+ sys.exit()
+assert sys.argv[1]=='--capture-workspace' and sys.argv[3].endswith('.gcode')
+assert pathlib.Path("source.lines").read_bytes()==bytes([0,0,0,1])
+view=json.loads(pathlib.Path(sys.argv[2]).read_text())
+assert view['select_lines'] and view['coloring']=='feature'
+view.update(kind='native_orca_toolpaths',representation='gcode_extrusions',
+            engine=dict(name='OrcaSlicer',version='2.5.4',source_revision='fixture'),legend_rgb={'Outer wall':[10,20,30]})
+pathlib.Path('capture.json').write_text(json.dumps(view))
+pathlib.Path('capture.png').write_bytes(pathlib.Path(__file__).with_name('view.png').read_bytes())
+"#,
+    );
+    let native = worker.review(request()).await.unwrap();
+    assert_eq!(native["projection"], "orthographic");
+    assert_eq!(native["legend_rgb"]["Outer wall"], json!([10, 20, 30]));
+    assert_eq!(native["segment_sha256"], reviewed["segment_sha256"]);
+    let (_, bytes) = worker
+        .workspace
+        .read_artifact(reviewed["segment_file"]["path"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(reviewed["segment_sha256"], provenance::digest(&bytes));
+    let moves: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        moves.as_array().unwrap().len(),
+        reviewed["segments"].as_u64().unwrap() as usize
+    );
+    assert_eq!(moves[0]["layer"], 1);
+    assert_eq!(moves[0]["to"], json!([10.0, 0.0, 0.0]));
     let contract = crate::resources::contracts::read(
         "printable://contracts/slice/review",
         crate::tools::workflows::Availability::default(),

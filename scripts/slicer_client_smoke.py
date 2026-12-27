@@ -105,6 +105,17 @@ def run(client, output):
     if (hashlib.sha256(retained_image.read_bytes()).hexdigest() != reviewed["image"]["sha256"]
             or retained_image.read_bytes() != image.read_bytes()):
         raise ValueError("Retained toolpath preview does not match the reviewed image")
+    angled = call("slice", "review", {"slice": handle, "toolpath": toolpath,
+        "first_layer": 1, "last_layer": 1, "export_segments": True,
+        "camera": {"azimuth": 45, "elevation": 45}, "timeout_seconds": 120})
+    moves = output / "moves.json"
+    client.download(angled["segment_file"]["path"], moves)
+    data = moves.read_bytes()
+    if (angled["native"]["kind"] != "native_orca_toolpaths" or not angled["legend_rgb"]
+            or angled["source_sha256"] != review["source_sha256"]
+            or hashlib.sha256(data).hexdigest() != angled["segment_sha256"]
+            or len(json.loads(data)) != review["segments"]):
+        raise ValueError("Native preview and move export disagree with the reviewed toolpath")
     capture_params = {"project_id": project_id,
         "source": {"kind": "prepared", "output_dir": handle["output_dir"]},
         "camera": {"preset": "isometric"}, "width": 1200, "height": 800}

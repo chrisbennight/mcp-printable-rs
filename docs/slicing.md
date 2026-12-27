@@ -12,9 +12,11 @@ versions. OrcaSlicer can still reject project features it cannot process.
 
 ## Why Printable maintains an OrcaSlicer fork
 
-The packaged [OrcaSlicer fork release](https://github.com/chrisbennight/OrcaSlicer/releases/tag/local-2.5.4-9464172)
-adds `--capture-workspace`, the native engine action behind
-[`slice.capture`](#native-layout-capture). It opens a project or prepared
+The packaged [OrcaSlicer fork release](https://github.com/chrisbennight/OrcaSlicer/releases/tag/local-2.5.4-79d61e4)
+adds `--capture-workspace` for layout and toolpath images. With a camera,
+`slice.review` uses Orca’s predicted extrusion widths and heights to render
+selected moves from saved G-code under an isolated display, without reslicing.
+[`slice.capture`](#native-layout-capture) opens a project or prepared
 3MF under an isolated display and renders the requested Orca workspace view.
 The caller can select plates and objects, control the camera and replay the
 resolved view, and show or hide beds, plate identifiers, and Orca's estimated
@@ -302,8 +304,23 @@ processing budget.
 Completed artifacts include G-code and a `.gcode.3mf` package. Download them using
 the shared `artifact` workflow and verify their recorded hashes. `review` reads
 an exact G-code artifact from a completed slice, verifies its hash and renders a
-selected layer range as a PNG with retained metadata. These are actual toolpaths,
-not a Blender beauty render. The preview supports the implemented XY motion and
+selected layer range as a PNG with retained metadata. The default view is
+top-down. Add `"camera": {"azimuth": 45, "elevation": 45}` to `params` for
+Orca’s native orthographic view of the selected moves. Azimuth turns from −Y toward +X and
+elevation measures degrees above the bed (−90 to 90). Set `camera.coloring` to
+`feature` (default) or `filament` and read the returned `legend_rgb`. The native
+view requires `status.slicer.native_toolpath_capture`. Orca reads the verified
+G-code directly, with the same source lines selected as in the top view.
+Neither image verifies toolhead clearance.
+
+Add `"export_segments": true` to receive `segment_file.path` in the response.
+Before reusing the workspace file, compare its SHA-256 with `segment_sha256`
+in the retained review.
+The exported JSON array follows the same layer, feature, material and travel selection.
+Each move has `from` and `to` XYZ coordinates in millimeters, `layer`, `feature`,
+`material` and `travel`. Arcs use the top view’s sampled centerlines.
+
+The preview supports the implemented XY motion and
 arc commands; unsupported modes fail rather than yielding a misleading image.
 XYZ origin resets retain physical placement, while extruder resets remain
 independent. Excluded arcs update position without generating preview samples.

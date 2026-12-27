@@ -33,16 +33,16 @@
     },
     {
       "name": "OrcaSlicer",
-      "version": "local-2.5.4-9464172",
+      "version": "local-2.5.4-79d61e4",
       "roles": [
         "slicer"
       ],
       "license": "AGPL-3.0-only",
-      "source_url": "https://github.com/chrisbennight/OrcaSlicer/archive/9464172e6d7798cf6c7a141387b192884994584a.tar.gz",
-      "source_commit": "9464172e6d7798cf6c7a141387b192884994584a",
-      "binary_url": "https://github.com/chrisbennight/OrcaSlicer/releases/download/local-2.5.4-9464172/OrcaSlicer_Linux_AppImage_Ubuntu2404_local-2.5.4-9464172.AppImage",
-      "binary_sha256": "907d9f2163b550dd2525581046acf4712def13542245c5068ea731ca68eb7eda",
-      "source_sha256": "456838aa80ab38fe722bede8f4dd6577f75c311f7204e37ce98ad5b081622357",
+      "source_url": "https://github.com/chrisbennight/OrcaSlicer/archive/79d61e47701cf6517c4b1437a6a229a4140a6722.tar.gz",
+      "source_commit": "79d61e47701cf6517c4b1437a6a229a4140a6722",
+      "binary_url": "https://github.com/chrisbennight/OrcaSlicer/releases/download/local-2.5.4-79d61e4/OrcaSlicer_Linux_AppImage_Ubuntu2404_local-2.5.4-79d61e4.AppImage",
+      "binary_sha256": "8b6629e621cd36b6c570bba0d59a2518e4886133f6be9f6bf6f2488db9c17447",
+      "source_sha256": "c626a8615218a0f33c1078e8224216c6fab98180e1a4d335526f2778d8fc37bc",
       "recipe_paths": [
         "Dockerfile"
       ],

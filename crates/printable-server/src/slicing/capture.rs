@@ -318,80 +318,27 @@ impl SliceWorker {
         .await
         .map_err(|_| slice_error("capture input snapshot task failed"))??;
         limit.check()?;
-        let native_request = params.native_request();
-        let request_path = staging.path().join("view-request.json");
-        std::fs::write(&request_path, serde_json::to_vec(&native_request)?)?;
-        let mut command = Command::new(&self.binary);
-        command
-            .arg("--capture-workspace")
-            .arg(&request_path)
-            .arg(staging.path().join("source.3mf"))
-            .current_dir(staging.path())
-            .env_clear()
-            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-            .env("HOME", staging.path())
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-        command.as_std_mut().process_group(0);
-        staging.retain_for_command(command.as_std_mut())?;
-        let mut child = command.spawn()?;
-        let group = ProcessGroup(child.id().expect("spawned capture process"));
-        let stdout = child.stdout.take().expect("piped capture stdout");
-        let stderr = child.stderr.take().expect("piped capture stderr");
-        let out_task = tokio::spawn(read_log(stdout));
-        let err_task = tokio::spawn(read_log(stderr));
-        let status = child.wait().await?;
-        drop(group);
-        let stdout = out_task
-            .await
-            .map_err(|_| slice_error("capture stdout collection failed"))??;
-        let stderr = err_task
-            .await
-            .map_err(|_| slice_error("capture stderr collection failed"))??;
-        if !status.success() {
-            let diagnostics_path = projects::resolve(
-                &self.workspace,
-                &params.project_id,
-                &format!("observations/orca-failed-{}.json", random_hex_id()?),
-            )?;
-            self.workspace.write_generated_bytes(
-                &diagnostics_path,
-                &serde_json::to_vec(&json!({"stdout":stdout,"stderr":stderr}))?,
-                false,
-            )?;
-            if status.code() == Some(3) {
-                return Err(ToolError::NativeCaptureUnavailable(format!(
-                    "the graphics runtime cannot capture native layouts; inspect {diagnostics_path}"
-                )));
-            }
-            return Err(slice_error(&format!(
-                "native Orca capture failed ({status}); inspect {diagnostics_path}"
-            )));
-        }
+        let source_path = staging.path().join("source.3mf");
+        run_capture(
+            &self.binary,
+            &self.workspace,
+            &params.project_id,
+            &staging,
+            &source_path,
+            &params.native_request(),
+            None,
+        )
+        .await?;
         tokio::task::spawn_blocking(move || -> Result<CapturedLayout, ToolError> {
             limit.check()?;
-            let mut input = open_regular(&staging.path().join("source.3mf"))?;
-            if copy_and_hash(&mut input, &mut std::io::sink(), &limit)? != source_hash {
-                return Err(slice_error("native capture changed its input snapshot"));
-            }
-            let bytes = read_regular(&staging.path().join("capture.png"), &limit)?;
-            let validated = crate::tools::validate_png_reader(
-                &bytes,
-                u64::from(params.width),
-                u64::from(params.height),
-                std::io::BufReader::new(CheckedImageReader {
-                    inner: std::io::Cursor::new(bytes.as_slice()),
-                    limit: &limit,
-                }),
-            );
-            limit.check()?;
-            validated?;
-            let native: Value = serde_json::from_slice(&read_regular(
-                &staging.path().join("capture.json"),
+            let (bytes, native) = read_capture(
+                staging.path(),
+                &source_path,
+                &source_hash,
+                params.width,
+                params.height,
                 &limit,
-            )?)?;
+            )?;
             validate_native(&native, &params)?;
             let image_sha256 = copy_and_hash(
                 &mut std::io::Cursor::new(&bytes),
@@ -413,6 +360,114 @@ impl SliceWorker {
         .await
         .map_err(|_| slice_error("native capture validation task failed"))?
     }
+}
+
+pub(super) async fn run_capture(
+    binary: &Path,
+    workspace: &printable_workspace::Workspace,
+    project_id: &str,
+    staging: &printable_workspace::ManagedScratch,
+    source_path: &Path,
+    request: &Value,
+    source_lease: Option<printable_workspace::ChildLease>,
+) -> Result<(), ToolError> {
+    let request_path = staging.path().join("view-request.json");
+    std::fs::write(&request_path, serde_json::to_vec(request)?)?;
+    let mut command = Command::new(binary);
+    command
+        .arg("--capture-workspace")
+        .arg(&request_path)
+        .arg(source_path)
+        .current_dir(staging.path())
+        .env_clear()
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .env("HOME", staging.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    command.as_std_mut().process_group(0);
+    staging.retain_for_command(command.as_std_mut())?;
+    if let Some(lease) = source_lease {
+        lease.retain_for_command(command.as_std_mut())?;
+    }
+    let mut child = command.spawn()?;
+    let group = ProcessGroup(child.id().expect("spawned capture process"));
+    let stdout = child.stdout.take().expect("piped capture stdout");
+    let stderr = child.stderr.take().expect("piped capture stderr");
+    let out_task = tokio::spawn(read_log(stdout));
+    let err_task = tokio::spawn(read_log(stderr));
+    let status = child.wait().await?;
+    drop(group);
+    let stdout = out_task
+        .await
+        .map_err(|_| slice_error("capture stdout collection failed"))??;
+    let stderr = err_task
+        .await
+        .map_err(|_| slice_error("capture stderr collection failed"))??;
+    if !status.success() {
+        let diagnostics_path = projects::resolve(
+            workspace,
+            project_id,
+            &format!("observations/orca-failed-{}.json", random_hex_id()?),
+        )?;
+        workspace.write_generated_bytes(
+            &diagnostics_path,
+            &serde_json::to_vec(&json!({"stdout":stdout,"stderr":stderr}))?,
+            false,
+        )?;
+        if status.code() == Some(3) {
+            return Err(ToolError::NativeCaptureUnavailable(format!(
+                "the graphics runtime cannot capture native views; inspect {diagnostics_path}"
+            )));
+        }
+        return Err(slice_error(&format!(
+            "native Orca capture failed ({status}); inspect {diagnostics_path}"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn read_capture(
+    directory: &Path,
+    source_path: &Path,
+    source_hash: &str,
+    width: u32,
+    height: u32,
+    limit: &CaptureLimit,
+) -> Result<(Vec<u8>, Value), ToolError> {
+    let mut input = open_regular(source_path)?;
+    if copy_and_hash(&mut input, &mut std::io::sink(), limit)? != source_hash {
+        return Err(slice_error("native capture changed its input snapshot"));
+    }
+    let bytes = read_regular(&directory.join("capture.png"), limit)?;
+    let validated = crate::tools::validate_png_reader(
+        &bytes,
+        u64::from(width),
+        u64::from(height),
+        std::io::BufReader::new(CheckedImageReader {
+            inner: std::io::Cursor::new(bytes.as_slice()),
+            limit,
+        }),
+    );
+    limit.check()?;
+    validated?;
+    let native: Value =
+        serde_json::from_slice(&read_regular(&directory.join("capture.json"), limit)?)?;
+    if native["format_version"] != 1
+        || native["engine"]["name"] != "OrcaSlicer"
+        || native["engine"]["version"] != super::ENGINE_VERSION
+        || native["engine"]["source_revision"]
+            .as_str()
+            .is_none_or(str::is_empty)
+        || native["width"] != width
+        || native["height"] != height
+    {
+        return Err(slice_error(
+            "native capture returned inconsistent engine or image metadata",
+        ));
+    }
+    Ok((bytes, native))
 }
 
 struct CapturedLayout {
@@ -527,17 +582,9 @@ impl std::io::Seek for CheckedImageReader<'_> {
 }
 
 fn validate_native(native: &Value, params: &CaptureParams) -> Result<(), ToolError> {
-    if native["format_version"] != 1
-        || native["kind"] != "native_orca_layout"
+    if native["kind"] != "native_orca_layout"
         || native["representation"] != "model_placement"
         || native["prime_towers"] != "native_estimated"
-        || native["engine"]["name"] != "OrcaSlicer"
-        || native["engine"]["version"] != super::ENGINE_VERSION
-        || native["engine"]["source_revision"]
-            .as_str()
-            .is_none_or(str::is_empty)
-        || native["width"] != params.width
-        || native["height"] != params.height
         || native["visibility"] != json!(params.visibility)
         || native["objects"] != json!(params.objects)
         || native["camera"]["projection"] != json!(params.camera.projection)

@@ -1,7 +1,7 @@
 {
  "engine": "OrcaSlicer",
  "engine_version": "2.5.4",
- "source_revision": "9464172e6d7798cf6c7a141387b192884994584a",
+ "source_revision": "79d61e47701cf6517c4b1437a6a229a4140a6722",
  "printer": [
   "adaptive_bed_mesh_margin",
   "auxiliary_fan",

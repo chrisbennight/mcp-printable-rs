@@ -1014,7 +1014,7 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "slice",
-        description: "Prepare STL/3MF prints on an explicit build surface. inspect_layout reports source solids. cancel stops work; review shows toolpaths; capture shows model placement and estimated towers; compare retains objectives and evidence for completed candidates. Discover profiles and settings and follow progress with slice_read; load prepare-fdm-print with skill.get before choosing settings. Preparation flags supported collisions; missing clearance stays unresolved. Actions never start a print. Inspect retained state before retrying.",
+        description: "Prepare STL/3MF prints on an explicit build surface. inspect_layout reports source solids. cancel stops work; review shows angled toolpaths and can export moves for blender_execute; capture shows model placement and estimated towers; compare retains objectives and evidence for completed candidates. Discover profiles and settings and follow progress with slice_read; load prepare-fdm-print with skill.get before choosing settings. Preparation flags supported collisions; missing clearance stays unresolved. Actions never start a print. Inspect retained state before retrying.",
         schema: workflow_schema_of::<crate::slicing::SliceTool>,
         annotations: write_annotations,
     },
