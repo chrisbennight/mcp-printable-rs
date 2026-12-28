@@ -1070,7 +1070,7 @@ mod tests {
     const DESCRIPTION_BUDGET: usize = 600;
     /// Bytes of every advertised tool entry together: names, descriptions,
     /// annotations and schemas.
-    const CATALOG_BUDGET: usize = 209_273;
+    const CATALOG_BUDGET: usize = 209_211;
 
     #[test]
     fn advertised_contracts_stay_within_their_size_budgets() {
