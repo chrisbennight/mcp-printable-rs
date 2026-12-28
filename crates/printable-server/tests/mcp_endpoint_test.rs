@@ -710,10 +710,32 @@ async fn gateway_artifacts_use_private_references_and_relay_metadata() {
     let tmp = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let store = axum::Router::new().route(
-        "/{*key}",
-        axum::routing::put(|| async {}).get(|| async { "solid" }),
-    );
+    type Store =
+        std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, axum::body::Bytes>>>;
+    use axum::extract::{Path as Key, State};
+    let store =
+        axum::Router::new()
+            .route(
+                "/{*key}",
+                axum::routing::put(
+                    |State(store): State<Store>,
+                     Key(key): Key<String>,
+                     bytes: axum::body::Bytes| async move {
+                        store.lock().unwrap().insert(key, bytes);
+                    },
+                )
+                .get(
+                    |State(store): State<Store>, Key(key): Key<String>| async move {
+                        store
+                            .lock()
+                            .unwrap()
+                            .get(&key)
+                            .cloned()
+                            .ok_or(axum::http::StatusCode::NOT_FOUND)
+                    },
+                ),
+            )
+            .with_state(Store::default());
     let task = tokio::spawn(async move { axum::serve(listener, store).await.unwrap() });
     let token = "1".repeat(64);
     let config = |bearer: &str| {
@@ -781,6 +803,17 @@ async fn gateway_artifacts_use_private_references_and_relay_metadata() {
     )
     .await;
     assert_eq!(upload["_meta"]["transfer"]["method"], "PUT");
+    let put = async |grant: &Value, body: &'static str| {
+        http.put(grant["url"].as_str().unwrap())
+            .header("content-type", "application/octet-stream")
+            .body(body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    };
+    put(&upload["structuredContent"]["upload"], "solid").await;
     let ingest = json!({"path":"part.stl","file":upload["structuredContent"]["file"]});
     assert_eq!(
         call("b", "ingest_s3", ingest.clone()).await["isError"],
@@ -838,7 +871,17 @@ async fn gateway_artifacts_use_private_references_and_relay_metadata() {
             .get("error")
             .is_some()
     );
-    let confirmed = negotiated("a", "prepare_upload", args, state).await;
+    let missing = negotiated("a", "prepare_upload", args.clone(), state.clone()).await;
+    assert_eq!(missing["result"]["isError"], true);
+    put(target, "wrong").await;
+    assert_eq!(
+        negotiated("a", "prepare_upload", args.clone(), state.clone()).await["result"]["isError"],
+        true
+    );
+    put(target, "solid").await;
+    let mut reordered = args;
+    reordered.sort_all_objects();
+    let confirmed = negotiated("a", "prepare_upload", reordered, state).await;
     assert_eq!(confirmed["result"]["structuredContent"]["file"]["size"], 5);
     let mut get = negotiated(
         "a",

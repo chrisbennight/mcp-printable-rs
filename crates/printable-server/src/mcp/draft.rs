@@ -28,11 +28,27 @@ pub fn supports(meta: &RequestMetaObject, direction: &str) -> bool {
             })
 }
 
-pub fn schema() -> Value {
+pub fn adapt(schema: &mut serde_json::Map<String, Value>) {
+    if let Some(properties) = schema.get_mut("properties") {
+        let action = &properties["action"];
+        if action["const"] == "prepare_upload" || action["enum"][0] == "prepare_upload" {
+            properties["params"] = upload_schema();
+        }
+    }
+    for key in ["oneOf", "anyOf"] {
+        if let Some(variants) = schema.get_mut(key).and_then(Value::as_array_mut) {
+            for variant in variants.iter_mut().filter_map(Value::as_object_mut) {
+                adapt(variant);
+            }
+        }
+    }
+}
+
+fn upload_schema() -> Value {
     json!({"type":"object","required":["file"],"additionalProperties":false,"properties":{
         "file":{"type":"object","x-mcp-file":{},"required":["id","name","mimeType","size","digest"],"additionalProperties":false,
             "properties":{"id":{"type":"string","minLength":1,"maxLength":128},"name":{"type":"string"},
-            "mimeType":{"type":"string"},"size":{"type":"integer","minimum":1},
+            "mimeType":{"type":"string"},"size":{"type":"integer","minimum":0},
             "digest":{"type":"object","required":["algorithm","value"],"properties":{"algorithm":{"const":"sha-256"},"value":{"type":"string"}}}}}}})
 }
 
@@ -89,7 +105,7 @@ impl Upload {
             .ok_or_else(invalid)?;
         let size = file["size"]
             .as_f64()
-            .filter(|n| n.fract() == 0.0 && (1.0..=9_007_199_254_740_991.0).contains(n))
+            .filter(|n| n.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(n))
             .ok_or_else(invalid)? as u64;
         let digest = &file["digest"];
         let hash = URL_SAFE_NO_PAD
@@ -104,6 +120,7 @@ impl Upload {
         }
         let mut normalized = args.clone();
         normalized["file"]["size"] = json!(size);
+        normalized.sort_all_objects();
         let binding =
             serde_json::to_vec(&(owner, "prepare_upload", normalized)).map_err(|_| invalid())?;
         let sha256: String = hash.iter().map(|b| format!("{b:02x}")).collect();

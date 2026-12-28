@@ -706,19 +706,7 @@ impl ServerHandler for PrintableServer {
             && draft::supports(&context.meta, "upload")
             && let Some(tool) = tools.iter_mut().find(|t| t.name == "artifact")
         {
-            let schema = Arc::make_mut(&mut tool.input_schema);
-            for key in ["oneOf", "anyOf"] {
-                if let Some(variants) = schema.get_mut(key).and_then(Value::as_array_mut) {
-                    for v in variants {
-                        let action = &v["properties"]["action"];
-                        if action["const"] == "prepare_upload"
-                            || action["enum"][0] == "prepare_upload"
-                        {
-                            v["properties"]["params"] = draft::schema();
-                        }
-                    }
-                }
-            }
+            draft::adapt(Arc::make_mut(&mut tool.input_schema));
         }
         Ok(ListToolsResult::with_all_items(tools))
     }
@@ -775,10 +763,9 @@ impl ServerHandler for PrintableServer {
                             .as_ref()
                             .ok_or_else(draft::invalid)?
                             .for_subject(owner);
-                        storage
-                            .confirm(&reference)
-                            .await
-                            .map_err(|_| draft::invalid())?;
+                        if let Err(error) = storage.confirm(&reference).await {
+                            return Ok(error_result(&params.name, &error).into());
+                        }
                         return Ok(CallToolResult::structured(
                             serde_json::json!({"file":reference}),
                         )
@@ -898,9 +885,16 @@ impl ServerHandler for PrintableServer {
     async fn read_resource(
         &self,
         params: ReadResourceRequestParams,
-        _ctx: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
-        if let Some(contract) = resources::contracts::read(&params.uri, self.availability()) {
+        if let Some(mut contract) = resources::contracts::read(&params.uri, self.availability()) {
+            if self.agw
+                && draft::supports(&ctx.meta, "upload")
+                && contract["tool"] == "artifact"
+                && let Some(schema) = contract["inputSchema"].as_object_mut()
+            {
+                draft::adapt(schema);
+            }
             return Ok(ReadResourceResponse::from(ReadResourceResult::new(vec![
                 ResourceContents::text(contract.to_string(), params.uri)
                     .with_mime_type("application/json"),
