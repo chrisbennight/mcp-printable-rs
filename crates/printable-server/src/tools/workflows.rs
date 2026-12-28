@@ -1202,13 +1202,13 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "artifact",
-        description: "Change workspace files: write small files, ingest an original uploaded file URI, upload in chunks, publish immutable files and clean up storage. When S3 is configured use prepare_upload, ingest_s3, publish_s3 and prepare_download. For gateway uploads use ingest without splitting or repackaging the file; completed uploads are not retained or replayed. Recover a lost response by inspecting the known destination with artifact_read and comparing its size and hash. Writes and chunks accept at most 1 MiB decoded; publish video for delivery.",
+        description: "Write files and clean up shared storage. S3 transfers use prepare_upload, ingest_s3, publish_s3 and prepare_download. On /agw/mcp use only S3 for transfers. The trusted client consumes result._meta.transfer privately. Only /mcp supports native ingest of an original file URI, publish and chunked uploads. Completed native uploads cannot be replayed. After a lost response compare size and hash at the destination with artifact_read. Writes and chunks accept up to 1 MiB decoded.",
         schema: workflow_schema_of::<ArtifactRequest>,
         annotations: write_annotations,
     },
     ToolDef {
         name: "artifact_read",
-        description: "Read workspace files without changing anything: stat, list and read small files, inspect unfinished transfers with transfer_status, and report storage usage or preview a cleanup. The status tool reports incoming-file limits separately from inline limits. Use artifact to write, ingest, publish or clean up.",
+        description: "Read workspace files without changing anything: stat, list and read small files, report storage usage or preview a cleanup. Only /mcp supports transfer_status for native uploads. The status tool reports incoming-file limits separately from inline limits. Use artifact to write, ingest, publish or clean up.",
         schema: workflow_schema_of::<ArtifactReadRequest>,
         annotations: read_only_idempotent,
     },

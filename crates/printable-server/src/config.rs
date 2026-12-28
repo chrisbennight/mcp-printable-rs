@@ -101,6 +101,7 @@ pub struct Settings {
     pub file_upload_max_staged: usize,
     /// Shared bearer required on every MCP transport request.
     pub mcp_bearer: BearerSecret,
+    pub agw_bearer: Option<BearerSecret>,
     /// Hostnames accepted in the `Host` header for `/mcp` (the transport's
     /// DNS-rebinding guard). The default covers loopback only; a container
     /// deployment must add its service DNS name.
@@ -140,6 +141,8 @@ pub enum SettingsError {
     FileUploadCapacityInvalid,
     #[error("invalid or incomplete PRINTABLE_S3 configuration")]
     InvalidS3,
+    #[error("PRINTABLE_AGW_BEARER requires S3 and a distinct 64-character lowercase hex bearer")]
+    InvalidAgw,
     #[error("PRINTABLE_MCP_BEARER is required")]
     McpBearerMissing,
     #[error("PRINTABLE_MCP_BEARER must contain exactly 64 lowercase hexadecimal characters")]
@@ -217,6 +220,16 @@ impl Settings {
         if web.is_some() && workspace_root.is_none() {
             return Err(SettingsError::WebRequiresWorkspace);
         }
+        let mcp_bearer = mcp_bearer(&get)?;
+        let s3 = crate::s3::Storage::configure(&get)?;
+        let agw_bearer = nonempty(&get, "PRINTABLE_AGW_BEARER")
+            .map(|value| {
+                if s3.is_none() || mcp_bearer.matches(&value) {
+                    return Err(SettingsError::InvalidAgw);
+                }
+                BearerSecret::parse(value).map_err(|_| SettingsError::InvalidAgw)
+            })
+            .transpose()?;
         Ok(Self {
             http_host: present_or(&get, "PRINTABLE_HTTP_HOST", DEFAULT_HTTP_HOST),
             http_port: port(&get, "PRINTABLE_HTTP_PORT", DEFAULT_HTTP_PORT)?,
@@ -243,10 +256,11 @@ impl Settings {
             render_job_queue_depth: render_job_queue_depth(&get)?,
             geometry_worker_bin: nonempty(&get, "PRINTABLE_GEOMETRY_WORKER_BIN").map(PathBuf::from),
             geometry_worker_memory_bytes: geometry_worker_memory_bytes(&get)?,
-            s3: crate::s3::Storage::configure(&get)?,
+            s3,
             file_upload_max_bytes: file_upload_max_bytes(&get)?,
             file_upload_max_staged: file_upload_max_staged(&get)?,
-            mcp_bearer: mcp_bearer(&get)?,
+            mcp_bearer,
+            agw_bearer,
             allowed_hosts: allowed_hosts(nonempty(&get, "PRINTABLE_ALLOWED_HOSTS")),
             allowed_origins: allowed_origins(nonempty(&get, "PRINTABLE_ALLOWED_ORIGINS"))?,
             download_base_url: download_base_url(nonempty(&get, "PRINTABLE_DOWNLOAD_BASE_URL"))?,

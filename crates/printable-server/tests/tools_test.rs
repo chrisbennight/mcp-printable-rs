@@ -554,6 +554,7 @@ fn settings(blender_host: &str, blender_port: u16) -> Settings {
         geometry_worker_memory_bytes: 1024 * 1024 * 1024,
         file_upload_max_bytes: 1024 * 1024 * 1024,
         s3: None,
+        agw_bearer: None,
         file_upload_max_staged: 20,
         mcp_bearer: BearerSecret::parse(
             concat!(

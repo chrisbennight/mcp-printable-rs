@@ -72,6 +72,7 @@ fn test_settings(blender_port: u16) -> Settings {
         geometry_worker_memory_bytes: 1024 * 1024 * 1024,
         file_upload_max_bytes: 1024 * 1024 * 1024,
         s3: None,
+        agw_bearer: None,
         file_upload_max_staged: 20,
         mcp_bearer: BearerSecret::parse(TEST_MCP_BEARER.to_string()).expect("test bearer is valid"),
         allowed_hosts: vec!["127.0.0.1".to_string(), "localhost".to_string()],
@@ -702,6 +703,95 @@ async fn readyz_reports_native_capabilities_independently() {
     assert!(!body.to_string().contains("2.8.0"));
     server.shutdown().await;
     worker.abort();
+}
+
+#[tokio::test]
+async fn gateway_artifacts_use_private_references_and_relay_metadata() {
+    let tmp = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let store = axum::Router::new().route(
+        "/{*key}",
+        axum::routing::put(|| async {}).get(|| async { "solid" }),
+    );
+    let task = tokio::spawn(async move { axum::serve(listener, store).await.unwrap() });
+    let token = "1".repeat(64);
+    let config = |bearer: &str| {
+        Settings::from_lookup(|key| match key {
+            "PRINTABLE_MCP_BEARER" => Some(TEST_MCP_BEARER.into()),
+            "PRINTABLE_AGW_BEARER" => Some(bearer.into()),
+            "PRINTABLE_WORKSPACE_ROOT" => Some(tmp.path().display().to_string()),
+            "PRINTABLE_S3_ENDPOINT" => Some(endpoint.clone()),
+            "PRINTABLE_S3_BUCKET"
+            | "PRINTABLE_S3_REGION"
+            | "PRINTABLE_S3_PREFIX"
+            | "PRINTABLE_S3_ACCESS_KEY_ID"
+            | "PRINTABLE_S3_SECRET_ACCESS_KEY" => Some("fixture".into()),
+            _ => None,
+        })
+    };
+    assert!(config(TEST_MCP_BEARER).is_err());
+    let server = start_with_settings(config(&token).unwrap()).await;
+    let url = format!("{}/agw/mcp", server.base);
+    let http = reqwest::Client::new();
+    let request = |bearer: &str| {
+        http.post(&url)
+            .bearer_auth(bearer)
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", protocol_version())
+    };
+    for denied in [
+        request(TEST_MCP_BEARER).header("x-forwarded-user", "a"),
+        request(&token),
+        request(&token)
+            .header("x-forwarded-user", "a")
+            .header("x-forwarded-user", "b"),
+    ] {
+        assert_eq!(denied.send().await.unwrap().status().as_u16(), 401);
+    }
+    let call = async |user: &str, action: &str, params: Value| {
+        let response = request(&token)
+            .header("x-forwarded-user", user)
+            .json(
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                "name":"artifact","arguments":{"action":action,"params":params}}}),
+            )
+            .send()
+            .await
+            .unwrap();
+        let result = rpc_result(response).await;
+        for key in ["content", "structuredContent"] {
+            assert!(!result[key].to_string().contains("X-Amz-Signature"));
+        }
+        result
+    };
+    let upload = call(
+        "a",
+        "prepare_upload",
+        json!({"name":"part.stl","size":5,"sha256":"4b3d4a0dd732f791ca897e95488b5d63caf128d8691b6f5bbc54f866b9b97054"}),
+    )
+    .await;
+    assert_eq!(upload["_meta"]["transfer"]["method"], "PUT");
+    let ingest = json!({"path":"part.stl","file":upload["structuredContent"]["file"]});
+    assert_eq!(
+        call("b", "ingest_s3", ingest.clone()).await["isError"],
+        true
+    );
+    assert_eq!(call("a", "ingest_s3", ingest).await["isError"], false);
+    let published = call("a", "publish_s3", json!({"path":"part.stl"})).await;
+    let file = published["structuredContent"].clone();
+    assert_eq!(
+        call("b", "prepare_download", file.clone()).await["isError"],
+        true
+    );
+    let download = call("a", "prepare_download", file).await;
+    assert_eq!(download["_meta"]["transfer"]["method"], "GET");
+    assert_eq!(
+        call("b", "publish_s3", json!({"path":"part.stl"})).await["isError"],
+        false
+    );
+    server.shutdown().await;
+    task.abort();
 }
 
 #[tokio::test]
