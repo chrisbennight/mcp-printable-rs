@@ -1202,7 +1202,7 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "artifact",
-        description: "Write files and clean up shared storage. S3 transfers use prepare_upload, ingest_s3, publish_s3 and prepare_download. On /agw/mcp use only S3 for transfers. The trusted client consumes result._meta.transfer privately. Only /mcp supports native ingest of an original file URI, publish and chunked uploads. Completed native uploads cannot be replayed. After a lost response compare size and hash at the destination with artifact_read. Writes and chunks accept up to 1 MiB decoded.",
+        description: "Write files and clean up shared storage. S3 transfers use prepare_upload, ingest_s3, publish_s3 and prepare_download. On /agw/mcp use only S3 for transfers. Use file metadata or upload/download. Keep links private. Only /mcp supports native ingest of an original file URI, publish and chunked uploads. Completed native uploads cannot be replayed. After a lost response compare size and hash at the destination with artifact_read. Writes and chunks accept up to 1 MiB decoded.",
         schema: workflow_schema_of::<ArtifactRequest>,
         annotations: write_annotations,
     },

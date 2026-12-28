@@ -710,10 +710,32 @@ async fn gateway_artifacts_use_private_references_and_relay_metadata() {
     let tmp = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let store = axum::Router::new().route(
-        "/{*key}",
-        axum::routing::put(|| async {}).get(|| async { "solid" }),
-    );
+    type Store =
+        std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, axum::body::Bytes>>>;
+    use axum::extract::{Path as Key, State};
+    let store =
+        axum::Router::new()
+            .route(
+                "/{*key}",
+                axum::routing::put(
+                    |State(store): State<Store>,
+                     Key(key): Key<String>,
+                     bytes: axum::body::Bytes| async move {
+                        store.lock().unwrap().insert(key, bytes);
+                    },
+                )
+                .get(
+                    |State(store): State<Store>, Key(key): Key<String>| async move {
+                        store
+                            .lock()
+                            .unwrap()
+                            .get(&key)
+                            .cloned()
+                            .ok_or(axum::http::StatusCode::NOT_FOUND)
+                    },
+                ),
+            )
+            .with_state(Store::default());
     let task = tokio::spawn(async move { axum::serve(listener, store).await.unwrap() });
     let token = "1".repeat(64);
     let config = |bearer: &str| {
@@ -760,8 +782,17 @@ async fn gateway_artifacts_use_private_references_and_relay_metadata() {
             .await
             .unwrap();
         let result = rpc_result(response).await;
-        for key in ["content", "structuredContent"] {
-            assert!(!result[key].to_string().contains("X-Amz-Signature"));
+        if let Some(grant) = result["_meta"].get("transfer") {
+            let key = if action == "prepare_upload" {
+                "upload"
+            } else {
+                "download"
+            };
+            assert_eq!(&result["structuredContent"][key], grant);
+            assert_eq!(
+                result["content"][0]["text"],
+                result["structuredContent"].to_string()
+            );
         }
         result
     };
@@ -772,6 +803,17 @@ async fn gateway_artifacts_use_private_references_and_relay_metadata() {
     )
     .await;
     assert_eq!(upload["_meta"]["transfer"]["method"], "PUT");
+    let put = async |grant: &Value, body: &'static str| {
+        http.put(grant["url"].as_str().unwrap())
+            .header("content-type", "application/octet-stream")
+            .body(body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    };
+    put(&upload["structuredContent"]["upload"], "solid").await;
     let ingest = json!({"path":"part.stl","file":upload["structuredContent"]["file"]});
     assert_eq!(
         call("b", "ingest_s3", ingest.clone()).await["isError"],
@@ -786,6 +828,86 @@ async fn gateway_artifacts_use_private_references_and_relay_metadata() {
     );
     let download = call("a", "prepare_download", file).await;
     assert_eq!(download["_meta"]["transfer"]["method"], "GET");
+    const FILES: &str = "io.modelcontextprotocol/files";
+    let negotiated =
+        async |user: &str, action: &str, args: Value, state: Value, direction: &str| {
+            let name = "artifact";
+            let args = json!({"action":action,"params":args});
+            let mut params = json!({"name":name,"arguments":args,"_meta":{
+"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+"io.modelcontextprotocol/clientInfo":{"name":"fixture","version":"1"},
+"io.modelcontextprotocol/clientCapabilities":{"extensions":{(FILES):{(direction):{}}}}}});
+            let id = if state.is_null() {
+                1
+            } else {
+                params["requestState"] = state;
+                2
+            };
+            let message = json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":params});
+            http.post(&url)
+                .bearer_auth(&token)
+                .header("x-forwarded-user", user)
+                .header("accept", "application/json, text/event-stream")
+                .header("mcp-protocol-version", "2026-07-28")
+                .header("mcp-method", "tools/call")
+                .header("mcp-name", name)
+                .json(&message)
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        };
+    let args = json!({"file":{"id":"src","name":"part.stl","mimeType":"application/octet-stream","size":5,"digest":{"algorithm":"sha-256","value":"Sz1KDdcy95HKiX6VSItdY8rxKNhpG29bvFT4Zrm5cFQ"}}});
+    let mut first = negotiated("a", "prepare_upload", args.clone(), Value::Null, "upload").await;
+    let meta = first["result"]["_meta"].take();
+    let target = &meta[FILES]["uploads"][0];
+    assert!(!first.to_string().contains("X-Amz-"));
+    assert_eq!(target["fileId"], "src");
+    assert!(target["headers"].get("content-length").is_none());
+
+    let state = first["result"]["requestState"].clone();
+    assert!(
+        negotiated("b", "prepare_upload", args.clone(), state.clone(), "upload")
+            .await
+            .get("error")
+            .is_some()
+    );
+    let missing = negotiated("a", "prepare_upload", args.clone(), state.clone(), "upload").await;
+    assert_eq!(missing["result"]["isError"], true);
+    put(target, "wrong").await;
+    assert_eq!(
+        negotiated("a", "prepare_upload", args.clone(), state.clone(), "upload").await["result"]["isError"],
+        true
+    );
+    put(target, "solid").await;
+    let mut reordered = args;
+    reordered.sort_all_objects();
+    let confirmed = negotiated("a", "prepare_upload", reordered, state, "upload").await;
+    assert_eq!(confirmed["result"]["structuredContent"]["file"]["size"], 5);
+    let request = published["structuredContent"].clone();
+    let fallback = negotiated(
+        "a",
+        "prepare_download",
+        request.clone(),
+        Value::Null,
+        "upload",
+    )
+    .await;
+    assert!(fallback["result"]["structuredContent"]["download"]["url"].is_string());
+    let mut get = negotiated(
+        "a",
+        "prepare_download",
+        request.clone(),
+        Value::Null,
+        "download",
+    )
+    .await;
+    assert_eq!(get["result"]["structuredContent"], request);
+    assert_eq!(get["result"]["_meta"][FILES]["downloads"][0]["size"], 5);
+    get["result"]["_meta"] = Value::Null;
+    assert!(!get.to_string().contains("X-Amz-"));
     assert_eq!(
         call("b", "publish_s3", json!({"path":"part.stl"})).await["isError"],
         false

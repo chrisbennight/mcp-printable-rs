@@ -5,6 +5,7 @@
 //! so tests can drive them directly. Resources are served from
 //! [`crate::resources`].
 
+mod draft;
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -323,7 +324,7 @@ impl PrintableServer {
             }
             .await;
             return Ok(match result {
-                Ok(mut value) => {
+                Ok(value) => {
                     if self.agw && matches!(operation, "s3_prepare_upload" | "s3_prepare_download")
                     {
                         let key = if operation == "s3_prepare_upload" {
@@ -331,15 +332,13 @@ impl PrintableServer {
                         } else {
                             "download"
                         };
-                        let mut result = CallToolResult::success(vec![ContentBlock::text(
-                            "Transfer prepared for the trusted client.",
-                        )]);
+                        let mut result =
+                            CallToolResult::success(vec![ContentBlock::text(value.to_string())]);
                         result.meta = Some(rmcp::model::MetaObject(Map::from_iter([(
                             "transfer".into(),
-                            value[key].take(),
+                            value[key].clone(),
                         )])));
-                        result.structured_content =
-                            Some(serde_json::json!({"file": value["file"]}));
+                        result.structured_content = Some(value);
                         return Ok(result);
                     }
                     let text = match operation {
@@ -676,12 +675,40 @@ impl ServerHandler for PrintableServer {
         Ok(())
     }
 
+    async fn discover(
+        &self,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::DiscoverResult, McpError> {
+        let mut info = self.get_info();
+        if self.agw {
+            info.capabilities
+                .extensions
+                .get_or_insert_with(Default::default)
+                .insert(
+                    draft::FILES.to_string(),
+                    [("upload".to_string(), serde_json::json!({}))]
+                        .into_iter()
+                        .collect(),
+                );
+        }
+        Ok(rmcp::model::DiscoverResult::from_server_info(
+            self.supported_protocol_versions().into_owned(),
+            info,
+        ))
+    }
     async fn list_tools(
         &self,
         _params: Option<PaginatedRequestParams>,
-        _ctx: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        Ok(self.list_tools_payload())
+        let mut tools = self.list_tools_payload().tools;
+        if self.agw
+            && draft::supports(&context.meta, "upload")
+            && let Some(tool) = tools.iter_mut().find(|t| t.name == "artifact")
+        {
+            draft::adapt(Arc::make_mut(&mut tool.input_schema));
+        }
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     async fn call_tool(
@@ -712,10 +739,61 @@ impl ServerHandler for PrintableServer {
         // before its effect once the client cancels the call.
         tokio::spawn(tools::REQUEST_CANCELLATION.scope(cancellation, async move {
             let _permit = permit;
-            server
+            let mut params = params;
+            let mut upload = None;
+            let mut download = false;
+            if let Some(owner) = subject.as_deref()
+                && params.name == "artifact"
+                && let Some(args) = params.arguments.as_mut()
+            {
+                let action = args.get("action").and_then(Value::as_str);
+                download =
+                    action == Some("prepare_download") && draft::supports(&ctx.meta, "download");
+                if action == Some("prepare_upload") && draft::supports(&ctx.meta, "upload") {
+                    if args.len() != 2 {
+                        return Err(draft::invalid());
+                    }
+                    let body = args.get_mut("params").ok_or_else(draft::invalid)?;
+                    let file = draft::Upload::parse(owner, body)?;
+                    if let Some(state) = params.request_state.take() {
+                        let reference = file.resume(&state)?;
+                        let storage = server
+                            .settings
+                            .s3
+                            .as_ref()
+                            .ok_or_else(draft::invalid)?
+                            .for_subject(owner);
+                        if let Err(error) = storage.confirm(&reference).await {
+                            return Ok(error_result(&params.name, &error).into());
+                        }
+                        return Ok(CallToolResult::structured(
+                            serde_json::json!({"file":reference}),
+                        )
+                        .into());
+                    }
+                    *body = file.args.clone();
+                    upload = Some(file);
+                }
+            }
+            if params.request_state.is_some() {
+                return Err(draft::invalid());
+            }
+            // Estimate expiry conservatively from before signing.
+            let started = std::time::SystemTime::now();
+            let result = server
                 .invoke_with_subject(params, subject.as_deref())
-                .await
-                .map(CallToolResponse::from)
+                .await?;
+            if result.is_error != Some(true)
+                && let Some(value) = &result.structured_content
+            {
+                if let Some(file) = upload {
+                    return file.begin(value, started);
+                }
+                if download {
+                    return Ok(draft::download(value, started).into());
+                }
+            }
+            Ok(result.into())
         }))
         .await
         .map_err(|_| McpError::internal_error("tool task did not complete", None))?
@@ -809,9 +887,16 @@ impl ServerHandler for PrintableServer {
     async fn read_resource(
         &self,
         params: ReadResourceRequestParams,
-        _ctx: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
-        if let Some(contract) = resources::contracts::read(&params.uri, self.availability()) {
+        if let Some(mut contract) = resources::contracts::read(&params.uri, self.availability()) {
+            if self.agw
+                && draft::supports(&ctx.meta, "upload")
+                && contract["tool"] == "artifact"
+                && let Some(schema) = contract["inputSchema"].as_object_mut()
+            {
+                draft::adapt(schema);
+            }
             return Ok(ReadResourceResponse::from(ReadResourceResult::new(vec![
                 ResourceContents::text(contract.to_string(), params.uri)
                     .with_mime_type("application/json"),
@@ -1070,7 +1155,7 @@ mod tests {
     const DESCRIPTION_BUDGET: usize = 600;
     /// Bytes of every advertised tool entry together: names, descriptions,
     /// annotations and schemas.
-    const CATALOG_BUDGET: usize = 209_211;
+    const CATALOG_BUDGET: usize = 209_208;
 
     #[test]
     fn advertised_contracts_stay_within_their_size_budgets() {
