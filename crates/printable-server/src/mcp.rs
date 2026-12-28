@@ -55,6 +55,7 @@ const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
 /// `Workspace` and `BlenderClient` are not themselves `Clone`.
 #[derive(Clone)]
 pub struct PrintableServer {
+    agw: bool,
     workspace: Arc<Workspace>,
     /// Chunked-upload registry, shared across sessions so its concurrency and
     /// size bounds protect the whole process (see [`crate::upload`]).
@@ -95,6 +96,7 @@ impl PrintableServer {
         ));
         settings.project_index.set_renderer(&jobs);
         Self {
+            agw: false,
             published_files: Arc::new(PublishedFiles::new(Arc::clone(&workspace))),
             incoming_files: Arc::new(IncomingFiles::with_capacity(
                 Arc::clone(&workspace),
@@ -108,6 +110,11 @@ impl PrintableServer {
             scad,
             jobs,
         }
+    }
+
+    pub(crate) fn with_gateway(mut self, agw: bool) -> Self {
+        self.agw = agw;
+        self
     }
 
     pub(crate) fn incoming_files(&self) -> Arc<IncomingFiles> {
@@ -199,6 +206,14 @@ impl PrintableServer {
         &self,
         params: CallToolRequestParams,
     ) -> Result<CallToolResult, McpError> {
+        self.invoke_with_subject(params, None).await
+    }
+
+    async fn invoke_with_subject(
+        &self,
+        params: CallToolRequestParams,
+        subject: Option<&str>,
+    ) -> Result<CallToolResult, McpError> {
         let Some(advertised) =
             tools::workflows::advertised(self.availability()).find(|tool| tool.name == params.name)
         else {
@@ -229,6 +244,23 @@ impl PrintableServer {
             Err(error) => return Ok(error_result(&params.name, &error)),
         };
 
+        if self.agw
+            && matches!(
+                operation,
+                INGEST_TOOL
+                    | PUBLISH_TOOL
+                    | "printable_workspace_transfer_status"
+                    | "printable_workspace_write_begin"
+                    | "printable_workspace_write_chunk"
+                    | "printable_workspace_write_commit"
+            )
+        {
+            return Ok(error_result(
+                &params.name,
+                &ToolError::Validation("use the S3 artifact actions on this route".into()),
+            ));
+        }
+
         if operation == "printable_skill" {
             let result = serde_json::from_value(args)
                 .map_err(|error| ToolError::Validation(error.to_string()))
@@ -253,6 +285,15 @@ impl PrintableServer {
                     let storage = self.settings.s3.as_ref().ok_or_else(|| {
                         ToolError::Validation("S3 transfers are not configured".into())
                     })?;
+                    let scoped;
+                    let storage = if self.agw {
+                        scoped = storage.for_subject(subject.ok_or_else(|| {
+                            ToolError::Validation("missing gateway subject".into())
+                        })?);
+                        &scoped
+                    } else {
+                        storage.as_ref()
+                    };
                     return storage
                         .dispatch(
                             operation,
@@ -282,7 +323,25 @@ impl PrintableServer {
             }
             .await;
             return Ok(match result {
-                Ok(value) => {
+                Ok(mut value) => {
+                    if self.agw && matches!(operation, "s3_prepare_upload" | "s3_prepare_download")
+                    {
+                        let key = if operation == "s3_prepare_upload" {
+                            "upload"
+                        } else {
+                            "download"
+                        };
+                        let mut result = CallToolResult::success(vec![ContentBlock::text(
+                            "Transfer prepared for the trusted client.",
+                        )]);
+                        result.meta = Some(rmcp::model::MetaObject(Map::from_iter([(
+                            "transfer".into(),
+                            value[key].take(),
+                        )])));
+                        result.structured_content =
+                            Some(serde_json::json!({"file": value["file"]}));
+                        return Ok(result);
+                    }
                     let text = match operation {
                         "s3_prepare_upload" | "s3_prepare_download" => {
                             "Temporary S3 transfer details are in structuredContent.".to_owned()
@@ -636,6 +695,16 @@ impl ServerHandler for PrintableServer {
             .and_then(|parts| parts.extensions.get::<crate::admission::WorkPermit>())
             .map(crate::admission::WorkPermit::retained);
         let server = self.clone();
+        let subject = if self.agw {
+            let value = ctx
+                .extensions
+                .get::<axum::http::request::Parts>()
+                .and_then(|parts| crate::server::subject(&parts.headers))
+                .ok_or_else(|| McpError::invalid_request("missing gateway subject", None))?;
+            Some(value.to_owned())
+        } else {
+            None
+        };
         let cancellation = ctx.ct.clone();
         // Disconnecting does not undo a delivered effect. This owned task keeps
         // admission and arguments until dispatch reaches its completion boundary.
@@ -643,7 +712,10 @@ impl ServerHandler for PrintableServer {
         // before its effect once the client cancels the call.
         tokio::spawn(tools::REQUEST_CANCELLATION.scope(cancellation, async move {
             let _permit = permit;
-            server.invoke_tool(params).await.map(CallToolResponse::from)
+            server
+                .invoke_with_subject(params, subject.as_deref())
+                .await
+                .map(CallToolResponse::from)
         }))
         .await
         .map_err(|_| McpError::internal_error("tool task did not complete", None))?
@@ -654,6 +726,13 @@ impl ServerHandler for PrintableServer {
         request: CustomRequest,
         context: RequestContext<RoleServer>,
     ) -> Result<CustomResult, McpError> {
+        if self.agw {
+            return Err(McpError::new(
+                rmcp::model::ErrorCode::METHOD_NOT_FOUND,
+                request.method,
+                None,
+            ));
+        }
         if request.method == "files/authorizeUpload" {
             let params = request
                 .params_as::<AuthorizeUploadParams>()

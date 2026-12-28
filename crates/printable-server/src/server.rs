@@ -125,32 +125,37 @@ pub fn build_routers(settings: &Settings, cancel: CancellationToken) -> anyhow::
         Arc::clone(recon).watch(cancel.child_token());
     }
 
-    let mcp_service = StreamableHttpService::new(
-        move || Ok(server.clone()),
-        Arc::new(LocalSessionManager::default()),
-        StreamableHttpServerConfig::default()
-            .with_cancellation_token(cancel.child_token())
-            .with_allowed_hosts(settings.allowed_hosts.clone()),
-    );
-
-    // Admission bounds body readers, retained tool work, and subscriptions
-    // separately. Health routes stay outside those lanes, and control requests
-    // retain capacity when ordinary calls occupy the backend.
     let admission = Admission::new(cancel.child_token());
-    let mcp = ServiceBuilder::new()
-        .layer(middleware::from_fn_with_state(
-            settings.allowed_origins.clone(),
-            require_allowed_origin,
-        ))
-        .layer(middleware::from_fn_with_state(
-            settings.mcp_bearer.clone(),
-            require_mcp_bearer,
-        ))
-        .layer(middleware::from_fn_with_state(
-            admission,
-            validate_json_request,
-        ))
-        .service(mcp_service);
+    let transport = |server: PrintableServer, bearer: BearerSecret, agw: bool| {
+        let server = server.with_gateway(agw);
+        let mcp_service = StreamableHttpService::new(
+            move || Ok(server.clone()),
+            Arc::new(LocalSessionManager::default()),
+            StreamableHttpServerConfig::default()
+                .with_legacy_session_mode(!agw)
+                .with_json_response(agw)
+                .with_cancellation_token(cancel.child_token())
+                .with_allowed_hosts(settings.allowed_hosts.clone()),
+        );
+
+        // Admission bounds body readers, retained tool work, and subscriptions
+        // separately. Health routes stay outside those lanes, and control requests
+        // retain capacity when ordinary calls occupy the backend.
+        ServiceBuilder::new()
+            .layer(middleware::from_fn_with_state(
+                settings.allowed_origins.clone(),
+                require_allowed_origin,
+            ))
+            .layer(middleware::from_fn_with_state(
+                (bearer, agw),
+                require_mcp_bearer,
+            ))
+            .layer(middleware::from_fn_with_state(
+                admission.clone(),
+                validate_json_request,
+            ))
+            .service(mcp_service)
+    };
 
     let downloads = Router::new()
         .route(
@@ -177,8 +182,15 @@ pub fn build_routers(settings: &Settings, cancel: CancellationToken) -> anyhow::
                 async move { readyz(server).await }
             }),
         )
-        .nest_service("/mcp", mcp)
-        .layer(TraceLayer::new_for_http());
+        .nest_service(
+            "/mcp",
+            transport(server.clone(), settings.mcp_bearer.clone(), false),
+        );
+    let mcp = match &settings.agw_bearer {
+        Some(bearer) => mcp.nest_service("/agw/mcp", transport(server, bearer.clone(), true)),
+        None => mcp,
+    }
+    .layer(TraceLayer::new_for_http());
     Ok(Routers { mcp, web })
 }
 
@@ -199,7 +211,7 @@ async fn readyz(server: PrintableServer) -> Response {
 }
 
 async fn require_mcp_bearer(
-    State(expected): State<BearerSecret>,
+    State((expected, agw)): State<(BearerSecret, bool)>,
     request: Request,
     next: Next,
 ) -> Response {
@@ -209,10 +221,31 @@ async fn require_mcp_bearer(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .is_some_and(|candidate| expected.matches(candidate));
-    if !authorized {
+    if !authorized
+        || request
+            .headers()
+            .get_all(header::AUTHORIZATION)
+            .iter()
+            .count()
+            != 1
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if agw && subject(request.headers()).is_none() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     next.run(request).await
+}
+
+pub(crate) fn subject(headers: &axum::http::HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all("x-forwarded-user").iter();
+    let value = values.next()?.to_str().ok()?;
+    (!value.is_empty()
+        && value.trim() == value
+        && !value.contains(',')
+        && values.next().is_none()
+        && !headers.contains_key("x-mcp-identity"))
+    .then_some(value)
 }
 
 async fn require_allowed_origin(

@@ -444,6 +444,26 @@ credentials and keep them out of logs and saved records.
    Repeat this step to renew access while the snapshot exists. Signing a
    URL does not check whether the storage provider still has the object.
 
+### Relay transfers through an authenticated gateway
+
+To add a stateless `/agw/mcp` endpoint, set `PRINTABLE_AGW_BEARER` to a
+separate 64-character lowercase hexadecimal secret alongside the S3 settings.
+Only the trusted gateway should hold that bearer. It must replace
+`x-forwarded-user` with the verified subject on every request and remove
+`x-mcp-identity`. Keep a separate storage prefix per installation.
+
+Use the same four S3 actions above. On this route the two preparation
+actions return only `file` in structured content. A trusted relay must
+consume `result._meta.transfer` privately and use its method, URL and
+headers within `expires_in_seconds`. Strip this metadata before passing
+the result to a model, transcript or log. A signed URL works for anyone
+who obtains it until expiry. Native file grants and chunked uploads
+remain on `/mcp`.
+
+Staged objects and download renewal are scoped to the subject under
+`agw/<subject hash>/`. The workspace itself stays shared. After ingestion,
+another authorized user can read the workspace path or publish a new copy.
+
 ### Native transfer lifecycle
 
 An unused upload grant expires after one hour. Once receiving begins, an idle

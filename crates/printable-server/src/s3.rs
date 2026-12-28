@@ -52,6 +52,7 @@ pub(crate) struct Download {
     file: File,
 }
 
+#[derive(Clone)]
 pub struct Storage {
     bucket: Bucket,
     signer: Bucket,
@@ -89,6 +90,14 @@ fn grant(method: &str, url: Url, headers: Value) -> Value {
 }
 
 impl Storage {
+    pub(crate) fn for_subject(&self, subject: &str) -> Self {
+        let owner = crate::tools::sha256_hex(subject.as_bytes());
+        Self {
+            prefix: format!("{}/agw/{owner}", self.prefix),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn configure(
         get: &impl Fn(&str) -> Option<String>,
     ) -> Result<Option<Arc<Self>>, SettingsError> {
