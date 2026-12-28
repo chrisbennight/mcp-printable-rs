@@ -2,8 +2,8 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, SecondsFormat, Utc};
 use rmcp::model::{
-    CallToolResponse, CallToolResult, ContentBlock, ErrorData, InputRequiredResult, MetaObject,
-    ProtocolVersion, RequestMetaObject, RequestStateCodec, SealOptions,
+    CallToolResponse, CallToolResult, ErrorData, InputRequiredResult, MetaObject, ProtocolVersion,
+    RequestMetaObject, RequestStateCodec, SealOptions,
 };
 use serde_json::{Value, json};
 use std::{
@@ -60,8 +60,8 @@ fn metadata(data: Value) -> MetaObject {
     MetaObject([(FILES.to_owned(), data)].into_iter().collect())
 }
 
-fn target(grant: &Value) -> Value {
-    let expiry = SystemTime::now()
+fn target(grant: &Value, started: SystemTime) -> Value {
+    let expiry = started
         + Duration::from_secs(
             grant["expires_in_seconds"]
                 .as_u64()
@@ -76,8 +76,8 @@ fn target(grant: &Value) -> Value {
     json!({"url":grant["url"],"headers":headers,"credentials":"omit","expiresAt":DateTime::<Utc>::from(expiry).to_rfc3339_opts(SecondsFormat::Secs,true)})
 }
 
-pub fn download(value: &Value) -> CallToolResult {
-    let mut get = target(&value["download"]);
+pub fn download(value: &Value, started: SystemTime) -> CallToolResult {
+    let mut get = target(&value["download"], started);
     let file = &value["file"];
     get["size"] = file["size"].clone();
     get["mimeType"] = json!(
@@ -86,7 +86,7 @@ pub fn download(value: &Value) -> CallToolResult {
             .unwrap_or("application/octet-stream")
     );
     get["name"] = file["name"].clone();
-    CallToolResult::success(vec![ContentBlock::text("File ready for download.")])
+    CallToolResult::structured(json!({"file":file}))
         .with_meta(Some(metadata(json!({"downloads":[get]}))))
 }
 
@@ -141,8 +141,8 @@ impl Upload {
             .map_err(|_| invalid())
     }
 
-    pub fn begin(&self, value: &Value) -> Result<CallToolResponse, ErrorData> {
-        let mut put = target(&value["upload"]);
+    pub fn begin(&self, value: &Value, started: SystemTime) -> Result<CallToolResponse, ErrorData> {
+        let mut put = target(&value["upload"], started);
         put["fileId"] = json!(self.id);
         let options = SealOptions::new()
             .associated_data(&self.binding)

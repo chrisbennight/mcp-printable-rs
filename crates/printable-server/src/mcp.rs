@@ -778,6 +778,8 @@ impl ServerHandler for PrintableServer {
             if params.request_state.is_some() {
                 return Err(draft::invalid());
             }
+            // Estimate expiry conservatively from before signing.
+            let started = std::time::SystemTime::now();
             let result = server
                 .invoke_with_subject(params, subject.as_deref())
                 .await?;
@@ -785,10 +787,10 @@ impl ServerHandler for PrintableServer {
                 && let Some(value) = &result.structured_content
             {
                 if let Some(file) = upload {
-                    return file.begin(value);
+                    return file.begin(value, started);
                 }
                 if download {
-                    return Ok(draft::download(value).into());
+                    return Ok(draft::download(value, started).into());
                 }
             }
             Ok(result.into())
