@@ -452,6 +452,13 @@ Only the trusted gateway should hold that bearer. It must replace
 `x-forwarded-user` with the verified subject on every request and remove
 `x-mcp-identity`. Keep a separate storage prefix per installation.
 
+For MCP 2026-07-28 clients that declare `io.modelcontextprotocol/files`,
+only declared directions use private metadata. For uploads, follow the
+advertised file schema, PUT the bytes and repeat the call with unchanged
+arguments and the returned `requestState`. The service checks size and
+SHA-256 before returning a file reference. Other clients use ordinary
+results.
+
 Use the same four S3 actions above. On this route the two preparation
 actions return `file` and `upload` or `download` in text and structured
 content. Use the method, URL and headers within `expires_in_seconds`.

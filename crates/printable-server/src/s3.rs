@@ -239,6 +239,34 @@ impl Storage {
         Ok(json!({"file":file}))
     }
 
+    pub(crate) async fn confirm(&self, reference: &Value) -> Result<(), ToolError> {
+        use futures_util::StreamExt;
+        use sha2::{Digest, Sha256};
+        let file: File = serde_json::from_value(reference.clone())?;
+        self.check("inputs", &file)?;
+        let mut stream = self.read(&file).await?.into_data_stream();
+        let mut remaining = file.metadata.size;
+        let mut hash = Sha256::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| unavailable())?;
+            remaining = remaining
+                .checked_sub(chunk.len() as u64)
+                .ok_or_else(invalid)?;
+            hash.update(&chunk);
+        }
+        if remaining != 0
+            || hash
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+                != file.metadata.sha256
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     pub(crate) async fn read(&self, file: &File) -> Result<axum::body::Body, ToolError> {
         let url = self
             .bucket

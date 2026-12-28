@@ -795,6 +795,61 @@ async fn gateway_artifacts_use_private_references_and_relay_metadata() {
     );
     let download = call("a", "prepare_download", file).await;
     assert_eq!(download["_meta"]["transfer"]["method"], "GET");
+    const FILES: &str = "io.modelcontextprotocol/files";
+    let negotiated = async |user: &str, action: &str, args: Value, state: Value| {
+        let name = "artifact";
+        let args = json!({"action":action,"params":args});
+        let mut params = json!({"name":name,"arguments":args,"_meta":{
+"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+"io.modelcontextprotocol/clientInfo":{"name":"fixture","version":"1"},
+"io.modelcontextprotocol/clientCapabilities":{"extensions":{(FILES):{"upload":{},"download":{}}}}}});
+        let id = if state.is_null() {
+            1
+        } else {
+            params["requestState"] = state;
+            2
+        };
+        let message = json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":params});
+        http.post(&url)
+            .bearer_auth(&token)
+            .header("x-forwarded-user", user)
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", "tools/call")
+            .header("mcp-name", name)
+            .json(&message)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let args = json!({"file":{"id":"src","name":"part.stl","mimeType":"application/octet-stream","size":5,"digest":{"algorithm":"sha-256","value":"Sz1KDdcy95HKiX6VSItdY8rxKNhpG29bvFT4Zrm5cFQ"}}});
+    let first = negotiated("a", "prepare_upload", args.clone(), Value::Null).await;
+    let target = &first["result"]["_meta"][FILES]["uploads"][0];
+    assert_eq!(target["fileId"], "src");
+    assert!(target["headers"].get("content-length").is_none());
+
+    let state = first["result"]["requestState"].clone();
+    assert!(
+        negotiated("b", "prepare_upload", args.clone(), state.clone())
+            .await
+            .get("error")
+            .is_some()
+    );
+    let confirmed = negotiated("a", "prepare_upload", args, state).await;
+    assert_eq!(confirmed["result"]["structuredContent"]["file"]["size"], 5);
+    let mut get = negotiated(
+        "a",
+        "prepare_download",
+        published["structuredContent"].clone(),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(get["result"]["_meta"][FILES]["downloads"][0]["size"], 5);
+    get["result"]["_meta"] = Value::Null;
+    assert!(!get.to_string().contains("X-Amz-"));
     assert_eq!(
         call("b", "publish_s3", json!({"path":"part.stl"})).await["isError"],
         false

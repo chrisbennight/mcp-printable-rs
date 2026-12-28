@@ -5,6 +5,7 @@
 //! so tests can drive them directly. Resources are served from
 //! [`crate::resources`].
 
+mod draft;
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -674,12 +675,52 @@ impl ServerHandler for PrintableServer {
         Ok(())
     }
 
+    async fn discover(
+        &self,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::DiscoverResult, McpError> {
+        let mut info = self.get_info();
+        if self.agw {
+            info.capabilities
+                .extensions
+                .get_or_insert_with(Default::default)
+                .insert(
+                    draft::FILES.to_string(),
+                    [("upload".to_string(), serde_json::json!({}))]
+                        .into_iter()
+                        .collect(),
+                );
+        }
+        Ok(rmcp::model::DiscoverResult::from_server_info(
+            self.supported_protocol_versions().into_owned(),
+            info,
+        ))
+    }
     async fn list_tools(
         &self,
         _params: Option<PaginatedRequestParams>,
-        _ctx: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        Ok(self.list_tools_payload())
+        let mut tools = self.list_tools_payload().tools;
+        if self.agw
+            && draft::supports(&context.meta, "upload")
+            && let Some(tool) = tools.iter_mut().find(|t| t.name == "artifact")
+        {
+            let schema = Arc::make_mut(&mut tool.input_schema);
+            for key in ["oneOf", "anyOf"] {
+                if let Some(variants) = schema.get_mut(key).and_then(Value::as_array_mut) {
+                    for v in variants {
+                        let action = &v["properties"]["action"];
+                        if action["const"] == "prepare_upload"
+                            || action["enum"][0] == "prepare_upload"
+                        {
+                            v["properties"]["params"] = draft::schema();
+                        }
+                    }
+                }
+            }
+        }
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     async fn call_tool(
@@ -710,10 +751,60 @@ impl ServerHandler for PrintableServer {
         // before its effect once the client cancels the call.
         tokio::spawn(tools::REQUEST_CANCELLATION.scope(cancellation, async move {
             let _permit = permit;
-            server
+            let mut params = params;
+            let mut upload = None;
+            let mut download = false;
+            if let Some(owner) = subject.as_deref()
+                && params.name == "artifact"
+                && let Some(args) = params.arguments.as_mut()
+            {
+                let action = args.get("action").and_then(Value::as_str);
+                download =
+                    action == Some("prepare_download") && draft::supports(&ctx.meta, "download");
+                if action == Some("prepare_upload") && draft::supports(&ctx.meta, "upload") {
+                    if args.len() != 2 {
+                        return Err(draft::invalid());
+                    }
+                    let body = args.get_mut("params").ok_or_else(draft::invalid)?;
+                    let file = draft::Upload::parse(owner, body)?;
+                    if let Some(state) = params.request_state.take() {
+                        let reference = file.resume(&state)?;
+                        let storage = server
+                            .settings
+                            .s3
+                            .as_ref()
+                            .ok_or_else(draft::invalid)?
+                            .for_subject(owner);
+                        storage
+                            .confirm(&reference)
+                            .await
+                            .map_err(|_| draft::invalid())?;
+                        return Ok(CallToolResult::structured(
+                            serde_json::json!({"file":reference}),
+                        )
+                        .into());
+                    }
+                    *body = file.args.clone();
+                    upload = Some(file);
+                }
+            }
+            if params.request_state.is_some() {
+                return Err(draft::invalid());
+            }
+            let result = server
                 .invoke_with_subject(params, subject.as_deref())
-                .await
-                .map(CallToolResponse::from)
+                .await?;
+            if result.is_error != Some(true)
+                && let Some(value) = &result.structured_content
+            {
+                if let Some(file) = upload {
+                    return file.begin(value);
+                }
+                if download {
+                    return Ok(draft::download(value).into());
+                }
+            }
+            Ok(result.into())
         }))
         .await
         .map_err(|_| McpError::internal_error("tool task did not complete", None))?
@@ -1068,7 +1159,7 @@ mod tests {
     const DESCRIPTION_BUDGET: usize = 600;
     /// Bytes of every advertised tool entry together: names, descriptions,
     /// annotations and schemas.
-    const CATALOG_BUDGET: usize = 209_211;
+    const CATALOG_BUDGET: usize = 209_208;
 
     #[test]
     fn advertised_contracts_stay_within_their_size_budgets() {
