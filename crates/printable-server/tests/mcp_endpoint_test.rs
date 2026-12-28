@@ -760,8 +760,17 @@ async fn gateway_artifacts_use_private_references_and_relay_metadata() {
             .await
             .unwrap();
         let result = rpc_result(response).await;
-        for key in ["content", "structuredContent"] {
-            assert!(!result[key].to_string().contains("X-Amz-Signature"));
+        if let Some(grant) = result["_meta"].get("transfer") {
+            let key = if action == "prepare_upload" {
+                "upload"
+            } else {
+                "download"
+            };
+            assert_eq!(&result["structuredContent"][key], grant);
+            assert_eq!(
+                result["content"][0]["text"],
+                result["structuredContent"].to_string()
+            );
         }
         result
     };

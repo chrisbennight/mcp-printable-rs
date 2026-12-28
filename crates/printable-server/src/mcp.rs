@@ -323,7 +323,7 @@ impl PrintableServer {
             }
             .await;
             return Ok(match result {
-                Ok(mut value) => {
+                Ok(value) => {
                     if self.agw && matches!(operation, "s3_prepare_upload" | "s3_prepare_download")
                     {
                         let key = if operation == "s3_prepare_upload" {
@@ -331,15 +331,13 @@ impl PrintableServer {
                         } else {
                             "download"
                         };
-                        let mut result = CallToolResult::success(vec![ContentBlock::text(
-                            "Transfer prepared for the trusted client.",
-                        )]);
+                        let mut result =
+                            CallToolResult::success(vec![ContentBlock::text(value.to_string())]);
                         result.meta = Some(rmcp::model::MetaObject(Map::from_iter([(
                             "transfer".into(),
-                            value[key].take(),
+                            value[key].clone(),
                         )])));
-                        result.structured_content =
-                            Some(serde_json::json!({"file": value["file"]}));
+                        result.structured_content = Some(value);
                         return Ok(result);
                     }
                     let text = match operation {

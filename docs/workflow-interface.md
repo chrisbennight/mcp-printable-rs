@@ -453,10 +453,10 @@ Only the trusted gateway should hold that bearer. It must replace
 `x-mcp-identity`. Keep a separate storage prefix per installation.
 
 Use the same four S3 actions above. On this route the two preparation
-actions return only `file` in structured content. A trusted relay must
-consume `result._meta.transfer` privately and use its method, URL and
-headers within `expires_in_seconds`. Strip this metadata before passing
-the result to a model, transcript or log. A signed URL works for anyone
+actions return `file` and `upload` or `download` in text and structured
+content. Use the method, URL and headers within `expires_in_seconds`.
+The grant is also in `result._meta.transfer` for older clients. URLs can
+appear in model history. A signed URL works for anyone
 who obtains it until expiry. Native file grants and chunked uploads
 remain on `/mcp`.
 
