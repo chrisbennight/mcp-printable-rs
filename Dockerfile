@@ -341,6 +341,8 @@ COPY recon/reconstruct.py recon/estimate_depth.py recon/estimate_geometry.py rec
 COPY scripts/depth_benchmark/scoring.py /opt/printable/recon/scoring.py
 COPY recon/models /opt/printable/recon/models
 COPY recon/printable_recon /opt/printable/recon/printable_recon
+COPY recon/run_image_to_3d.py /opt/printable/recon/
+COPY recon/image_to_3d /opt/printable/recon/image_to_3d
 # Every geometry model's code imports with the packages installed above.
 # MoGe-3's FlexGEMM reads the GPU when imported, so only its source is
 # compiled here; it runs only on CUDA.
@@ -354,6 +356,7 @@ COPY --from=build /app/target/release/printable-recon-worker /usr/local/bin/prin
 COPY --from=build /app/target/release/printable-geometry-worker /usr/local/bin/printable-geometry-worker
 COPY LICENSE /usr/share/doc/printable/LICENSE
 COPY recon/NOTICE /usr/share/doc/printable/NOTICE-recon
+COPY release/notices/orca/LICENSE-OrcaSlicer.txt /usr/share/doc/printable/LICENSE-OrcaSlicer.txt
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin app \
  && install -d -o 10001 -g 10001 -m 0700 /models/trellis2 /models/geometry /scratch/trellis2 /cache/compile
 # Declared here so the per-commit revision leaves earlier layers cacheable.

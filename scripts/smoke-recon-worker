@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Start the photograph worker as compose.yaml does without a GPU, but without
-# checkpoints, a depth model or an object model. Check that it is healthy,
-# reports itself not ready, names every missing file, and refuses an object at once.
+# checkpoints, a depth model or an object model. Image to 3D needs none of
+# these files. Other capabilities still report their missing models.
 set -euo pipefail
 image="${1:?usage: smoke-recon-worker <image>}"
 name="printable-recon-smoke-$$"
@@ -24,7 +24,10 @@ docker exec "$name" /usr/local/bin/printable-recon-worker --healthcheck
 readiness="$(docker exec "$name" curl --silent --show-error --write-out '\n%{http_code}' http://127.0.0.1:8004/readyz)"
 status="$(tail -n 1 <<<"$readiness")"
 body="$(head -n 1 <<<"$readiness")"
-[[ "$status" == 503 ]] || { echo "expected 503 without checkpoints, got $status: $body" >&2; exit 1; }
+[[ "$status" == 200 ]] && grep -q '"image_to_3d":true' <<<"$body" || {
+  echo "expected Image to 3D without checkpoints, got $status: $body" >&2
+  exit 1
+}
 for file in mica.tar SMIRK_em1.pt deca_model.tar uv_face_eye_mask.png manifest.json pipeline.json; do
   grep -q "$file" <<<"$body" || { echo "readiness does not name $file: $body" >&2; exit 1; }
 done

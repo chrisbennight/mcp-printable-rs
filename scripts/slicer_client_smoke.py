@@ -23,7 +23,30 @@ def verify_camera_replay(actual, expected):
         raise ValueError("Resolved Orca camera does not replay through public MCP")
 
 
-def run(client, output):
+def check_image_to_3d(call, project):
+    # A 32 x 32 PNG split vertically between black and white needs a filament change.
+    path = project["root"] + "/split.png"
+    call("artifact", "write", {"path": path, "data_base64":
+        "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAAAAABWESUoAAAAIUlEQVR4nGNkQAP/0fhMDATAqAIIGA0HCBgNBwgYHuEAAJNNAT/Se0INAAAAAElFTkSuQmCC"})
+    job = call("photo", "image_to_3d", {
+        "project_id": project["project_id"], "image": path, "output_dir": "picture",
+        "printer": "P1S", "build_plate": "Textured PEI Plate", "size_mm": 32,
+        "quality": "fast", "max_swaps": 1, "filaments": [
+            {"name": "Black", "color": "#3D3D3C", "td": 0.6, "slot": 2},
+            {"name": "White", "color": "#ECEADE", "td": 5.6, "slot": 1}]})
+    deadline = time.monotonic() + 360
+    while job["state"] in ("queued", "running") and time.monotonic() < deadline:
+        time.sleep(1)
+        job = call("photo_read", "status", {"job_id": job["job_id"]})
+    if job["state"] != "succeeded":
+        raise ValueError(f"Image to 3D did not complete: {job.get('failure')}")
+    result = job["result"]
+    if (not result["verification"]["ok"] or len(result["plan"]["swaps"]) != 1
+            or not result["package"]["path"].endswith("/model.gcode.3mf")):
+        raise ValueError("Image to 3D did not deliver a checked two-colour package")
+
+
+def run(client, output, *, with_photo=False):
     output.mkdir(mode=0o700)
 
     def call(tool, action, params):
@@ -39,6 +62,8 @@ def run(client, output):
 
     project_id = "slice-smoke-" + uuid.uuid4().hex
     project = call("project", "create", {"project_id": project_id, "name": "Slice integration"})
+    if with_photo:
+        check_image_to_3d(call, project)
     source = b"result = cq.Workplane().box(10, 10, 3)\n"
     call("artifact", "write", {"path": project["root"] + "/part.py",
                                "data_base64": base64.b64encode(source).decode("ascii")})

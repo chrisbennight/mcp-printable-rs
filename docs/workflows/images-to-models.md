@@ -6,21 +6,79 @@ image and your scale choices with the project so you can revise the result.
 
 | Goal | Route | Files and checks |
 | --- | --- | --- |
+| A colour image made of thin PLA layers | [Image to 3D](#image-to-3d) | Editable 3MF, preview, slot assignments and optional sliced package |
 | Raised artwork, a plaque, a mold master, or a casting cavity | [Image-to-mold skill](../image-to-mold.md); [`photo.relief`](../photo-geometry.md#build-a-relief) for photographs | Calibrated 16-bit height map, positive/negative geometry, optional tray, mesh checks and sections |
 | A backlit picture that shows the image when light shines through it | [`photo.lithophane`](../lithophanes.md), on the CPU without the photograph worker | Flat or curved STL, backlit preview, tone-mapping report and thickness checks |
 | An object, figure, or character from one image | [Pixal3D or TRELLIS.2](../photo-object.md) | Scaled STL, generation settings and input hash; repair and validate before slicing |
 | A recognizable head and printable bust from portraits | [FLAME reconstruction and print preparation](../flame-models.md#from-photographs-to-a-bust-in-one-step) | Fitted coefficients/detail maps, optional viewing texture, watertight bust STL and print-related reports |
 
-Check every result in the same order: hard checks such as the relief report
+For reliefs and generated objects, check results in this order: hard checks such as the relief report
 and `validate_mesh` first, then [`photo.compare`](../validation.md) against the
 photograph or another result, then visual review. Change route when the same
 check fails twice.
 
 Apart from lithophanes, these routes use the
-[optional photograph worker](../index.md#engines-and-integrations), which needs its
-model files. Generating objects also needs an NVIDIA GPU. `status` and the available tool actions tell you
+[optional photograph worker](../index.md#engines-and-integrations), which needs model
+files for learned geometry. Image to 3D uses only the CPU and printer profiles. Generating objects also needs an NVIDIA GPU. `status` and the available tool actions tell you
 which routes are ready. Model downloads and licenses are separate from the
 server's source license; follow each guide before obtaining or redistributing them.
+
+## Image to 3D
+
+Check `image_to_3d.ready` in `status`. The [photo worker](../installation.md)
+runs the planner without a GPU or downloaded model weights.
+
+To print a flat colour picture, call `photo` with a workspace image, an existing
+project and a new output directory inside that project. This example makes the
+long side 160 mm and preserves the aspect ratio. Supply the installed build
+surface to request slicing. Omit `build_plate` for just the editable project,
+preview and report.
+
+```json
+{
+  "action": "image_to_3d",
+  "params": {
+    "image": "photos/coast.png",
+    "project_id": "coast",
+    "output_dir": "prints/coast-01",
+    "printer": "P1S",
+    "nozzle_diameter": 0.4,
+    "size_mm": 160,
+    "build_plate": "Textured PEI Plate",
+    "filaments": [
+      {"name": "Black", "color": "#3D3D3C", "td": 0.6, "slot": 1},
+      {"name": "Jade White", "color": "#ECEADE", "td": 5.6, "slot": 2}
+    ]
+  }
+}
+```
+
+Use measured colours and each spool's transmission distance (`td`) in
+millimetres. A larger value lets more of the lower layers show through.
+The planner selects up to four PLA spools from the list for one automatic
+material system (AMS). Omit a spool's `slot` to let the planner assign it.
+Check the loading guide against the actual spools before printing.
+
+Choose A1, A1 mini, P1P, P1S, P2S, X1 Carbon, X1E, H2S or H2D (right nozzle)
+with a 0.4 or 0.2 mm nozzle. The defaults allow four colours, three changes
+and 32 layers. Adjust `max_colors`, `max_swaps`, `max_layers` and
+`layer_height` (0.08, 0.10 or 0.12 mm) to suit the print. The `quality`
+setting controls how much search to do (`fast`, `standard` or `high`).
+
+Use `photo_read` with `{"action":"status","params":{"job_id":"<returned job_id>"}}`
+to retrieve the result. Use `photo_read.list` to find a job after reconnecting
+or `photo.cancel` with the job ID to request cancellation.
+
+Inspect `preview.png` and `report.json` alongside `model.3mf`. The preview
+predicts colour from the layers visible at each point. It cannot show exactly
+which thin lines a nozzle will reproduce. A lower predicted colour error
+means a closer match under the model. For a sliced result, check the
+verification outcome and [slicer warnings](../slicing.md) before retrieving
+the `.gcode.3mf` package with `artifact.publish`. The slicer's time and
+filament estimates are in `result.estimates`. Review any unresolved clearance
+checks. If slicing or verification fails, inspect the editable files in
+`output_dir` before retrying with a new directory. Generating files never
+starts a printer.
 
 ## Artwork to a relief or mold
 

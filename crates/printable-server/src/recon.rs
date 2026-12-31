@@ -23,6 +23,8 @@ use crate::error::ToolError;
 mod analysis;
 mod compare;
 mod geometry;
+mod image_to_3d;
+pub use image_to_3d::ImageTo3dRequest;
 mod photo_jobs;
 mod trellis;
 pub(crate) use analysis::CACHE_ROOT as ANALYSIS_CACHE_ROOT;
@@ -735,6 +737,7 @@ pub struct ReconConfig {
     pub object_script: PathBuf,
     pub object_model: PathBuf,
     pub object_timeout: Duration,
+    pub slicer_endpoint: Option<String>,
     /// Optional downloaded, disk-streamed TRELLIS.2 runtime.
     pub trellis: Option<TrellisConfig>,
     /// Optional photograph geometry models, prepared on first use.
@@ -824,6 +827,12 @@ impl ReconWorker {
         };
         let workspace_ready = self.workspace.ready();
         let capabilities = Readiness {
+            image_to_3d: workspace_ready
+                && self.image_to_3d_script().is_file()
+                && matches!(
+                    self.photo_jobs.history(),
+                    PhotoJobHistory::Empty | PhotoJobHistory::Retained
+                ),
             reconstruct: present(&reconstruct),
             depth: present(&depth),
             object: self.config.device != "cpu" && present(&object),
@@ -856,7 +865,8 @@ impl ReconWorker {
             missing["geometry"] = describe(answer.map(|_| Vec::new()));
         }
         if workspace_ready
-            && (capabilities.reconstruct
+            && (capabilities.image_to_3d
+                || capabilities.reconstruct
                 || capabilities.depth
                 || capabilities.object
                 || capabilities.trellis2
@@ -1873,6 +1883,7 @@ print(json.dumps({"result": result}))
                 object_script: runtime.join("generate_object.py"),
                 object_model: runtime.join("pixal3d"),
                 object_timeout: timeout,
+                slicer_endpoint: None,
                 trellis: None,
                 geometry: None,
                 cpu_threads: 4,
@@ -2031,7 +2042,7 @@ print(json.dumps({"result": result}))
         assert!(ready);
         assert_eq!(
             answer["capabilities"],
-            json!({"reconstruct": true, "depth": true, "object": true, "trellis2": false, "trellis2_preparation": null, "device": "auto", "photo_jobs": "empty", "geometry": null})
+            json!({"image_to_3d": false, "reconstruct": true, "depth": true, "object": true, "trellis2": false, "trellis2_preparation": null, "device": "auto", "photo_jobs": "empty", "geometry": null})
         );
         // A depth check that cannot run withholds depth alone.
         let mut broken = worker.config.clone();
@@ -2043,7 +2054,7 @@ print(json.dumps({"result": result}))
         // cannot read it and must not call it empty.
         assert_eq!(
             answer["capabilities"],
-            json!({"reconstruct": true, "depth": false, "object": true, "trellis2": false, "trellis2_preparation": null, "device": "auto", "photo_jobs": "unreadable", "geometry": null})
+            json!({"image_to_3d": false, "reconstruct": true, "depth": false, "object": true, "trellis2": false, "trellis2_preparation": null, "device": "auto", "photo_jobs": "unreadable", "geometry": null})
         );
         assert!(answer["missing"]["depth"]["error"].is_string());
         // Without any job's files the worker is not ready and says why.
@@ -3001,6 +3012,9 @@ impl PhotoJobHistory {
 /// Which of the photograph worker's jobs it last reported it can run.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Readiness {
+    /// CPU filament planning is installed and retained jobs are available.
+    #[serde(default)]
+    pub image_to_3d: bool,
     /// Every reconstruction checkpoint is present.
     pub reconstruct: bool,
     /// The converted Marigold V2 model is present.

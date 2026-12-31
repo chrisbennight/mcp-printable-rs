@@ -58,21 +58,23 @@ pub(super) enum Phase {
     Queued,
     PreparingModels,
     WaitingForGpu,
+    WaitingForWorker,
     Foreground,
     Generating,
+    Slicing,
+    Verifying,
     Delivering,
     Publishing,
     Finished,
 }
 
-/// What a retained job does. Records from before analysis jobs hold an
-/// object request alone; the two requests never parse as each other, since
-/// each refuses the other's required fields.
+/// Each job has distinct required fields. Keeping requests untagged preserves older records.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(untagged)]
 pub(super) enum JobInput {
     Object(ObjectRequest),
     Analysis(AnalyzeRequest),
+    ImageTo3d(ImageTo3dRequest),
 }
 
 impl JobInput {
@@ -80,6 +82,7 @@ impl JobInput {
         match self {
             Self::Object(request) => request.validate(),
             Self::Analysis(request) => request.validate(),
+            Self::ImageTo3d(request) => request.validate(),
         }
     }
 
@@ -87,11 +90,17 @@ impl JobInput {
         match self {
             Self::Object(request) => &request.image,
             Self::Analysis(request) => &request.image,
+            Self::ImageTo3d(request) => &request.image,
         }
     }
 
     fn with_image(&self, image: String) -> Self {
         match self {
+            Self::ImageTo3d(request) => {
+                let mut retained = request.clone();
+                retained.image = image;
+                Self::ImageTo3d(retained)
+            }
             Self::Object(request) => Self::Object(ObjectRequest {
                 image,
                 ..request.clone()
@@ -107,12 +116,15 @@ impl JobInput {
     /// an unknown state. An analysis publishes into its own cache directory
     /// and writes its manifest last, so an unfinished one is simply absent.
     fn publication_can_be_partial(&self) -> bool {
-        matches!(self, Self::Object(_))
+        matches!(self, Self::Object(_) | Self::ImageTo3d(_))
     }
 
     /// What to inspect after an interruption.
     fn advice(&self) -> &'static str {
         match self {
+            Self::ImageTo3d(_) => {
+                "inspect output_dir and its slice subdirectory before submitting again"
+            }
             Self::Object(_) => "inspect mesh_path before submitting again",
             Self::Analysis(_) => {
                 "submit the analysis again; a completed analysis is returned from its cache"
@@ -143,6 +155,9 @@ impl Record {
             JobInput::Object(request) => {
                 json!({"job_id":self.job_id, "state":self.state, "phase":self.phase,
                     "model":request.model, "mesh_path":request.mesh_path})
+            }
+            JobInput::ImageTo3d(request) => {
+                json!({"job_id":self.job_id,"state":self.state,"phase":self.phase,"action":"image_to_3d","image":request.image,"project_id":request.project_id,"output_dir":request.output_dir})
             }
             JobInput::Analysis(request) => {
                 json!({"job_id":self.job_id, "state":self.state, "phase":self.phase,
@@ -298,8 +313,10 @@ impl PhotoJobs {
             }
             record.request.validate()?;
             if !record.state.terminal() {
-                record.state = if record.phase == Phase::Publishing
-                    && record.request.publication_can_be_partial()
+                record.state = if matches!(
+                    record.phase,
+                    Phase::Publishing | Phase::Slicing | Phase::Verifying
+                ) && record.request.publication_can_be_partial()
                 {
                     JobState::OutcomeUnknown
                 } else {
@@ -417,13 +434,14 @@ impl PhotoJobs {
                 record.result = Some(value);
             }
             Err(error) => {
-                record.state = if record.phase == Phase::Publishing
-                    && record.request.publication_can_be_partial()
-                    && matches!(
-                        &error,
-                        ToolError::Io(_)
-                            | ToolError::Workspace(printable_workspace::WsError::Io(_))
-                    ) {
+                record.state = if error.code() == "outcome_unknown"
+                    || record.phase == Phase::Publishing
+                        && record.request.publication_can_be_partial()
+                        && matches!(
+                            &error,
+                            ToolError::Io(_)
+                                | ToolError::Workspace(printable_workspace::WsError::Io(_))
+                        ) {
                     JobState::OutcomeUnknown
                 } else if error.code() == "cancelled" {
                     JobState::Cancelled
@@ -711,6 +729,9 @@ impl ReconWorker {
                         .generate_object_controlled(request, Some(&control))
                         .await
                 }
+                JobInput::ImageTo3d(request) => {
+                    worker.plan_image_controlled(request, &control).await
+                }
                 JobInput::Analysis(request) => worker.analyze_controlled(request, &control).await,
             };
             if let Err(error) = worker.photo_jobs.finish(&control.id, outcome) {
@@ -727,10 +748,18 @@ impl ReconWorker {
         let Some(control) = control else {
             return self.permit();
         };
-        control.enter(Phase::WaitingForGpu)?;
+        self.wait_for_worker(control, Phase::WaitingForGpu).await
+    }
+
+    pub(super) async fn wait_for_worker(
+        &self,
+        control: &JobControl,
+        phase: Phase,
+    ) -> Result<tokio::sync::SemaphorePermit<'_>, ToolError> {
+        control.enter(phase)?;
         tokio::select! {
             biased;
-            _ = control.cancel.cancelled() => Err(reconstruction_error("cancelled", "photograph job was cancelled while waiting for the GPU")),
+            _ = control.cancel.cancelled() => Err(reconstruction_error("cancelled", "photograph job was cancelled while waiting for the worker")),
             permit = self.admission.acquire() => permit.map_err(|_| reconstruction_error("unavailable", "the photograph worker is stopping")),
         }
     }

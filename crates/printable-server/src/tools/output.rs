@@ -326,6 +326,54 @@ fn photo_lithophane() -> Value {
     )
 }
 
+fn image_to_3d_job() -> Value {
+    let file = || {
+        let mut value = artifact();
+        value["properties"]["sha256"] = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
+        value
+    };
+    let result = object(
+        json!({
+            "artifacts":object(json!({"project":file(),"preview":file(),"report":file()}), &["project","preview","report"]),
+            "plan":{"type":"object"},
+            "slice":{"type":"object"},
+            "verification":{"type":"object"},
+            "estimates":{"type":"object"},
+            "package":file(),
+        }),
+        &["artifacts", "plan"],
+    );
+    object(
+        json!({
+            "job_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},
+            "state":{"enum":["queued","running","succeeded","failed","cancelled","interrupted","outcome_unknown"]},
+            "phase":{"enum":["queued","waiting_for_worker","generating","publishing","slicing","verifying","finished"]},
+            "action":{"const":"image_to_3d"}, "image":{"type":"string"},"project_id":{"type":"string"},"output_dir":{"type":"string"},
+            "created_unix_ms":{"type":"integer","minimum":0}, "updated_unix_ms":{"type":"integer","minimum":0},
+            "cancellation_requested":{"type":"boolean"}, "cancellable":{"type":"boolean"},
+            "result":{"anyOf":[result,{"type":"null"}]},
+            "failure":{"anyOf":[object(json!({"code":{"type":"string"},"message":{"type":"string"}}), &["code","message"]),{"type":"null"}]},
+            "request":{"type":"object"}, "execution":{"type":"object"},
+            "image_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}
+        }),
+        &[
+            "job_id",
+            "state",
+            "phase",
+            "action",
+            "image",
+            "project_id",
+            "output_dir",
+            "created_unix_ms",
+            "updated_unix_ms",
+            "cancellation_requested",
+            "cancellable",
+            "result",
+            "failure",
+        ],
+    )
+}
+
 fn analysis_job() -> Value {
     object(
         json!({
@@ -921,6 +969,7 @@ fn typed<T: schemars::JsonSchema>(name: &str) -> Value {
 pub fn action_schema(name: &str, action: &str) -> Option<Value> {
     use crate::projects::{Project, card::Card, catalog::SearchView, index};
     let mut schema = match (name, action) {
+        ("photo", "image_to_3d") => with_errors(name, image_to_3d_job()),
         ("slice", "inspect_layout") => with_errors(name, source_layout()),
         ("slice_read", "inspect_paint") => typed::<crate::slicing::paint::PaintInspection>(name),
         ("slice", "compare") => typed::<crate::slicing::comparison::CompareResult>(name),
@@ -1041,6 +1090,7 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
                 }, "required": ["available"]},
                 "openscad": {"type": "object"}, "workspace": {"type": "object"},
                 "render_jobs": {"type": "object"},
+                "image_to_3d":object(json!({"ready":{"type":"boolean"},"device":{"const":"cpu"}}),&["ready","device"]),
                 "cad": worker_readiness(), "slicer": worker_readiness(),
                 "printers": {"type": "object", "properties": {"configured": {"type": "boolean"}}, "required": ["configured"]}
             }),
@@ -1438,7 +1488,7 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
                     &["artifact", "triangles", "generated_triangles", "size_mm", "resolution", "steps", "tokens", "seed", "fov_degrees", "fov_source", "background", "device", "image_sha256"],
                 ),
                 photo_job(),
-                analysis_job(),
+                analysis_job(),image_to_3d_job(),
                 photo_analysis(),
                 relief,
                 waiting,
@@ -1450,9 +1500,9 @@ pub fn schema(name: &str) -> Arc<Map<String, Value>> {
         // only from the writing tool.
         "photo_read" => json!({"type": "object", "anyOf": [
             photo_job(),
-            analysis_job(),
+            analysis_job(),image_to_3d_job(),
             object(json!({
-                "jobs":{"type":"array","items":{"anyOf":[photo_job(),analysis_job()]}},
+                "jobs":{"type":"array","items":{"anyOf":[photo_job(),analysis_job(),image_to_3d_job()]}},
                 "requested_limit":{"type":"integer","minimum":1},
                 "returned":{"type":"integer","minimum":0},
                 "next_offset":{"type":["integer","null"],"minimum":0}
@@ -1667,6 +1717,7 @@ mod tests {
         let cad_inspection = shape(&cad_inspection_completed().0);
         let photo_job = shape(&photo_job());
         let analysis_job = shape(&analysis_job());
+        let image_to_3d_job = shape(&image_to_3d_job());
         let [relief, waiting] = photo_relief().map(|variant| shape(&variant));
         let photo_object = fields(&[
             "artifact",
@@ -1832,14 +1883,22 @@ mod tests {
                     ),
                     ("relief", vec![relief, waiting]),
                     ("lithophane", vec![shape(&photo_lithophane())]),
+                    ("image_to_3d", vec![image_to_3d_job.clone()]),
                     ("compare", vec![shape(&photo_comparison())]),
-                    ("cancel", vec![photo_job.clone(), analysis_job.clone()]),
+                    (
+                        "cancel",
+                        vec![
+                            photo_job.clone(),
+                            analysis_job.clone(),
+                            image_to_3d_job.clone(),
+                        ],
+                    ),
                 ],
             ),
             (
                 "photo_read",
                 vec![
-                    ("status", vec![photo_job, analysis_job]),
+                    ("status", vec![photo_job, analysis_job, image_to_3d_job]),
                     (
                         "list",
                         vec![fields(&[
@@ -1897,6 +1956,7 @@ mod tests {
             depth: true,
             object: true,
             analyze: true,
+            image_to_3d: true,
             photo_jobs: crate::recon::PhotoJobHistory::Retained,
             library: true,
         };

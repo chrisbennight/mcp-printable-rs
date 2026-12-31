@@ -121,7 +121,7 @@ def main():
                 run(client, directory / "bracket")
                 check_without_gpu(client, evidence_root / "discovery/render-without-gpu.json")
                 run_cad(client, directory / "cad")
-                run_slicer(client, directory / "slicer")
+                run_slicer(client, directory / "slicer", with_photo="recon-worker" in config["services"])
                 run_export(client, directory / "exports")
             if args.evidence_dir is not None:
                 for artifact in (directory / "bracket").iterdir():

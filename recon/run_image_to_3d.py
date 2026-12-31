@@ -1,0 +1,66 @@
+"""Plan an image or check its sliced package in a private photo job directory."""
+
+import json
+import sys
+from pathlib import Path
+from zipfile import BadZipFile, ZipFile
+
+from PIL import Image, UnidentifiedImageError
+
+
+def check_package(package: Path, gcode: Path) -> None:
+    """The slicer returns two copies. Only verify a toolpath the printer will get."""
+    entry = "Metadata/plate_1.gcode"
+    with ZipFile(package) as archive, gcode.open("rb") as source:
+        if [name for name in archive.namelist() if name.lower().endswith(".gcode")] != [entry]:
+            raise ValueError("expected one toolpath in the sliced package")
+        with archive.open(entry) as embedded:
+            while chunk := source.read(1024 * 1024):
+                if embedded.read(len(chunk)) != chunk:
+                    raise ValueError("the package does not contain the checked G-code")
+            if embedded.read(1):
+                raise ValueError("the package contains extra G-code")
+
+
+def run(request: dict) -> dict:
+    from image_to_3d import plan, verify
+
+    if "project_3mf" in request:
+        gcode = Path(request["gcode"])
+        check_package(Path(request["package_3mf"]), gcode)
+        return verify(Path(request["project_3mf"]), gcode, request["plan"])
+
+    try:
+        result = plan(Path(request["image"]), Path.cwd(), request)
+    except (Image.DecompressionBombError, UnidentifiedImageError) as error:
+        raise ValueError("the input is too large or is not a supported image") from error
+    # Override the slicer's defaults explicitly. A profile alone can change
+    # the first layer height and shift every filament change in the project.
+    result["prepare"] = {
+        "printer": {"name": result["printer_profile"]},
+        "process": {"name": result["process_profile"], "overrides": result["process_overrides"]},
+        "filaments": [
+            {"name": result["filament_profile"], "colour": colour,
+             "nozzle": "right" if request["printer"] == "H2D" else None}
+            for colour in result["colors"]
+        ],
+    }
+    return result
+
+
+def main() -> int:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        result = run(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")))
+    except (ValueError, BadZipFile) as error:
+        print(json.dumps({"error": {"code": "validation", "message": str(error)}}))
+        return 2
+    except MemoryError:
+        print(json.dumps({"error": {"code": "resource_limit", "message": "worker out of memory"}}))
+        return 2
+    print(json.dumps({"result": result}, allow_nan=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
