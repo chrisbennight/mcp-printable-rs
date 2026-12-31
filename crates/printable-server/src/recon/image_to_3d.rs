@@ -235,6 +235,9 @@ impl ReconWorker {
         control.verify_input(snapshot.path())?;
         job["image"] = json!(snapshot.path());
         job["device"] = json!("cpu");
+        if let Some(plate) = request.build_plate {
+            job["temperature_key"] = json!(plate.temperature_key());
+        }
         let plan = {
             let _permit = self
                 .wait_for_worker(control, Phase::WaitingForWorker)
@@ -351,6 +354,9 @@ impl ReconWorker {
         let mut state = slicing::forward(endpoint, SliceRequest::Prepare(Box::new(params)))
             .await
             .map_err(|error| {
+                if let ToolError::SliceRejected(message) = error {
+                    return reconstruction_error("slice_rejected", message);
+                }
                 // The slicer can admit work before the response is lost. Report the handle
                 // for reconciliation without submitting another preparation.
                 reconstruction_error(
@@ -397,6 +403,12 @@ impl ReconWorker {
             return Err(reconstruction_error(
                 "input_changed",
                 "the slicer received a different project",
+            ));
+        }
+        if state["final_layout"]["state"] != "passed" {
+            return Err(reconstruction_error(
+                "print_check_failed",
+                "the slicer could not confirm the planned placement",
             ));
         }
         if !matches!(
@@ -567,7 +579,7 @@ else:
                 let meta=workspace.write_artifact(&format!("projects/part/one/slice/{name}"),bytes,false).unwrap();
                 artifacts[name]=json!({"artifact":meta,"sha256":crate::provenance::digest(bytes)});
             }
-            ResponseTemplate::new(200).set_body_json(json!({"id":"one","status":"completed","source_sha256":crate::provenance::digest(b"model"),"slice":{"project_id":"part","output_dir":"one/slice"},"preflight":{"status":"modeled_checks_passed"},"artifacts":artifacts}))
+            ResponseTemplate::new(200).set_body_json(json!({"id":"one","status":"completed","source_sha256":crate::provenance::digest(b"model"),"slice":{"project_id":"part","output_dir":"one/slice"},"preflight":{"status":"modeled_checks_passed"},"final_layout":{"state":"passed"},"artifacts":artifacts}))
         }).expect(1).mount(&server).await;
         let mut job = request();
         job.build_plate = Some(BuildPlate::TexturedPei);
@@ -578,6 +590,17 @@ else:
             "projects/part/one/slice/model.gcode.3mf"
         );
         assert_eq!(done["result"]["estimates"]["time_native"], "2m");
+        Mock::given(body_partial_json(
+            json!({"params":{"source":"busy/model.3mf"}}),
+        ))
+        .respond_with(
+            ResponseTemplate::new(422).set_body_json(json!({"code":"slice","error":"busy"})),
+        )
+        .mount(&server)
+        .await;
+        job.output_dir = "busy".into();
+        let refused = finish(&worker, job.clone()).await;
+        assert_eq!(refused["failure"]["code"], "slice_rejected", "{refused}");
         job.output_dir = "two".into();
         Mock::given(body_partial_json(
             json!({"params":{"source":"two/model.3mf"}}),

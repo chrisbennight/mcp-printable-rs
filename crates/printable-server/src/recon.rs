@@ -813,12 +813,15 @@ impl ReconWorker {
     /// absent files. Each job's check stands alone, so a check that fails
     /// withholds only its own job.
     pub async fn readiness(&self) -> (bool, Value) {
-        let (reconstruct, depth, object, preparation, geometry) = tokio::join!(
+        let planner = self.image_to_3d_script();
+        let assets = planner.with_file_name("image_to_3d");
+        let (reconstruct, depth, object, preparation, geometry, image) = tokio::join!(
             self.missing_checkpoints(),
             self.missing_depth_files(),
             self.missing_object_files(),
             self.preparation_status(),
-            self.geometry_readiness()
+            self.geometry_readiness(),
+            self.check(&planner, &assets)
         );
         let present = |check: &Result<Vec<String>, ToolError>| matches!(check, Ok(missing) if missing.is_empty());
         let describe = |check: Result<Vec<String>, ToolError>| match check {
@@ -828,7 +831,7 @@ impl ReconWorker {
         let workspace_ready = self.workspace.ready();
         let capabilities = Readiness {
             image_to_3d: workspace_ready
-                && self.image_to_3d_script().is_file()
+                && present(&image)
                 && matches!(
                     self.photo_jobs.history(),
                     PhotoJobHistory::Empty | PhotoJobHistory::Retained
@@ -857,6 +860,7 @@ impl ReconWorker {
                 .cloned(),
         };
         let mut missing = json!({
+            "image_to_3d": describe(image),
             "reconstruct": describe(reconstruct),
             "depth": describe(depth),
             "object": describe(object),
@@ -1633,6 +1637,7 @@ fn foreground_code(code: Option<&str>) -> &'static str {
         Some("protocol") => "protocol",
         Some("cancelled") => "cancelled",
         Some("print_check_failed") => "print_check_failed",
+        Some("slice_rejected") => "slice_rejected",
         Some("geometry") => "geometry",
         Some("geometry_resource_limit") => "geometry_resource_limit",
         Some("geometry_time_limit") => "geometry_time_limit",

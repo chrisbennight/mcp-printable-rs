@@ -100,6 +100,11 @@ async fn forward_inner(endpoint: Option<&str>, request: SliceRequest) -> Result<
                     .into(),
             ));
         }
+        if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY
+            && let Some(message) = value["error"].as_str()
+        {
+            return Err(ToolError::SliceRejected(message.into()));
+        }
         return Err(slice_error(
             value["error"]
                 .as_str()

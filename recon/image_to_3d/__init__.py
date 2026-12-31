@@ -14,16 +14,7 @@ from .mesh import square_steps
 from .picker import PlanSettings, Spool, StackModel, lab_palette, pick_plans, trimmed
 from .verification import verify
 
-PLATE_KEYS = {
-    "Cool Plate": "cool_plate_temp",
-    "Engineering Plate": "eng_plate_temp",
-    "High Temp Plate": "hot_plate_temp",
-    "Textured PEI Plate": "textured_plate_temp",
-    "Supertack Plate": "supertack_plate_temp",
-}
-
-
-def _artwork(image, length, nozzle, printer, settings, plate):
+def _artwork(image, length, nozzle, printer, settings, temperature_key):
     with Image.open(image, formats=("JPEG", "PNG", "WEBP")) as source:
         if source.width * source.height > Image.MAX_IMAGE_PIXELS:
             raise ValueError("Image exceeds the decoder pixel limit")
@@ -33,7 +24,8 @@ def _artwork(image, length, nozzle, printer, settings, plate):
         raise ValueError("Image is narrower than the nozzle")
     profile, _ = _print_settings(printer, nozzle, [{"name": "PLA", "hex": "#808080", "type": "PLA"}],
                                  settings.layer_mm, settings.first_layer_mm, size)
-    if plate not in PLATE_KEYS or min(map(float, profile[PLATE_KEYS[plate]])) <= 0:
+    if any(min(map(float, profile.get(key, [0]))) <= 0
+           for key in (temperature_key, temperature_key + "_initial_layer")):
         raise ValueError("No PLA temperature for this printer and build plate")
     # Limit the number of pixels before expanding each one to four mesh corners.
     pitch = max(nozzle / 2, length / 1024)
@@ -92,7 +84,7 @@ def plan(image: Path, output: Path, params: dict) -> dict:
     library = [Spool(f["name"], f["color"], f["td"]) for f in params["filaments"]]
     slots = {f["name"]: f["slot"] for f in params["filaments"] if f.get("slot")}
     settings = PlanSettings(params["max_layers"], params["layer_height"], params["max_colors"], params["max_swaps"])
-    image, size, pitch = _artwork(image, params["size_mm"], nozzle, printer, settings, plate)
+    image, size, pitch = _artwork(image, params["size_mm"], nozzle, printer, settings, params.get("temperature_key", "textured_plate_temp"))
     winner, height, preview, error, count = _choose(image, library, settings, params["quality"], pitch, nozzle)
     vertices, triangles = square_steps(settings.first_layer_mm + settings.layer_mm * height, size)
     start = library[winner.runs[0][0]].name

@@ -16,6 +16,9 @@ pub enum ToolError {
     /// Native slice preparation, lifecycle or toolpath review failed.
     #[error("{0}")]
     Slice(String),
+    /// The worker explicitly declined a request, so its outcome is known.
+    #[error("{0}")]
+    SliceRejected(String),
     #[error("native Orca capture is unavailable: {0}")]
     NativeCaptureUnavailable(String),
     /// A typed printer service failure; mutation uncertainty must not be retried blindly.
@@ -102,7 +105,7 @@ impl ToolError {
         match self {
             ToolError::Cad(_) => "cad_build",
             ToolError::Validation(_) => "validation",
-            ToolError::Slice(_) => "slice",
+            ToolError::Slice(_) | ToolError::SliceRejected(_) => "slice",
             ToolError::NativeCaptureUnavailable(_) => "native_capture_unavailable",
             ToolError::Printer(bambuddy_api::ApiError::AmbiguousOutcome) => {
                 "printer_outcome_unknown"
