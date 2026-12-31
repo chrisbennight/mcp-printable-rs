@@ -152,7 +152,7 @@ def _write_mesh(zf: zipfile.ZipFile, vertices: np.ndarray, triangles: np.ndarray
         stream.write(b'</triangles></mesh></object></resources><build/></model>')
 
 
-def _main_model_xml(version: str, x_mm: float, y_mm: float) -> bytes:
+def _main_model_xml(version: str, x_mm: float, y_mm: float, z_mm: float) -> bytes:
     root = _model_root()
     # Bambu Studio opens a file as its own project, with settings, only if Application starts with its name.
     _metadata(root, "Application", f"BambuStudio-{version}")
@@ -167,7 +167,7 @@ def _main_model_xml(version: str, x_mm: float, y_mm: float) -> bytes:
     build = ET.SubElement(root, f"{{{CORE_NS}}}build", {f"{{{PROD_NS}}}UUID": BUILD_UUID})
     ET.SubElement(build, f"{{{CORE_NS}}}item",
                   {"objectid": "2", f"{{{PROD_NS}}}UUID": ITEM_UUID,
-                   "transform": f"{IDENTITY} {x_mm!r} {y_mm!r} 0", "printable": "1"})
+                   "transform": f"{IDENTITY} {x_mm!r} {y_mm!r} {z_mm:.4f}", "printable": "1"})
     return _xml(root)
 
 
@@ -257,13 +257,16 @@ def write_3mf(plan: PrintPlan, spools: dict[str, Spool], out: Path, printer: str
     settings, bed = _print_settings(printer, nozzle_mm, filaments, plan.layer_mm, plan.first_layer_mm, plan.size_mm)
     settings["curr_bed_type"] = build_plate
     width, depth = plan.size_mm
-    vertices = plan.vertices - [width / 2, depth / 2, 0.0]
+    # Orca centres the mesh on all three axes. Put the offset in the build
+    # transform so re-export preserves both local coordinates and bed placement.
+    z_mm = float(plan.vertices[:, 2].max()) / 2
+    vertices = plan.vertices - [width / 2, depth / 2, z_mm]
     x_mm, y_mm = (b / 2 for b in bed)
     swaps = [(top, chosen[name], filaments[chosen[name] - 1]["hex"]) for top, name in plan.swaps]
     members = [
         ("[Content_Types].xml", _types_xml()),
         ("_rels/.rels", _rels_xml("/3D/3dmodel.model")),
-        ("3D/3dmodel.model", _main_model_xml(str(settings["version"]), x_mm, y_mm)),
+        ("3D/3dmodel.model", _main_model_xml(str(settings["version"]), x_mm, y_mm, z_mm)),
         ("3D/_rels/3dmodel.model.rels", _rels_xml(OBJECT_PATH)),
         ("Metadata/project_settings.config",
          (json.dumps(settings, indent=4, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n").encode()),

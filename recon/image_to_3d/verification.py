@@ -31,7 +31,7 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
     actual = {}
     changes = []
     slot = top = None
-    count = 0
+    count = conditional_depth = 0
     model = printed = selected = relative = relative_e = False
     pending = bed = nozzle = None
     x = y = z = None
@@ -40,6 +40,16 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
     with gcode.open(encoding="utf-8") as lines:
         for line in lines:
             line = line.lstrip()
+            # Optional firmware branches cannot prove a layer or tool selection.
+            command = line.partition(";")[0].split(maxsplit=1)
+            if command and command[0] == "M622":
+                conditional_depth += 1
+            elif command and command[0] == "M623":
+                conditional_depth -= 1
+                if conditional_depth < 0:
+                    raise ValueError("Unexpected end of conditional commands")
+            if conditional_depth:
+                continue
             if line.startswith("; Z_HEIGHT:"):
                 top = float(line.partition(":")[2])
             elif line.startswith("; LAYER_HEIGHT:"):
@@ -133,7 +143,7 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
                     if profiles != [plan["filament_profile"]] * len(plan["colors"]):
                         raise ValueError("Sliced filament profiles differ from the project")
                     actual[key] = profiles
-    if not printed or count != plan["layers"] or top is not None:
+    if conditional_depth or not printed or count != plan["layers"] or top is not None:
         raise ValueError("Sliced layer count differs from the project")
     if pending is not None or changes != plan["swaps"]:
         raise ValueError("Sliced AMS changes differ from the project")

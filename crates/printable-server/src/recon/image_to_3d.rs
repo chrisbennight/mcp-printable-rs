@@ -400,6 +400,12 @@ impl ReconWorker {
                 ));
             }
         }
+        if state["status"] == "interrupted" {
+            return Err(reconstruction_error(
+                "outcome_unknown",
+                "slicer completion is uncertain. Inspect the slice subdirectory before retrying",
+            ));
+        }
         if state["status"] == "cancelled" {
             return Err(reconstruction_error("cancelled", "slicing was cancelled"));
         }
