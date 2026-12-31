@@ -24,16 +24,29 @@ def verify_camera_replay(actual, expected):
 
 
 def check_image_to_3d(call, project):
-    # A 32 x 32 PNG split vertically between black and white needs a filament change.
-    path = project["root"] + "/split.png"
-    call("artifact", "write", {"path": path, "data_base64":
-        "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAAAAABWESUoAAAAIUlEQVR4nGNkQAP/0fhMDATAqAIIGA0HCBgNBwgYHuEAAJNNAT/Se0INAAAAAElFTkSuQmCC"})
+    # A black and white split exercises the original PLA defaults and fixed slots.
+    check_picture(call, project, "picture",
+        "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAAAAABWESUoAAAAIUlEQVR4nGNkQAP/0fhMDATAqAIIGA0HCBgNBwgYHuEAAJNNAT/Se0INAAAAAElFTkSuQmCC",
+        [{"name": "Black", "color": "#3D3D3C", "td": 0.6, "slot": 2},
+         {"name": "White", "color": "#ECEADE", "td": 5.6, "slot": 1}], size_mm=32.7, max_swaps=1)
+    # Five saturated bands need all five spools, with the black spool on a second AMS.
+    trays = {"#FFFFFF": 2, "#0000FF": 0, "#00FF00": 3, "#FF0000": 1, "#000000": 7}
+    plan = check_picture(call, project, "bands",
+        "iVBORw0KGgoAAAANSUhEUgAAADIAAAAUCAIAAABAqPnNAAAAQ0lEQVR4nM3OsQ0AIBDDQOP9d4YF0DcU+ForUhajPdb1kPe4lSRJkiRJkiRJkiRJkiRJkiRJkiRJkiRJkiRJ8veBuwMn0gUlUZJhswAAAABJRU5ErkJggg==",
+        [{"name": c, "color": c, "td": 0.6, "mapping_id": i} for c, i in trays.items()],
+        size_mm=30, material="PETG", max_colors=5, max_layers=20)
+    if (not plan["filament_profile"].startswith("Bambu PETG HF ")
+            or {s["color"]: s["mapping_id"] for s in plan["slots"].values()} != trays):
+        raise ValueError("The PETG loading guide does not match the supplied trays")
+
+
+def check_picture(call, project, name, png, filaments, **settings):
+    path = project["root"] + "/" + name + ".png"
+    call("artifact", "write", {"path": path, "data_base64": png})
     job = call("photo", "image_to_3d", {
-        "project_id": project["project_id"], "image": path, "output_dir": "picture",
-        "printer": "P1S", "build_plate": "Textured PEI Plate", "size_mm": 32.7,
-        "quality": "fast", "max_swaps": 1, "filaments": [
-            {"name": "Black", "color": "#3D3D3C", "td": 0.6, "slot": 2},
-            {"name": "White", "color": "#ECEADE", "td": 5.6, "slot": 1}]})
+        "project_id": project["project_id"], "image": path, "output_dir": name,
+        "printer": "P1S", "build_plate": "Textured PEI Plate",
+        "quality": "fast", "filaments": filaments, **settings})
     deadline = time.monotonic() + 360
     while job["state"] in ("queued", "running") and time.monotonic() < deadline:
         time.sleep(1)
@@ -41,9 +54,12 @@ def check_image_to_3d(call, project):
     if job["state"] != "succeeded":
         raise ValueError(f"Image to 3D did not complete: {job.get('failure')}")
     result = job["result"]
-    if (not result["verification"]["ok"] or len(result["plan"]["swaps"]) != 1
+    plan = result["plan"]
+    used = {plan["start_slot"], *(swap["slot"] for swap in plan["swaps"])}
+    if (not result["verification"]["ok"] or len(used) != len(filaments)
             or not result["package"]["path"].endswith("/model.gcode.3mf")):
-        raise ValueError("Image to 3D did not deliver a checked two-colour package")
+        raise ValueError(f"Image to 3D did not deliver a checked {len(filaments)}-colour package")
+    return plan
 
 
 def run(client, output, *, with_photo=False):

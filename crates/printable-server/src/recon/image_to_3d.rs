@@ -12,7 +12,7 @@ use std::collections::HashSet;
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Spool {
-    /// Unique label for this PLA spool.
+    /// Unique spool label.
     #[schemars(length(min = 1, max = 80))]
     name: String,
     /// Measured colour in #RRGGBB form.
@@ -21,10 +21,21 @@ struct Spool {
     /// Transmission distance in millimetres.
     #[schemars(range(max = 100.0), extend("exclusiveMinimum" = 0.0))]
     td: f64,
-    /// Optional fixed AMS position, one-based.
+    /// Fixed 3MF filament position, one-based.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1, max = 4))]
+    #[schemars(range(min = 1, max = 64))]
     slot: Option<u8>,
+    /// Reported global tray ID for the loading guide.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mapping_id: Option<u8>,
+}
+
+#[derive(Clone, Default, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "UPPERCASE")]
+enum Material {
+    #[default]
+    Pla,
+    Petg,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -63,9 +74,6 @@ fn colors() -> u8 {
 fn layers() -> u8 {
     32
 }
-fn swaps() -> u8 {
-    3
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -86,21 +94,24 @@ pub struct ImageTo3dRequest {
     /// Layer height in millimetres, 0.08, 0.10 or 0.12.
     #[serde(default = "layer")]
     layer_height: f64,
-    /// PLA spools to choose from. Up to four are used.
+    #[serde(default)]
+    material: Material,
+    /// Candidate spools of the chosen material.
     #[schemars(length(min = 1, max = 32))]
     filaments: Vec<Spool>,
     #[serde(default = "colors")]
-    #[schemars(range(min = 1, max = 4))]
+    #[schemars(range(min = 1, max = 32))]
     max_colors: u8,
     #[serde(default = "layers")]
     #[schemars(range(min = 4, max = 64))]
     max_layers: u8,
-    #[serde(default = "swaps")]
-    #[schemars(range(max = 12))]
-    max_swaps: u8,
+    /// Defaults to three or max_colors minus one, whichever is greater.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 63))]
+    max_swaps: Option<u8>,
     #[serde(default)]
     quality: Quality,
-    /// Supply the installed surface to also slice and check the package. Requires a matching PLA temperature in the printer profile. No printer is contacted.
+    /// Installed surface for optional slicing and verification.
     #[serde(skip_serializing_if = "Option::is_none")]
     build_plate: Option<BuildPlate>,
 }
@@ -122,17 +133,18 @@ impl ImageTo3dRequest {
                 "use a long side of 10 to 350 mm, a 0.2 or 0.4 mm nozzle and a 0.08, 0.10 or 0.12 mm layer",
             ));
         }
-        if !(1..=4).contains(&self.max_colors)
+        if !(1..=32).contains(&self.max_colors)
             || !(4..=64).contains(&self.max_layers)
-            || self.max_swaps > 12
+            || self.max_swaps.is_some_and(|n| n > 63)
             || !(1..=32).contains(&self.filaments.len())
         {
             return Err(invalid(
-                "give 1 to 32 PLA spools, 1 to 4 colours, 4 to 64 layers and at most 12 changes",
+                "give 1 to 32 spools, 1 to 32 colours, 4 to 64 layers and at most 63 changes",
             ));
         }
         let mut names = HashSet::new();
         let mut slots = HashSet::new();
+        let mut trays = HashSet::new();
         for spool in &self.filaments {
             if spool.name.trim().is_empty()
                 || spool.name.chars().count() > 80
@@ -140,10 +152,11 @@ impl ImageTo3dRequest {
                 || !names.insert(spool.name.trim())
                 || spool
                     .slot
-                    .is_some_and(|slot| !(1..=4).contains(&slot) || !slots.insert(slot))
+                    .is_some_and(|slot| !(1..=64).contains(&slot) || !slots.insert(slot))
+                || spool.mapping_id.is_some_and(|tray| !trays.insert(tray))
             {
                 return Err(invalid(
-                    "give every spool a unique name of 1 to 80 characters and use each fixed slot from 1 to 4 only once",
+                    "give every spool a unique name of 1 to 80 characters and use each fixed slot (1 to 64) and tray ID only once",
                 ));
             }
             if !spool

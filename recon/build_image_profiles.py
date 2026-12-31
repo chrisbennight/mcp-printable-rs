@@ -4,29 +4,11 @@ import json
 import sys
 from pathlib import Path
 
-_X1C = {
-    0.4: ("0.08mm High Quality @BBL X1C", "Bambu PLA Basic @BBL X1C"),
-    0.2: ("0.08mm High Quality @BBL X1C 0.2 nozzle", "Bambu PLA Basic @BBL X1C 0.2 nozzle"),
-}
-
-
-def _own(short: str, name: str = "High Quality") -> dict[float, tuple[str, str]]:
-    return {
-        0.4: (f"0.08mm {name} @BBL {short}", f"Bambu PLA Basic @BBL {short}"),
-        0.2: (f"0.08mm {name} @BBL {short} 0.2 nozzle", f"Bambu PLA Basic @BBL {short} 0.2 nozzle"),
-    }
-
-
-PRESETS = {
-    "A1": _own("A1"),
-    "A1 mini": _own("A1M"),
-    "P1P": _own("P1P"),
-    "P1S": {**_X1C, 0.4: (_X1C[0.4][0], "Bambu PLA Basic @BBL P1S 0.4 nozzle")},
-    "P2S": _own("P2S"),
-    "X1 Carbon": _X1C,
-    "X1E": _X1C,
-    "H2S": _own("H2S"),
-    "H2D": _own("H2D", "Extra Fine"),
+# The process name is shared across some printers. Filament compatibility
+# depends on the specific machine and nozzle, even for a shared process.
+PROCESS_NAMES = {
+    "A1": "A1", "A1 mini": "A1M", "P1P": "P1P", "P1S": "X1C",
+    "P2S": "P2S", "X1 Carbon": "X1C", "X1E": "X1C", "H2S": "H2S", "H2D": "H2D",
 }
 
 # Preset bookkeeping, and settings that only OrcaSlicer has.
@@ -118,19 +100,28 @@ def build(profiles: Path, output: Path) -> None:
     index = load_index(profiles / "BBL")
     version = json.loads((profiles / "BBL.json").read_text(encoding="utf-8"))["version"]
     templates = {}
-    for printer, by_nozzle in PRESETS.items():
-        for nozzle, (process, filament) in by_nozzle.items():
+    for printer, short in PROCESS_NAMES.items():
+        quality = "Extra Fine" if printer == "H2D" else "High Quality"
+        for nozzle in (0.4, 0.2):
             machine = f"Bambu Lab {printer} {nozzle} nozzle"
-            for kind, name in (("process", process), ("filament", filament)):
-                if machine not in resolve(index, kind, name)["compatible_printers"]:
-                    raise ValueError(f"{name} is not published for {machine}")
-            templates[f"{printer.lower().replace(' ', '-')}-{nozzle}"] = {
-                "source": {"profile_version": version},
-                "presets": {"machine": machine, "process": process, "filament": filament},
-                "machine": to_studio(resolve(index, "machine", machine)),
-                "process": to_studio(resolve(index, "process", process)),
-                "filament": to_studio(resolve(index, "filament", filament)),
-            }
+            process = f"0.08mm {quality} @BBL {short}" + (" 0.2 nozzle" if nozzle == 0.2 else "")
+            process_settings = resolve(index, "process", process)
+            if machine not in process_settings["compatible_printers"]:
+                raise ValueError(f"{process} is not published for {machine}")
+            for material, preset in (("PLA", "Bambu PLA Basic"), ("PETG", "Bambu PETG HF")):
+                matches = [resolve(index, kind, name) for kind, name in index
+                           if kind == "filament" and name.startswith(preset + " @BBL ")]
+                compatible = [f for f in matches if machine in f["compatible_printers"]]
+                if len(compatible) != 1 or compatible[0]["filament_type"] != [material]:
+                    raise ValueError(f"Expected one {preset} profile for {machine}")
+                filament = compatible[0]
+                templates[f"{printer}-{nozzle}-{material}"] = {
+                    "source": {"profile_version": version},
+                    "presets": {"machine": machine, "process": process, "filament": filament["name"]},
+                    "machine": to_studio(resolve(index, "machine", machine)),
+                    "process": to_studio(process_settings),
+                    "filament": to_studio(filament),
+                }
     set_filament_lengths(list(templates.values()))
     output.mkdir(parents=True, exist_ok=True)
     (output / "profiles.json").write_text(json.dumps(templates), encoding="utf-8")

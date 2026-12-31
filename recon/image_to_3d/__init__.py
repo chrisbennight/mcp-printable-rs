@@ -1,4 +1,4 @@
-"""Plan a PLA relief from an image and a list of available spools."""
+"""Plan a layered relief from an image and a list of available spools."""
 
 import json
 from pathlib import Path
@@ -14,7 +14,7 @@ from .mesh import square_steps
 from .picker import PlanSettings, Spool, StackModel, lab_palette, pick_plans, trimmed
 from .verification import verify
 
-def _artwork(image, length, nozzle, printer, settings, temperature_key):
+def _artwork(image, length, nozzle, printer, material, settings, temperature_key):
     with Image.open(image, formats=("JPEG", "PNG", "WEBP")) as source:
         if source.width * source.height > Image.MAX_IMAGE_PIXELS:
             raise ValueError("Image exceeds the decoder pixel limit")
@@ -22,11 +22,11 @@ def _artwork(image, length, nozzle, printer, settings, temperature_key):
     size = tuple(length * n / max(rgb.size) for n in rgb.size)
     if min(size) < nozzle:
         raise ValueError("Image is narrower than the nozzle")
-    profile, _ = _print_settings(printer, nozzle, [{"name": "PLA", "hex": "#808080", "type": "PLA"}],
+    profile, _ = _print_settings(printer, nozzle, material, ["#808080"],
                                  settings.layer_mm, settings.first_layer_mm, size)
     if any(min(map(float, profile.get(key, [0]))) <= 0
            for key in (temperature_key, temperature_key + "_initial_layer")):
-        raise ValueError("No PLA temperature for this printer and build plate")
+        raise ValueError(f"No {material} temperature for this build plate on {printer}. Select a compatible surface.")
     # Limit the number of pixels before expanding each one to four mesh corners.
     pitch = max(nozzle / 2, length / 1024)
     dimensions = tuple(round(n / pitch) for n in size)
@@ -82,9 +82,12 @@ def plan(image: Path, output: Path, params: dict) -> dict:
     nozzle = params["nozzle_diameter"]
     plate = params.get("build_plate", "Textured PEI Plate")
     library = [Spool(f["name"], f["color"], f["td"]) for f in params["filaments"]]
-    slots = {f["name"]: f["slot"] for f in params["filaments"] if f.get("slot")}
-    settings = PlanSettings(params["max_layers"], params["layer_height"], params["max_colors"], params["max_swaps"])
-    image, size, pitch = _artwork(image, params["size_mm"], nozzle, printer, settings, params.get("temperature_key", "textured_plate_temp"))
+    material = params.get("material", "PLA")
+    colors = params["max_colors"]
+    settings = PlanSettings(params["max_layers"], params["layer_height"], colors,
+                            params.get("max_swaps", max(3, colors - 1)))
+    image, size, pitch = _artwork(image, params["size_mm"], nozzle, printer, material, settings,
+                                  params.get("temperature_key", "textured_plate_temp"))
     original = image
     while True:
         winner, height, preview, error, count = _choose(image, library, settings, params["quality"], pitch, nozzle)
@@ -107,7 +110,8 @@ def plan(image: Path, output: Path, params: dict) -> dict:
             swaps.append((settings.layer_top_mm(layer), library[spool].name))
         layer += layers
     mesh = PrintPlan(vertices, triangles, settings.first_layer_mm, settings.layer_mm, start, tuple(swaps))
-    report = write_3mf(mesh, {s.name: s for s in library}, output / "model.3mf", printer, nozzle, slots, plate)
+    spools = {f["name"]: f for f in params["filaments"]}
+    report = write_3mf(mesh, spools, output / "model.3mf", printer, nozzle, material, plate)
     report.update(resolution_px=list(image.size), reduced_for_layout=image.size != original.size,
                   layers=layer, candidates=count, predicted_mean_delta_e_2000=round(error, 3))
     report["temperature_key"] = params.get("temperature_key", "textured_plate_temp")
