@@ -11,9 +11,9 @@ use axum::{
     routing::{get, post},
 };
 use printable_server::recon::{
-    AnalyzeRequest, CompareJob, DepthRequest, GeometryConfig, ObjectModel, ObjectRequest,
-    PhotoJobListRequest, PhotoJobRequest, ReconConfig, ReconRequest, ReconWorker, TrellisConfig,
-    worker_message,
+    AnalyzeRequest, CompareJob, DepthRequest, GeometryConfig, ImageTo3dRequest, ObjectModel,
+    ObjectRequest, PhotoJobListRequest, PhotoJobRequest, ReconConfig, ReconRequest, ReconWorker,
+    TrellisConfig, worker_message,
 };
 use printable_workspace::Workspace;
 use serde_json::{Value, json};
@@ -107,6 +107,9 @@ async fn main() -> anyhow::Result<()> {
             ),
             object_model: path("PRINTABLE_RECON_OBJECT_MODEL", "/models/pixal3d"),
             object_timeout: Duration::from_secs(object_timeout),
+            slicer_endpoint: std::env::var("PRINTABLE_SLICER_ENDPOINT")
+                .ok()
+                .filter(|s| !s.is_empty()),
             trellis: TrellisConfig::configure(&|name| std::env::var(name).ok())
                 .map_err(anyhow::Error::msg)?,
             geometry: GeometryConfig::configure(&|name| std::env::var(name).ok())
@@ -145,6 +148,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/reconstruct", post(reconstruct))
         .route("/depth", post(depth))
         .route("/object", post(object))
+        .route("/photo/image_to_3d", post(photo_image_to_3d))
         .route("/photo/analyze", post(photo_analyze))
         .route("/photo/compare", post(photo_compare))
         .route("/photo/jobs/status", post(photo_job_status))
@@ -234,6 +238,12 @@ fn photo_answer(
     }
 }
 
+async fn photo_image_to_3d(
+    State(worker): State<Arc<ReconWorker>>,
+    Json(request): Json<ImageTo3dRequest>,
+) -> (StatusCode, Json<Value>) {
+    photo_answer(worker.submit_image_to_3d(request))
+}
 async fn photo_analyze(
     State(worker): State<Arc<ReconWorker>>,
     Json(request): Json<AnalyzeRequest>,

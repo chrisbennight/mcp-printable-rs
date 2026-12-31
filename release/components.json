@@ -6,6 +6,7 @@
     "LICENSE",
     "crates/printable-imaging/assets/LICENSE-Fira-OFL.txt",
     "recon/NOTICE",
+    "recon/image_to_3d/profiles/SOURCE.md",
     "release/notices/orca/LICENSE-OrcaSlicer.txt",
     "release/notices/orca/copyright-expat.txt",
     "release/notices/orca/copyright-libmspack.txt",
@@ -92,6 +93,19 @@
         "/usr/share/doc/virtualgl-3.1.5/LICENSE.txt",
         "/usr/share/doc/virtualgl-3.1.5/LICENSE-FLTK.txt",
         "/usr/share/doc/virtualgl-3.1.5/LGPL.txt"
+      ]
+    },
+    {
+      "name": "Bambu Lab profiles and purge data from OrcaSlicer",
+      "version": "2.5.4",
+      "roles": ["recon"],
+      "license": "AGPL-3.0-only",
+      "source_url": "https://github.com/chrisbennight/OrcaSlicer/tree/79d61e47701cf6517c4b1437a6a229a4140a6722/resources",
+      "source_commit": "79d61e47701cf6517c4b1437a6a229a4140a6722",
+      "recipe_paths": ["Dockerfile", "recon/build_image_profiles.py", "recon/image_to_3d/profiles/SOURCE.md"],
+      "notice_locations": [
+        "/opt/printable/recon/image_to_3d/profiles/SOURCE.md",
+        "/usr/share/doc/printable/LICENSE-OrcaSlicer.txt"
       ]
     },
     {

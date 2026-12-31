@@ -11036,6 +11036,7 @@ async fn photo_objects_are_rebuilt_as_checked_solids_unless_the_raw_surface_is_k
             object_script: runtime.join("generate_object.py"),
             object_model: runtime.clone(),
             object_timeout: timeout,
+            slicer_endpoint: None,
             trellis: None,
             geometry: None,
             cpu_threads: 1,

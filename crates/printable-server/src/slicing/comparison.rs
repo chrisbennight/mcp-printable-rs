@@ -196,12 +196,19 @@ impl Budget {
 /// Native header strings retain their original units and ordered material slots.
 /// Missing breakdowns are not inferred from toolpath lengths or material flags.
 fn estimates(path: &std::path::Path, budget: &Budget) -> Result<Value, ToolError> {
+    native_estimates(path, || budget.check())
+}
+
+pub(crate) fn native_estimates(
+    path: &std::path::Path,
+    check: impl Fn() -> Result<(), ToolError>,
+) -> Result<Value, ToolError> {
     let mut reader = BufReader::new(File::open(path)?);
     let mut line = Vec::new();
     let (mut time, mut grams) = (None, None);
     let mut bambu_time_headers = 0;
     loop {
-        budget.check()?;
+        check()?;
         line.clear();
         let count = reader.by_ref().take(65537).read_until(b'\n', &mut line)?;
         if count == 0 {

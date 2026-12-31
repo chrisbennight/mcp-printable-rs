@@ -118,11 +118,12 @@ counted yet, and a worker that stopped answering may still appear available.
 `photo_read` `list` answers from the worker directly. An
 unknown history does not mean earlier jobs were deleted; check again once the
 worker answers.
-While no photograph model is ready and `available` is not `true`, `photo_read`
+When neither a photograph model nor Image to 3D is ready and
+`available` is not `true`, `photo_read`
 `status` and `list` and `photo` `cancel` return `unavailable` with the same
 explanation; the refusal names the tool and action, for example "`photo_read`
 `status` is unavailable", and points to the `status` tool's `photo_jobs`
-section. When a model is ready, these actions go to the worker. The worker
+section. When a model or Image to 3D is ready, these actions go to the worker. The worker
 opens its job history when it starts, during each readiness check, and before
 a submit or cancel. `photo_read` `status` and `list` do not open the history
 themselves: until it is open they return `jobs_unavailable` with the cause.

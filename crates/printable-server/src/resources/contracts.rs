@@ -189,6 +189,7 @@ mod tests {
                 depth: false,
                 object: false,
                 analyze: false,
+                image_to_3d: false,
                 photo_jobs: crate::recon::PhotoJobHistory::Empty,
                 library: false,
             },
@@ -198,6 +199,7 @@ mod tests {
                 depth: true,
                 object: true,
                 analyze: true,
+                image_to_3d: true,
                 photo_jobs: crate::recon::PhotoJobHistory::Retained,
                 library: true,
             },
@@ -339,6 +341,7 @@ mod tests {
             ("photo", "depth"),
             ("photo", "object"),
             ("photo", "analyze"),
+            ("photo", "image_to_3d"),
             ("photo", "compare"),
         ] {
             let uri = format!("printable://contracts/{tool}/{action}");
@@ -389,6 +392,7 @@ mod tests {
                         depth: true,
                         object: true,
                         analyze: true,
+                        image_to_3d: true,
                         photo_jobs: crate::recon::PhotoJobHistory::Retained,
                         library: true,
                     }

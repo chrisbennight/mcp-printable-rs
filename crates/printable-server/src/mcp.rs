@@ -189,6 +189,11 @@ impl PrintableServer {
                 .recon
                 .as_ref()
                 .is_some_and(|recon| recon.can_analyze()),
+            image_to_3d: self
+                .settings
+                .recon
+                .as_ref()
+                .is_some_and(|client| client.can_plan_image()),
             photo_jobs: self
                 .settings
                 .recon
@@ -1030,6 +1035,7 @@ mod tests {
             depth: true,
             object: true,
             analyze: true,
+            image_to_3d: true,
             photo_jobs: crate::recon::PhotoJobHistory::Retained,
             library: true,
         };
@@ -1123,7 +1129,7 @@ mod tests {
         ("slice_read", 2_455, 0),
         ("printer", 7_551, 0),
         ("print", 9_863, 0),
-        ("status", 208, 2_694),
+        ("status", 208, 2_823),
         ("inspect", 4_493, 0),
         ("edit", 4_634, 0),
         ("blender_execute", 1_975, 1_116),
@@ -1144,7 +1150,7 @@ mod tests {
         ("catalog", 8_572, 0),
         ("head", 18_785, 0),
         ("head_read", 285, 0),
-        ("photo", 10_362, 0),
+        ("photo", 13_076, 0),
         ("photo_read", 847, 0),
         ("library", 1_583, 0),
         ("library_read", 1_335, 0),
@@ -1155,7 +1161,7 @@ mod tests {
     const DESCRIPTION_BUDGET: usize = 600;
     /// Bytes of every advertised tool entry together: names, descriptions,
     /// annotations and schemas.
-    const CATALOG_BUDGET: usize = 209_208;
+    const CATALOG_BUDGET: usize = 211_956;
 
     #[test]
     fn advertised_contracts_stay_within_their_size_budgets() {
@@ -1165,6 +1171,7 @@ mod tests {
             depth: true,
             object: true,
             analyze: true,
+            image_to_3d: true,
             photo_jobs: crate::recon::PhotoJobHistory::Retained,
             library: true,
         };

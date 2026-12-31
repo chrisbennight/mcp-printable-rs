@@ -288,6 +288,12 @@ jobs:
           sudo chown -R 10001:10001 "${RUNNER_TEMP}/software-shaders"
       - name: Exercise the independent installation and direct client
         if: steps.scope.outputs.images == 'true'
+        env:
+          COMPOSE_PROFILES: photo
+          PRINTABLE_RECON_IMAGE: printable-recon:ci
+          PRINTABLE_RECON_CPUS: "4"
+          PRINTABLE_RECON_MEMORY: 4g
+          PRINTABLE_RECON_GEOMETRY_CACHE: ""
         run: python3 scripts/test-installation.py printable-server:ci printable-blender:ci --cad-image printable-cad:ci --slicer-image printable-slicer:ci --recovery --evidence-dir target/installation-evidence --shader-cache "${RUNNER_TEMP}/software-shaders"
       - name: Retain discovery evidence
         if: steps.scope.outputs.images == 'true' && (always())

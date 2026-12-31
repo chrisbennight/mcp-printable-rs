@@ -296,6 +296,9 @@ routed_request! {
     enum PhotoRequest {
         Write Depth(crate::recon::DepthRequest) => "printable_photo_depth",
         Write Object(crate::recon::ObjectRequest) => "printable_photo_object",
+        // Keep the separator before the digit in both the action index and the wire name.
+        #[allow(non_camel_case_types)]
+        Write ImageTo_3d(crate::recon::ImageTo3dRequest) => "printable_photo_image_to_3d",
         Write Analyze(crate::recon::AnalyzeRequest) => "printable_photo_analyze",
         Write Relief(relief::ReliefRequest) => "printable_photo_relief",
         Write Lithophane(lithophane::LithophaneRequest) => "printable_photo_lithophane",
@@ -347,7 +350,15 @@ fn photo_schema<const DEPTH: bool, const OBJECT: bool, const ANALYZE: bool>() ->
 fn photo_lithophane_schema() -> Arc<JsonObject> {
     without_actions(
         &workflow_schema_of::<PhotoRequest>(),
-        &["depth", "object", "analyze", "relief", "compare", "cancel"],
+        &[
+            "depth",
+            "object",
+            "analyze",
+            "relief",
+            "compare",
+            "cancel",
+            "image_to_3d",
+        ],
     )
 }
 
@@ -672,6 +683,18 @@ pub fn refuse_unserved(
             Err(photo_jobs_refusal(name, action, available.photo_jobs))
         };
     }
+    if name == PHOTO && action == "image_to_3d" {
+        return if available.image_to_3d {
+            Ok(())
+        } else {
+            Err(unavailable(
+                name,
+                action,
+                "the CPU filament planner or photograph job history is unavailable",
+                "image_to_3d.ready",
+            ))
+        };
+    }
     // Only a relief that starts from a photograph needs the photograph
     // models; one from a finished analysis runs on the server, and a request
     // naming neither is left to ordinary validation.
@@ -723,6 +746,7 @@ fn photo_jobs_served(available: Availability) -> bool {
     available.depth
         || available.object
         || available.analyze
+        || available.image_to_3d
         || available.photo_jobs == crate::recon::PhotoJobHistory::Retained
 }
 
@@ -796,6 +820,8 @@ pub struct Availability {
     pub object: bool,
     /// The photograph worker reports configured geometry models.
     pub analyze: bool,
+    /// The worker can plan layered images on the CPU.
+    pub image_to_3d: bool,
     /// What is known about retained photograph jobs, which stay
     /// inspectable whatever models are mounted.
     pub photo_jobs: crate::recon::PhotoJobHistory,
@@ -843,28 +869,28 @@ fn served(available: Availability) -> impl Iterator<Item = &'static ToolDef> {
 // The parts of the `photo` description, as macros so `concat!` can join them.
 macro_rules! photo_prefix {
     () => {
-        "Geometry from workspace images. lithophane makes a lithophane or attenuation test strip STL, preview and report on CPU."
+        "Workspace images. lithophane makes a plate or test strip STL, preview and report on CPU."
     };
 }
 macro_rules! photo_depth_text {
     () => {
-        "depth writes a 16-bit relative depth PNG and optional normals; calibrate heights per image-to-mold."
+        "depth writes 16-bit relative depth and optional normals. Calibrate per image-to-mold."
     };
 }
 macro_rules! photo_object_text {
     () => {
-        "object generates a millimetre STL, Z up, with Pixal3D or TRELLIS.2; hidden sides are invented, so validate it."
+        "object generates a Z-up STL in mm via Pixal3D or TRELLIS.2. Check invented hidden sides."
     };
 }
 
 macro_rules! photo_analyze_text {
     () => {
-        "analyze caches depth, normals, mask, focal length and confidence; relief builds a checked STL from it; compare scores results against each other, the photograph or a synthetic scene."
+        "analyze caches geometry maps. relief builds a checked STL. compare scores maps and meshes."
     };
 }
 macro_rules! photo_jobs_text {
     () => {
-        "Worker jobs return a job_id: follow and find them with photo_read; stop with cancel."
+        "Follow job_id with photo_read or stop with cancel."
     };
 }
 
@@ -1177,6 +1203,7 @@ pub const TOOLS: &[ToolDef] = &[
             " ",
             photo_analyze_text!(),
             " ",
+            "image_to_3d plans a layered PLA print on CPU as a Bambu 3MF with preview and report. Give build_plate to slice and check filament changes. ",
             photo_jobs_text!()
         ),
         schema: workflow_schema_of::<PhotoRequest>,
@@ -1184,7 +1211,7 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: PHOTO_READ,
-        description: "Inspect retained photograph jobs without changing anything: status follows one job by job_id and list finds jobs. Returns unavailable while no photograph model is ready and no retained jobs are known; the status tool reports photo_jobs. Use photo to start or cancel jobs.",
+        description: "Inspect retained photograph jobs without changing anything: status follows one job by job_id and list finds jobs. Use status to check photo_jobs if the photo worker or its history is unavailable. Use photo to start or cancel jobs.",
         schema: workflow_schema_of::<PhotoReadRequest>,
         annotations: read_only_idempotent,
     },
@@ -1377,6 +1404,7 @@ mod tests {
                 depth,
                 object: false,
                 analyze: false,
+                image_to_3d: false,
                 photo_jobs: crate::recon::PhotoJobHistory::Empty,
                 library: false,
             })
@@ -1622,6 +1650,7 @@ mod tests {
                 depth: false,
                 object: false,
                 analyze: false,
+                image_to_3d: false,
                 photo_jobs: crate::recon::PhotoJobHistory::Empty,
                 library: false,
             })
@@ -1645,6 +1674,7 @@ mod tests {
                 depth: ready,
                 object: ready,
                 analyze: ready,
+                image_to_3d: ready,
                 photo_jobs: if ready {
                     crate::recon::PhotoJobHistory::Retained
                 } else {
@@ -1666,7 +1696,15 @@ mod tests {
             .find(|tool| tool.name == PHOTO)
             .unwrap();
         let actions = schema_actions(&(photo.schema)());
-        for action in ["depth", "object", "analyze", "relief", "compare", "cancel"] {
+        for action in [
+            "depth",
+            "object",
+            "analyze",
+            "relief",
+            "compare",
+            "cancel",
+            "image_to_3d",
+        ] {
             assert!(actions.iter().any(|name| name == action), "{action}");
         }
     }
@@ -1677,7 +1715,12 @@ mod tests {
             head: true,
             ..Availability::default()
         };
-        for (tool, action) in [(PHOTO, "analyze"), (PHOTO, "object"), (HEAD, "reconstruct")] {
+        for (tool, action) in [
+            (PHOTO, "analyze"),
+            (PHOTO, "object"),
+            (PHOTO, "image_to_3d"),
+            (HEAD, "reconstruct"),
+        ] {
             let error =
                 refuse_unserved(tool, cold, &json!({"action": action, "params": {}})).unwrap_err();
             assert_eq!(error.code(), "unavailable", "{tool} {action}");
@@ -1709,8 +1752,20 @@ mod tests {
         let from_analysis = json!({"action": "relief", "params": {"analysis": "0".repeat(64)}});
         assert!(refuse_unserved(PHOTO, cold, &from_analysis).is_ok());
         assert!(refuse_unserved(PHOTO, cold, &json!({"action": "relief"})).is_ok());
+        let cpu_only = Availability {
+            image_to_3d: true,
+            ..cold
+        };
+        for (tool, action) in [
+            (PHOTO, "image_to_3d"),
+            (PHOTO, "cancel"),
+            (PHOTO_READ, "status"),
+        ] {
+            assert!(refuse_unserved(tool, cpu_only, &json!({"action":action})).is_ok());
+        }
         let warm = Availability {
             analyze: true,
+            image_to_3d: true,
             ..cold
         };
         assert!(refuse_unserved(PHOTO, warm, &json!({"action": "analyze"})).is_ok());
@@ -1888,6 +1943,7 @@ mod tests {
             depth: true,
             object: true,
             analyze: true,
+            image_to_3d: true,
             photo_jobs: crate::recon::PhotoJobHistory::Retained,
             library: true,
         }
