@@ -35,6 +35,7 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
     model = printed = selected = relative = relative_e = False
     pending = bed = nozzle = None
     x = y = z = None
+    retracted = {}
     first, step = plan["first_layer_mm"], plan["layer_mm"]
     with gcode.open(encoding="utf-8") as lines:
         for line in lines:
@@ -55,7 +56,10 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
                 top = None
             elif line.startswith(("M620 S", "M621 S")):
                 match = re.match(r"M62([01]) S(\d+)A?\b", line)
-                if not match or int(match[2]) >= 255:  # Unload commands.
+                if not match:
+                    continue
+                if int(match[2]) >= 255:  # An unload is normal after the final layer.
+                    slot = None
                     continue
                 new = int(match[2]) + 1
                 if match[1] == "0":
@@ -71,7 +75,9 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
                     slot = new
             elif line.startswith("T"):
                 tool = re.match(r"T(\d+)\b", line)
-                if tool and int(tool[1]) < 255:
+                if tool and int(tool[1]) in (255, 65535, 65279):
+                    slot = None
+                elif tool and int(tool[1]) < 255:
                     if int(tool[1]) + 1 != pending:
                         raise ValueError("Tool selection disagrees with the AMS slot")
                     selected = True
@@ -93,13 +99,19 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
                     relative_e = line.startswith("M83")
             elif line.startswith(("G0 ", "G1 ", "G2 ", "G3 ", "G92 ")):
                 words = {k: float(v) for k, v in re.findall(r"([XYZE])(-?[0-9.]+)", line.partition(";")[0])}
-                reset = line.startswith("G92 ")
-                old = x, y
-                x, y, z = (words[a] + (v if relative and not reset and v is not None else 0)
-                           if a in words else v for a, v in zip("XYZ", (x, y, z)))
-                if not model or reset or words.get("E", 0) <= 0 or old == (x, y):
+                if line.startswith("G92 "):
+                    if words.keys() & {"X", "Y", "Z"}:
+                        raise ValueError("Unexpected spatial coordinate reset")
                     continue
-                if pending is not None or not relative_e or relative:
+                old = x, y
+                x, y, z = (words[a] + (v if relative and v is not None else 0)
+                           if a in words else v for a, v in zip("XYZ", (x, y, z)))
+                # Restoring previously retracted material adds nothing to the layer.
+                delta = words.get("E", 0) - retracted.get(slot, 0)
+                retracted[slot] = max(0, -delta)
+                if not model or delta <= 1e-8 or old == (x, y):
+                    continue
+                if slot is None or pending is not None or not relative_e or relative:
                     raise ValueError("Unexpected tool or motion mode during model extrusion")
                 if z is None or not math.isclose(z, first + (count - 1) * step, abs_tol=0.001):
                     raise ValueError("Model extrusion is at the wrong height")
@@ -119,7 +131,7 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
                     actual[key] = profiles
     if not printed or count != plan["layers"] or top is not None:
         raise ValueError("Sliced layer count differs from the project")
-    if pending is not None or slot is None or changes != plan["swaps"]:
+    if pending is not None or changes != plan["swaps"]:
         raise ValueError("Sliced AMS changes differ from the project")
     if "filament_settings_id" not in actual:
         raise ValueError("Missing filament profiles")
