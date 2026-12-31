@@ -32,10 +32,11 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
     changes = []
     slot = top = None
     count = 0
-    printed = awaiting_tool = False
+    model = printed = awaiting_tool = False
     first, step = plan["first_layer_mm"], plan["layer_mm"]
     with gcode.open(encoding="utf-8") as lines:
         for line in lines:
+            line = line.lstrip()
             if line.startswith("; Z_HEIGHT:"):
                 top = float(line.partition(":")[2])
             elif line.startswith("; LAYER_HEIGHT:"):
@@ -45,7 +46,9 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
                     raise ValueError("Sliced layer heights differ from the project")
                 if count and not printed:
                     raise ValueError("Sliced layer has no model features")
-                printed = False
+                if not count and slot != plan["start_slot"]:
+                    raise ValueError("Missing initial AMS slot selection")
+                model = printed = False
                 count += 1
                 top = None
             elif line.startswith("M620 S"):
@@ -68,12 +71,17 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
                         raise ValueError("Tool selection disagrees with the AMS slot")
                     awaiting_tool = False
             elif line.startswith("; FEATURE:"):
-                if count and line.strip() != "; FEATURE: Custom":
+                model = count > 0 and line.strip() != "; FEATURE: Custom"
+                if re.search(r"support|tower|brim|skirt|raft", line, re.I):
+                    raise ValueError("Unexpected support, tower or bed adhesion feature")
+            elif model and not printed and line.startswith(("G1 ", "G2 ", "G3 ")):
+                # Orca uses relative extrusion. Ignore stationary priming and travel.
+                fields = line.partition(";")[0].split()[1:]
+                if any(f.startswith(("X", "Y")) for f in fields) and any(
+                        f.startswith("E") and float(f[1:]) > 0 for f in fields):
                     if awaiting_tool:
                         raise ValueError("Missing tool selection after an AMS change")
                     printed = True
-                if re.search(r"support|tower|brim|skirt|raft", line, re.I):
-                    raise ValueError("Unexpected support, tower or bed adhesion feature")
             elif line.startswith("; "):
                 key, _, value = line[2:].partition(" = ")
                 if key in expected:

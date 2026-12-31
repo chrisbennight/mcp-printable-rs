@@ -52,8 +52,8 @@ def main() -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     if sys.argv[1] == "--check":
         directory = Path(sys.argv[2])
-        required = ("__init__.py", "picker.py", "export.py", "mesh.py", "bambu_profiles.py",
-                    "verification.py", "profiles/profiles.json", "profiles/flush_data_dual_standard.txt")
+        import image_to_3d  # Load the same native dependencies as a real job.
+        required = ("profiles/profiles.json", "profiles/flush_data_dual_standard.txt")
         print(json.dumps({"missing": [name for name in required if not (directory / name).is_file()]}))
         return 0
     try:
