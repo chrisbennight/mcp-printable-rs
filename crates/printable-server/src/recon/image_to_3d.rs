@@ -238,12 +238,13 @@ impl ReconWorker {
         if let Some(plate) = request.build_plate {
             job["temperature_key"] = json!(plate.temperature_key());
         }
-        let plan = {
-            let _permit = self
-                .wait_for_worker(control, Phase::WaitingForWorker)
-                .await?;
-            control.enter(Phase::Generating)?;
-            self.run_command(
+        // Keep queued image jobs from racing for the single native slicer.
+        let _permit = self
+            .wait_for_worker(control, Phase::WaitingForWorker)
+            .await?;
+        control.enter(Phase::Generating)?;
+        let plan = self
+            .run_command(
                 self.python_command(&self.image_to_3d_script()),
                 &job,
                 staging.path(),
@@ -251,8 +252,7 @@ impl ReconWorker {
                 "filament planning",
                 Some(control),
             )
-            .await?
-        };
+            .await?;
         let destination = request.destination(&self.workspace)?;
         control.enter(Phase::Publishing)?;
         if !self.workspace.create_public_directory(&destination)? {

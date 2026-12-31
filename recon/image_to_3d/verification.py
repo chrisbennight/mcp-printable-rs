@@ -6,6 +6,8 @@ import re
 from pathlib import Path
 from zipfile import ZipFile
 
+from .bambu_profiles import bed_size_mm
+
 
 def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
     with ZipFile(project_3mf) as project:
@@ -35,6 +37,8 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
     model = printed = selected = relative = relative_e = False
     pending = bed = nozzle = None
     x = y = z = None
+    left = front = math.inf
+    right = back = -math.inf
     retracted = {}
     first, step = plan["first_layer_mm"], plan["layer_mm"]
     with gcode.open(encoding="utf-8") as lines:
@@ -129,6 +133,10 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
                     raise ValueError("Unexpected tool or motion mode during model extrusion")
                 if z is None or not math.isclose(z, first + (count - 1) * step, abs_tol=0.001):
                     raise ValueError("Model extrusion is at the wrong height")
+                if None in (*old, x, y):
+                    raise ValueError("Unknown model extrusion position")
+                left, right = min(left, old[0], x), max(right, old[0], x)
+                front, back = min(front, old[1], y), max(back, old[1], y)
                 suffix = "_initial_layer" if count == 1 else ""
                 if bed != float(settings[plan["temperature_key"] + suffix][0]) or nozzle != float(
                         settings["nozzle_temperature" + suffix][0]):
@@ -147,6 +155,14 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
         raise ValueError("Sliced layer count differs from the project")
     if pending is not None or changes != plan["swaps"]:
         raise ValueError("Sliced AMS changes differ from the project")
+    # Paths follow bead centres. The slicer can also inset the first layer
+    # to compensate for spreading and subtracts the nozzle offset.
+    inset = float(settings["initial_layer_line_width"]) / 2 + float(settings["elefant_foot_compensation"])
+    offsets = map(float, settings["extruder_offset"][0].lower().split("x"))
+    axes = zip(((left, right), (front, back)), bed_size_mm(plan["printer"]), plan["size_mm"], offsets, strict=True)
+    for (low, high), bed, size, offset in axes:
+        if max(abs(low + offset - (bed - size) / 2), abs(high + offset - (bed + size) / 2)) > inset + 0.02:
+            raise ValueError("Sliced footprint differs from the centred picture")
     if "filament_settings_id" not in actual:
         raise ValueError("Missing filament profiles")
     for key, value in expected.items():
