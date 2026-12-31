@@ -26,6 +26,7 @@ MAX_FILAMENTS = 4  # one AMS unit
 
 # Set for every printer and nozzle.
 PROCESS = {
+    "enable_arc_fitting": "0",
     "sparse_infill_density": "100%",
     "skin_infill_density": "100%",
     "skeleton_infill_density": "100%",

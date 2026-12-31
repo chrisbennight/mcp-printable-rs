@@ -278,8 +278,9 @@ impl ReconWorker {
         }
         if let Some(plate) = request.build_plate {
             control.enter(Phase::Slicing)?;
+            // Let the native deadline fire first and leave time to read its result.
             let state = tokio::time::timeout(
-                self.config.object_timeout,
+                self.config.object_timeout.saturating_add(Duration::from_secs(30)),
                 self.slice_image(&request, plate, &result, control),
             )
             .await
@@ -358,6 +359,7 @@ impl ReconWorker {
         let params = serde_json::from_value(json!({
             "printer":profiles["printer"],"process":profiles["process"],"filaments":profiles["filaments"],
             "project_id":request.project_id,"output_dir":handle.output_dir,"build_plate":plate,
+            "timeout_seconds":self.config.object_timeout.as_secs(),
             "source":format!("{}/model.3mf",request.output_dir)
         }))?;
         let endpoint = self.config.slicer_endpoint.as_deref();

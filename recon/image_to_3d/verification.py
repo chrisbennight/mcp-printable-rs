@@ -52,6 +52,31 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
                 conditional_depth -= 1
                 if conditional_depth < 0:
                     raise ValueError("Unexpected end of conditional commands")
+            if conditional_depth and command:
+                # Camera routines can move the head. Require absolute moves
+                # to restore affected axes before counting any deposition.
+                op = command[0]
+                if op in ("G0", "G1", "G92"):
+                    args = command[1] if len(command) > 1 else ""
+                    if count and re.search(r"E[+]?[.0-9]", args) and op != "G92":
+                        raise ValueError("Conditional extrusion")
+                    if "X" in args:
+                        x = None
+                    if "Y" in args:
+                        y = None
+                    if "Z" in args:
+                        z = None
+                elif op in ("M104", "M109"):
+                    nozzle = None
+                elif op in ("M140", "M190"):
+                    bed = None
+                elif op == "G91":
+                    relative = True
+                    x = y = z = None
+                elif op == "M82":
+                    relative_e = False
+                elif op in ("G2", "G3", "M621") or re.match(r"(?:T\d{1,3}\b|M620\s+S)", line):
+                    raise ValueError("Conditional change to print settings")
             if conditional_depth:
                 continue
             if line.startswith("; Z_HEIGHT:"):
@@ -116,6 +141,8 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
                 else:
                     relative_e = line.startswith("M83")
             elif line.startswith(("G0 ", "G1 ", "G2 ", "G3 ", "G92 ")):
+                if model and command[0] in ("G2", "G3"):
+                    raise ValueError("Unexpected arc with arc fitting disabled")
                 words = {k: float(v) for k, v in re.findall(r"([XYZE])(-?[0-9.]+)", line.partition(";")[0])}
                 if line.startswith("G92 "):
                     if words.keys() & {"X", "Y", "Z"}:

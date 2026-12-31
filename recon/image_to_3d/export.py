@@ -282,6 +282,8 @@ def write_3mf(plan: PrintPlan, spools: dict[str, Spool], out: Path, printer: str
         if isinstance(value, list):
             value = value[0]
         overrides[key] = "rectilinear" if value == "zig-zag" else value
+    # Orca names this setting while Studio uses a boolean.
+    overrides["enable_arc_fitting"] = "disabled"
     return {"printer": printer, "nozzle_mm": nozzle_mm, "build_plate": build_plate,
             "printer_profile": settings["printer_settings_id"],
             "process_profile": settings["print_settings_id"], "process_overrides": overrides,
