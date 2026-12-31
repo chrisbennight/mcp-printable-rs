@@ -6,7 +6,7 @@ image and your scale choices with the project so you can revise the result.
 
 | Goal | Route | Files and checks |
 | --- | --- | --- |
-| A colour image made of thin PLA layers | [Image to 3D](#image-to-3d) | Editable 3MF, preview, slot assignments and optional sliced package |
+| A colour image made of thin PLA or PETG layers | [Image to 3D](#image-to-3d) | Editable 3MF, preview, slot assignments and optional sliced package |
 | Raised artwork, a plaque, a mold master, or a casting cavity | [Image-to-mold skill](../image-to-mold.md); [`photo.relief`](../photo-geometry.md#build-a-relief) for photographs | Calibrated 16-bit height map, positive/negative geometry, optional tray, mesh checks and sections |
 | A backlit picture that shows the image when light shines through it | [`photo.lithophane`](../lithophanes.md), on the CPU without the photograph worker | Flat or curved STL, backlit preview, tone-mapping report and thickness checks |
 | An object, figure, or character from one image | [Pixal3D or TRELLIS.2](../photo-object.md) | Scaled STL, generation settings and input hash; repair and validate before slicing |
@@ -45,9 +45,14 @@ preview and report.
     "nozzle_diameter": 0.4,
     "size_mm": 160,
     "build_plate": "Textured PEI Plate",
+    "material": "PETG",
+    "max_colors": 5,
     "filaments": [
-      {"name": "Black", "color": "#3D3D3C", "td": 0.6, "slot": 1},
-      {"name": "Jade White", "color": "#ECEADE", "td": 5.6, "slot": 2}
+      {"name": "Black", "color": "#161616", "td": 0.6, "mapping_id": 7},
+      {"name": "White", "color": "#ECEADE", "td": 5.6, "mapping_id": 0},
+      {"name": "Red", "color": "#D12A24", "td": 2.2, "mapping_id": 1},
+      {"name": "Yellow", "color": "#FFCB34", "td": 3.4, "mapping_id": 2},
+      {"name": "Blue", "color": "#1558BA", "td": 1.8, "mapping_id": 3}
     ]
   }
 }
@@ -55,14 +60,27 @@ preview and report.
 
 Use measured colours and each spool's transmission distance (`td`) in
 millimetres. A larger value lets more of the lower layers show through.
-The planner selects up to four PLA spools from the list for one automatic
-material system (AMS). Omit a spool's `slot` to let the planner assign it.
-Check the loading guide against the actual spools before printing.
+The example values are illustrative. Choose one material for all candidate
+spools, `PLA` (Bambu PLA Basic, the default) or `PETG` (Bambu PETG HF).
+The same colour model predicts both materials. Check a sample print before
+relying on an exact match.
+
+For spools loaded across automatic material systems (AMS), copy each tray's
+reported `mapping_id` into the request. The loading guide in `plan.slots`
+pairs each selected colour with its supplied tray ID. Omit IDs for new spools.
+The planner assigns one-based 3MF filament positions in order of first use.
+Set `slot` (1–64) only to fix a file position. Gaps add placeholder filaments,
+so use `mapping_id` alone for distant trays. [Print staging](model-to-printer.md)
+accepts up to 16 entries in 3MF order, including unused positions (`-1`).
+Check actual tray IDs and nozzle routing before printing. All selected spools
+must feed the right nozzle on an H2D.
 
 Choose A1, A1 mini, P1P, P1S, P2S, X1 Carbon, X1E, H2S or H2D (right nozzle)
-with a 0.4 or 0.2 mm nozzle. The defaults allow four colours, three changes
-and 32 layers. Adjust `max_colors`, `max_swaps`, `max_layers` and
-`layer_height` (0.08, 0.10 or 0.12 mm) to suit the print. The `quality`
+with a 0.4 or 0.2 mm nozzle. From up to 32 spools, the planner selects up to
+`max_colors` (default 4). It may use fewer. The default `max_swaps` is three
+or one less than `max_colors`, whichever is greater. Allow at least four
+changes for five colours. Adjust `max_layers` (default 32) and `layer_height`
+(0.08, 0.10 or 0.12 mm) to suit the print. The `quality`
 setting controls how much search to do (`fast`, `standard` or `high`).
 
 Use `photo_read` with `{"action":"status","params":{"job_id":"<returned job_id>"}}`

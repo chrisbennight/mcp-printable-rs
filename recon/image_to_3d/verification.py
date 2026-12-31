@@ -17,6 +17,7 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
         "print_settings_id": plan["process_profile"],
         "curr_bed_type": plan["build_plate"],
         "filament_colour": ";".join(plan["colors"]),
+        "filament_type": ";".join([plan["material"]] * len(plan["colors"])),
         "filament_map": ",".join(settings["filament_map"]),
         "nozzle_diameter": str(plan["nozzle_mm"]),
         "layer_height": str(plan["layer_mm"]),
@@ -25,10 +26,10 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
     for key in ("nozzle_temperature", plan["temperature_key"]):
         for setting in (key, key + "_initial_layer"):
             # Studio can repeat a value per nozzle type. The slicer reports
-            # one value per filament, all using the same PLA profile.
+            # one value per filament, all using the same profile.
             values = settings[setting]
             if len(set(values)) != 1:
-                raise ValueError(f"Ambiguous PLA temperatures for {setting}")
+                raise ValueError(f"Ambiguous temperatures for {setting}")
             expected[setting] = ",".join([values[0]] * len(plan["colors"]))
     actual = {}
     changes = []
@@ -186,7 +187,7 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
     # to compensate for spreading and subtracts the nozzle offset.
     inset = float(settings["initial_layer_line_width"]) / 2 + float(settings["elefant_foot_compensation"])
     offsets = map(float, settings["extruder_offset"][0].lower().split("x"))
-    axes = zip(((left, right), (front, back)), bed_size_mm(plan["printer"]), plan["size_mm"], offsets, strict=True)
+    axes = zip(((left, right), (front, back)), bed_size_mm(settings), plan["size_mm"], offsets, strict=True)
     for (low, high), bed, size, offset in axes:
         if max(abs(low + offset - (bed - size) / 2), abs(high + offset - (bed + size) / 2)) > inset + 0.02:
             raise ValueError("Sliced footprint differs from the centred picture")

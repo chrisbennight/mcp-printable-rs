@@ -1203,7 +1203,7 @@ pub const TOOLS: &[ToolDef] = &[
             " ",
             photo_analyze_text!(),
             " ",
-            "image_to_3d plans a layered PLA print on CPU as a Bambu 3MF with preview and report. Give build_plate to slice and check filament changes. ",
+            "image_to_3d plans a layered PLA or PETG print on CPU as a Bambu 3MF with preview and report. Give build_plate to slice and check filament changes. ",
             photo_jobs_text!()
         ),
         schema: workflow_schema_of::<PhotoRequest>,

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
@@ -12,12 +11,10 @@ from pathlib import Path
 import numpy as np
 
 from . import bambu_profiles as profiles
-from .picker import Spool
 
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 PROD_NS = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
 
-AMS_SLOTS = 4
 BAMBU_NS = "http://schemas.bambulab.com/package/2021"
 TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
 RELS_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -59,22 +56,6 @@ class PrintPlan:
         return float(w), float(h)
 
 
-
-def _slot_filaments(slots: dict[str, int], spools: dict[str, Spool]) -> list[dict]:
-    """The filament list in slot order; a skipped slot gets a placeholder so positions stay equal to slots."""
-    by_slot = {}
-    for name, slot in slots.items():
-        if name not in spools:
-            raise ValueError(f"filament {name!r} is not in the filament list")
-        spool = spools[name]
-        colour = "#" + spool.hex_color.lstrip("#").upper()
-        if not re.fullmatch(r"#[0-9A-F]{6}", colour):
-            raise ValueError(f"filament {name!r} has the colour {spool.hex_color!r}; expected #RRGGBB")
-        by_slot[slot] = {"name": name, "hex": colour, "type": "PLA"}
-    return [by_slot.get(s, {"name": f"Unused slot {s}", "hex": "#808080", "type": "PLA"})
-            for s in range(1, max(by_slot) + 1)]
-
-
 def _area(corners: list[str] | None) -> tuple[np.ndarray, np.ndarray] | None:
     """Lowest and highest corner of an area given as ["0x0", "18x0", ...]; None if it is empty."""
     points = np.array([p.split("x") for p in corners or [] if "x" in p], dtype=float)
@@ -83,11 +64,12 @@ def _area(corners: list[str] | None) -> tuple[np.ndarray, np.ndarray] | None:
     return points.min(axis=0), points.max(axis=0)
 
 
-def _print_settings(printer: str, nozzle_mm: float, filaments: list[dict], layer_mm: float, first_layer_mm: float,
+def _print_settings(printer: str, nozzle_mm: float, material: str, colours: list[str],
+                    layer_mm: float, first_layer_mm: float,
                     size_mm: tuple[float, float]) -> tuple[dict, tuple[float, float]]:
     """Project settings and bed size, after checking that they suit the plan and the centred print fits."""
-    bed = profiles.bed_size_mm(printer)
-    settings = profiles.load_project_settings(printer, nozzle_mm, filaments, layer_mm, first_layer_mm)
+    settings = profiles.load_project_settings(printer, nozzle_mm, material, colours, layer_mm, first_layer_mm)
+    bed = profiles.bed_size_mm(settings)
     if size_mm[0] > bed[0] + SIZE_TOLERANCE_MM or size_mm[1] > bed[1] + SIZE_TOLERANCE_MM:
         raise ValueError(f"the print is {size_mm[0]:.1f} x {size_mm[1]:.1f} mm, larger than the {printer} bed "
                          f"({bed[0]:g} x {bed[1]:g} mm)")
@@ -110,8 +92,8 @@ def _print_settings(printer: str, nozzle_mm: float, filaments: list[dict], layer
     for key, value in (("layer_height", layer_mm), ("initial_layer_print_height", first_layer_mm)):
         if abs(float(settings[key]) - value) > 1e-6:
             raise ValueError(f"the {printer} settings have {key} {settings[key]}, but the plan needs {value}")
-    if len(settings["filament_colour"]) != len(filaments):
-        raise ValueError(f"the {printer} settings list {len(settings['filament_colour'])} filaments, not {len(filaments)}")
+    if len(settings["filament_colour"]) != len(colours):
+        raise ValueError(f"the {printer} settings list {len(settings['filament_colour'])} filaments, not {len(colours)}")
     return settings, bed
 
 
@@ -245,16 +227,24 @@ def _write_archive(out: Path, members: list[tuple[str, bytes]], vertices, triang
         raise
 
 
-def write_3mf(plan: PrintPlan, spools: dict[str, Spool], out: Path, printer: str, nozzle_mm: float,
-              slots: dict[str, int], build_plate: str) -> dict:
-    """Reserve requested slots first, then assign the rest in order of first use."""
-    chosen = {name: slots[name] for name in plan.filaments if name in slots}
-    free = iter(slot for slot in range(1, AMS_SLOTS + 1) if slot not in chosen.values())
+def write_3mf(plan: PrintPlan, spools: dict[str, dict], out: Path, printer: str, nozzle_mm: float,
+              material: str, build_plate: str) -> dict:
+    """Keep fixed 3MF positions and fill gaps in order of first use, independently of physical trays."""
+    chosen = {n: spools[n]["slot"] for n in plan.filaments if spools[n].get("slot")}
+    free = iter(i for i in range(1, len(plan.filaments) + 1) if i not in chosen.values())
     for name in plan.filaments:
         if name not in chosen:
             chosen[name] = next(free)
-    filaments = _slot_filaments(chosen, spools)
-    settings, bed = _print_settings(printer, nozzle_mm, filaments, plan.layer_mm, plan.first_layer_mm, plan.size_mm)
+    colours = ["#808080"] * max(chosen.values())
+    slots = {}
+    for name, slot in sorted(chosen.items(), key=lambda item: item[1]):
+        spool = spools[name]
+        colours[slot - 1] = spool["color"].upper()
+        slots[str(slot)] = {"name": name, "color": colours[slot - 1]}
+        if spool.get("mapping_id") is not None:
+            slots[str(slot)]["mapping_id"] = spool["mapping_id"]
+    settings, bed = _print_settings(printer, nozzle_mm, material, colours,
+                                    plan.layer_mm, plan.first_layer_mm, plan.size_mm)
     settings["curr_bed_type"] = build_plate
     width, depth = plan.size_mm
     # Orca centres the mesh on all three axes. Put the offset in the build
@@ -262,7 +252,7 @@ def write_3mf(plan: PrintPlan, spools: dict[str, Spool], out: Path, printer: str
     z_mm = float(plan.vertices[:, 2].max()) / 2
     vertices = plan.vertices - [width / 2, depth / 2, z_mm]
     x_mm, y_mm = (b / 2 for b in bed)
-    swaps = [(top, chosen[name], filaments[chosen[name] - 1]["hex"]) for top, name in plan.swaps]
+    swaps = [(top, chosen[name], colours[chosen[name] - 1]) for top, name in plan.swaps]
     members = [
         ("[Content_Types].xml", _types_xml()),
         ("_rels/.rels", _rels_xml("/3D/3dmodel.model")),
@@ -272,7 +262,7 @@ def write_3mf(plan: PrintPlan, spools: dict[str, Spool], out: Path, printer: str
          (json.dumps(settings, indent=4, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n").encode()),
         ("Metadata/model_settings.config",
          _model_settings_xml(chosen[plan.start], len(plan.triangles), settings.get("filament_map_mode", "Auto For Flush"),
-                             settings.get("filament_map") or ["1"] * len(filaments))),
+                             settings.get("filament_map") or ["1"] * len(colours))),
         ("Metadata/custom_gcode_per_layer.xml", _custom_gcode_xml(swaps)),
     ]
     _write_archive(Path(out), members, vertices, plan.triangles)
@@ -290,7 +280,6 @@ def write_3mf(plan: PrintPlan, spools: dict[str, Spool], out: Path, printer: str
             "filament_profile": settings["filament_settings_id"][0], "colors": settings["filament_colour"],
             "size_mm": [round(s, 3) for s in plan.size_mm], "layer_mm": plan.layer_mm,
             "first_layer_mm": plan.first_layer_mm,
-            "slots": {str(chosen[n]): {"name": n, "color": filaments[chosen[n] - 1]["hex"]}
-                      for n in sorted(chosen, key=chosen.get)},
+            "material": material, "slots": slots,
             "start_slot": chosen[plan.start],
             "swaps": [{"top_z_mm": top, "slot": slot} for top, slot, _ in swaps]}

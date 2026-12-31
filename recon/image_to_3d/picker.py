@@ -186,7 +186,7 @@ def pick_plans(palette: Palette, library: Sequence[Spool], settings: PlanSetting
                exhaustive_limit: int = 1500, beam_width: int = 64, repeat_rounds: int = 3) -> list[Plan]:
     model = StackModel(library)
     n = len(library)
-    max_distinct_runs = min(settings.max_colors, settings.max_swaps + 1, n)
+    max_distinct_runs = min(settings.max_colors, settings.max_swaps + 1, settings.max_layers, n)
     total = sum(math.perm(n, r) for r in range(1, max_distinct_runs + 1))
     pool: dict[tuple[int, ...], float] = {}
     exhaustive = total <= exhaustive_limit

@@ -26,7 +26,7 @@ def check_package(package: Path, gcode: Path, plan: dict) -> None:
         settings = json.loads(archive.read(name))
         colors = [color.upper() for color in plan["colors"]]
         if ([str(color).upper() for color in settings.get("filament_colour", [])] != colors
-                or settings.get("filament_type") != ["PLA"] * len(colors)
+                or settings.get("filament_type") != [plan["material"]] * len(colors)
                 or settings.get("filament_settings_id") != [plan["filament_profile"]] * len(colors)
                 or settings.get("printer_settings_id") != plan["printer_profile"]
                 or settings.get("print_settings_id") != plan["process_profile"]):

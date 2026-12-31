@@ -24,7 +24,7 @@ class ImageTo3D(unittest.TestCase):
                 archive.writestr("Metadata/plate_1.gcode", b"M620 S1A\n")
             with self.assertRaisesRegex(ValueError, "checked G-code"):
                 check_package(package, gcode, {})
-            plan = {"colors": ["#FFFFFF", "#111111"], "filament_profile": "Basic",
+            plan = {"material": "PLA", "colors": ["#FFFFFF", "#111111"], "filament_profile": "Basic",
                     "printer_profile": "P1S", "process_profile": "Fine"}
             with ZipFile(package, "w") as archive:
                 archive.writestr("Metadata/plate_1.gcode", gcode.read_bytes())
@@ -65,6 +65,7 @@ class ImageTo3D(unittest.TestCase):
             with ZipFile(directory / "model.3mf") as archive:
                 settings = json.loads(archive.read("Metadata/project_settings.config"))
                 self.assertEqual(settings["filament_colour"], result["colors"])
+                self.assertEqual(settings["filament_type"], ["PLA"] * 3)
                 root = ET.fromstring(archive.read("Metadata/custom_gcode_per_layer.xml"))
                 change, = root.findall("plate/layer")
                 self.assertEqual(float(change.attrib["top_z"]), report["swaps"][0]["top_z_mm"])

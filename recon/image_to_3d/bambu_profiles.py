@@ -15,14 +15,11 @@ from __future__ import annotations
 import functools
 import json
 import math
-import re
 from pathlib import Path
 
 DATA = Path(__file__).parent / "profiles"
-SUPPORTED_PRINTERS: tuple[str, ...] = ("A1", "A1 mini", "P1P", "P1S", "P2S", "X1 Carbon", "X1E", "H2S", "H2D")
-SUPPORTED_NOZZLES_MM: tuple[float, ...] = (0.4, 0.2)
-SUPPORTED_TYPES: tuple[str, ...] = ("PLA",)
-MAX_FILAMENTS = 4  # one AMS unit
+# Bambu Studio IDs from Orca's resources/printers/bambu_filament_ids.json.
+FILAMENT_IDS = {"PLA": "GFA00", "PETG": "GFG02"}
 
 # Set for every printer and nozzle.
 PROCESS = {
@@ -66,20 +63,22 @@ STUDIO_DEFAULTS = {
 }
 
 
-def _template(printer: str, nozzle_mm: float) -> dict:
-    if printer not in SUPPORTED_PRINTERS or nozzle_mm not in SUPPORTED_NOZZLES_MM:
-        raise ValueError("Unsupported printer or nozzle")
+@functools.cache
+def _template(printer: str, nozzle_mm: float, material: str) -> dict:
     profiles = json.loads((DATA / "profiles.json").read_text(encoding="utf-8"))
-    return profiles[f"{printer.lower().replace(' ', '-')}-{nozzle_mm}"]
+    key = f"{printer}-{nozzle_mm}-{material}"
+    if key not in profiles:
+        raise ValueError(f"No {material} preset for {printer} with a {nozzle_mm} mm nozzle")
+    return profiles[key]
 
 
-def bed_size_mm(printer: str) -> tuple[float, float]:
+def bed_size_mm(machine: dict) -> tuple[float, float]:
     """Width and depth of the plate; its front left corner is (0, 0).
 
     The H2D's right nozzle, the one used here, cannot reach the leftmost
     25 mm, so a centred print must be at most 300 mm wide there.
     """
-    corners = [tuple(float(v) for v in p.split("x")) for p in _template(printer, 0.4)["machine"]["printable_area"]]
+    corners = [tuple(float(v) for v in p.split("x")) for p in machine["printable_area"]]
     return max(x for x, _ in corners), max(y for _, y in corners)
 
 
@@ -182,34 +181,15 @@ def _purge_matrix(colours: list[str], machine: dict, filament: dict) -> list[str
     return [str(v) for v in volumes]
 
 
-def _check_filaments(filaments: list[dict]) -> None:
-    if not 1 <= len(filaments) <= MAX_FILAMENTS:
-        raise ValueError(f"{len(filaments)} filaments; supported: 1 to {MAX_FILAMENTS} (one AMS unit)")
-    for i, f in enumerate(filaments, 1):
-        if not str(f.get("name") or "").strip():
-            raise ValueError(f"filament {i} has no name")
-        if not re.fullmatch(r"#[0-9A-Fa-f]{6}", str(f.get("hex"))):
-            raise ValueError(f"filament {i}: colour {f.get('hex')!r} is not of the form #RRGGBB")
-        if f.get("type") not in SUPPORTED_TYPES:
-            raise ValueError(f"filament {i}: unsupported type {f.get('type')!r}; supported: {', '.join(SUPPORTED_TYPES)}")
-
-
 def _mm(value: float) -> str:
     return f"{value:.6f}".rstrip("0").rstrip(".")
 
 
-def load_project_settings(printer: str, nozzle_mm: float, filaments: list[dict],
+def load_project_settings(printer: str, nozzle_mm: float, material: str, colours: list[str],
                           layer_mm: float, first_layer_mm: float) -> dict:
-    """The JSON-ready contents of Metadata/project_settings.config.
-
-    `filaments` are {"name", "hex": "#RRGGBB", "type": "PLA"} in AMS slot
-    order. Every slot uses the printer's Bambu PLA Basic preset with the given
-    colour; the name is checked but has no place in this file. Raises
-    ValueError for unsupported input.
-    """
-    template = _template(printer, nozzle_mm)
+    """Studio settings for a single material family in 3MF filament order."""
+    template = _template(printer, nozzle_mm, material)
     machine, process, filament, presets = (template[k] for k in ("machine", "process", "filament", "presets"))
-    _check_filaments(filaments)
     highest = min(float(v) for v in machine["max_layer_height"])
     if not 0 < layer_mm <= highest:
         raise ValueError(f"layer height {layer_mm} mm; supported: above 0, up to {highest} mm with a {nozzle_mm} mm nozzle")
@@ -222,8 +202,7 @@ def load_project_settings(printer: str, nozzle_mm: float, filaments: list[dict],
     changes = {k: [v] * len(preset[k]) if isinstance(preset.get(k), list) else v for k, v in changes.items()}
     changed = sorted(k for k, v in changes.items() if preset.get(k) != v)
 
-    n, nozzles = len(filaments), len(machine["nozzle_diameter"])
-    colours = [f["hex"].upper() for f in filaments]
+    n, nozzles = len(colours), len(machine["nozzle_diameter"])
     settings = {
         **machine, **process, **changes,
         **{k: v * n if isinstance(v, list) else v for k, v in filament.items()},
@@ -235,7 +214,7 @@ def load_project_settings(printer: str, nozzle_mm: float, filaments: list[dict],
         "filament_settings_id": [presets["filament"]] * n,
         "print_compatible_printers": [presets["machine"]],
         "different_settings_to_system": [";".join(changed)] + [""] * (n + 1),
-        "filament_ids": ["GFA00"] * n,  # Bambu PLA Basic
+        "filament_ids": [FILAMENT_IDS[material]] * n,
         "filament_colour": colours,
         "default_filament_colour": [""] * n,
         "filament_self_index": [str(i + 1) for i in range(n) for _ in filament["filament_extruder_variant"]],
