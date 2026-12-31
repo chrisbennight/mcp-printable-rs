@@ -59,6 +59,8 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
                 if not match:
                     continue
                 if int(match[2]) >= 255:  # An unload is normal after the final layer.
+                    if pending is not None:
+                        raise ValueError("Unload interrupted AMS selection")
                     slot = None
                     continue
                 new = int(match[2]) + 1
@@ -76,6 +78,8 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
             elif line.startswith("T"):
                 tool = re.match(r"T(\d+)\b", line)
                 if tool and int(tool[1]) in (255, 65535, 65279):
+                    if pending is not None:
+                        raise ValueError("Unload interrupted AMS selection")
                     slot = None
                 elif tool and int(tool[1]) < 255:
                     if int(tool[1]) + 1 != pending:

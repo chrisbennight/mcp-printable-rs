@@ -154,8 +154,13 @@ def purge_volume(src: str, dst: str, dataset: int, nozzle_volume: int) -> int:
         measured = _measured_purges()[1].get((_near_colour(src), _near_colour(dst)))
         if measured is not None:
             return int(measured)
-        r, g, b = _rgb(dst)
-        if 0.3 * r + 0.59 * g + 0.11 * b < 75 / 255 and src != dst:
+        # FlushVolCalc's dataset fallback passes byte channels directly
+        # to both luminance comparisons, unlike its normalized RGB formula.
+        def luminance(colour: str) -> float:
+            r, g, b = _rgb(colour)
+            return 0.3 * r + 0.59 * g + 0.11 * b
+
+        if luminance(src) > 180 / 255 and luminance(dst) < 75 / 255:
             volume *= 1.3
     return int(volume + nozzle_volume)
 
