@@ -8,7 +8,7 @@ from zipfile import BadZipFile, ZipFile
 from PIL import Image, UnidentifiedImageError
 
 
-def check_package(package: Path, gcode: Path) -> None:
+def check_package(package: Path, gcode: Path, plan: dict) -> None:
     """The slicer returns two copies. Only verify a toolpath the printer will get."""
     entry = "Metadata/plate_1.gcode"
     with ZipFile(package) as archive, gcode.open("rb") as source:
@@ -20,6 +20,17 @@ def check_package(package: Path, gcode: Path) -> None:
                     raise ValueError("the package does not contain the checked G-code")
             if embedded.read(1):
                 raise ValueError("the package contains extra G-code")
+        name = "Metadata/project_settings.config"
+        if archive.namelist().count(name) != 1 or archive.getinfo(name).file_size > 16 * 1024**2:
+            raise ValueError("expected one bounded project settings file")
+        settings = json.loads(archive.read(name))
+        colors = [color.upper() for color in plan["colors"]]
+        if ([str(color).upper() for color in settings.get("filament_colour", [])] != colors
+                or settings.get("filament_type") != ["PLA"] * len(colors)
+                or settings.get("filament_settings_id") != [plan["filament_profile"]] * len(colors)
+                or settings.get("printer_settings_id") != plan["printer_profile"]
+                or settings.get("print_settings_id") != plan["process_profile"]):
+            raise ValueError("sliced package profiles or filament slots differ from the plan")
 
 
 def run(request: dict) -> dict:
@@ -27,7 +38,7 @@ def run(request: dict) -> dict:
 
     if "project_3mf" in request:
         gcode = Path(request["gcode"])
-        check_package(Path(request["package_3mf"]), gcode)
+        check_package(Path(request["package_3mf"]), gcode, request["plan"])
         return verify(Path(request["project_3mf"]), gcode, request["plan"])
 
     try:

@@ -23,7 +23,17 @@ class ImageTo3D(unittest.TestCase):
             with ZipFile(package, "w") as archive:
                 archive.writestr("Metadata/plate_1.gcode", b"M620 S1A\n")
             with self.assertRaisesRegex(ValueError, "checked G-code"):
-                check_package(package, gcode)
+                check_package(package, gcode, {})
+            plan = {"colors": ["#FFFFFF", "#111111"], "filament_profile": "Basic",
+                    "printer_profile": "P1S", "process_profile": "Fine"}
+            with ZipFile(package, "w") as archive:
+                archive.writestr("Metadata/plate_1.gcode", gcode.read_bytes())
+                archive.writestr("Metadata/project_settings.config", json.dumps({
+                    "filament_colour": plan["colors"][::-1], "filament_type": ["PLA", "PLA"],
+                    "filament_settings_id": ["Basic", "Basic"], "printer_settings_id": "P1S",
+                    "print_settings_id": "Fine"}))
+            with self.assertRaisesRegex(ValueError, "filament slots"):
+                check_package(package, gcode, plan)
 
     def test_two_colours_preserve_slots_and_match_project(self):
         with tempfile.TemporaryDirectory() as tmp:
