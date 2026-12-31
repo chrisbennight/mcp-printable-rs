@@ -30,7 +30,7 @@ def check_image_to_3d(call, project):
         "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAAAAABWESUoAAAAIUlEQVR4nGNkQAP/0fhMDATAqAIIGA0HCBgNBwgYHuEAAJNNAT/Se0INAAAAAElFTkSuQmCC"})
     job = call("photo", "image_to_3d", {
         "project_id": project["project_id"], "image": path, "output_dir": "picture",
-        "printer": "P1S", "build_plate": "Textured PEI Plate", "size_mm": 32,
+        "printer": "P1S", "build_plate": "Textured PEI Plate", "size_mm": 32.7,
         "quality": "fast", "max_swaps": 1, "filaments": [
             {"name": "Black", "color": "#3D3D3C", "td": 0.6, "slot": 2},
             {"name": "White", "color": "#ECEADE", "td": 5.6, "slot": 1}]})

@@ -72,7 +72,9 @@ or `photo.cancel` with the job ID to request cancellation.
 Inspect `preview.png` and `report.json` alongside `model.3mf`. The preview
 predicts colour from the layers visible at each point. It cannot show exactly
 which thin lines a nozzle will reproduce. A lower predicted colour error
-means a closer match under the model. For a sliced result, check the
+means a closer match under the model. On highly detailed pictures the planner
+can reduce the grid resolution to fit the slicer's layout check. The report
+shows `resolution_px` and `reduced_for_layout`. Physical dimensions stay the same. For a sliced result, check the
 verification outcome and [slicer warnings](../slicing.md) before retrieving
 the `.gcode.3mf` package with `artifact.publish`. The slicer's time and
 filament estimates are in `result.estimates`. Review any unresolved clearance

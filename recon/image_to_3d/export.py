@@ -140,9 +140,11 @@ def _write_mesh(zf: zipfile.ZipFile, vertices: np.ndarray, triangles: np.ndarray
             '<metadata name="BambuStudio:3mfVersion">1</metadata>'
             f'<resources><object id="1" p:UUID="{MESH_UUID}" type="model"><mesh><vertices>'
         ).encode())
+        # Align with the slicer's 0.0001 mm placement comparison grid before
+        # it converts coordinates to single precision.
         for start in range(0, len(vertices), 4096):
             for x, y, z in vertices[start:start+4096].tolist():
-                stream.write(f'<vertex x="{x:.6f}" y="{y:.6f}" z="{z:.6f}"/>'.encode())
+                stream.write(f'<vertex x="{x:.4f}" y="{y:.4f}" z="{z:.4f}"/>'.encode())
         stream.write(b'</vertices><triangles>')
         for start in range(0, len(triangles), 4096):
             for a, b, c in triangles[start:start+4096].tolist():

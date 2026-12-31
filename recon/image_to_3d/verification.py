@@ -20,11 +20,19 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
         "layer_height": str(plan["layer_mm"]),
         **plan["process_overrides"],
     }
+    for key in ("nozzle_temperature", plan["temperature_key"]):
+        for setting in (key, key + "_initial_layer"):
+            # Studio can repeat a value per nozzle type. The slicer reports
+            # one value per filament, all using the same PLA profile.
+            values = settings[setting]
+            if len(set(values)) != 1:
+                raise ValueError(f"Ambiguous PLA temperatures for {setting}")
+            expected[setting] = ",".join([values[0]] * len(plan["colors"]))
     actual = {}
     changes = []
     slot = top = None
     count = 0
-    printed = False
+    printed = awaiting_tool = False
     first, step = plan["first_layer_mm"], plan["layer_mm"]
     with gcode.open(encoding="utf-8") as lines:
         for line in lines:
@@ -48,16 +56,21 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
                         if printed:
                             raise ValueError("AMS changed after the layer started printing")
                         if count:
+                            awaiting_tool = True
                             changes.append({"top_z_mm": round(first + (count - 1) * step, 6), "slot": new})
                         elif new != plan["start_slot"]:
                             raise ValueError("Unexpected starting AMS slot")
                         slot = new
             elif line.startswith("T"):
                 tool = re.match(r"T(\d+)\b", line)
-                if tool and int(tool[1]) < 255 and int(tool[1]) + 1 != slot:
-                    raise ValueError("Tool selection disagrees with the AMS slot")
+                if tool and int(tool[1]) < 255:
+                    if int(tool[1]) + 1 != slot:
+                        raise ValueError("Tool selection disagrees with the AMS slot")
+                    awaiting_tool = False
             elif line.startswith("; FEATURE:"):
                 if count and line.strip() != "; FEATURE: Custom":
+                    if awaiting_tool:
+                        raise ValueError("Missing tool selection after an AMS change")
                     printed = True
                 if re.search(r"support|tower|brim|skirt|raft", line, re.I):
                     raise ValueError("Unexpected support, tower or bed adhesion feature")

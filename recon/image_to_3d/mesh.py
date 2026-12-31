@@ -15,6 +15,10 @@ def square_steps(heights: np.ndarray, size_mm: tuple[float, float]):
     rows, cols = heights.shape
     x, y = _edges(cols, size_mm[0]), _edges(rows, size_mm[1])
     levels = heights[::-1].repeat(2, 0).repeat(2, 1)
+    # Consecutive identical rows form one flat strip, including its ends.
+    boundary = np.any(levels[:-1] != levels[1:], axis=1)
+    keep_row = np.r_[True, boundary] | np.r_[boundary, True]
+    y, levels = y[keep_row], levels[keep_row]
     changes = np.diff(levels, axis=1) != 0
     # Each row includes the ends of steps in its immediate neighbours.
     # Otherwise a long triangle can cut diagonally across a step.

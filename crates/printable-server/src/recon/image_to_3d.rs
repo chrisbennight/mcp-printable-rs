@@ -278,7 +278,17 @@ impl ReconWorker {
         }
         if let Some(plate) = request.build_plate {
             control.enter(Phase::Slicing)?;
-            let state = self.slice_image(&request, plate, &result, control).await?;
+            let state = tokio::time::timeout(
+                self.config.object_timeout,
+                self.slice_image(&request, plate, &result, control),
+            )
+            .await
+            .map_err(|_| {
+                reconstruction_error(
+                    "outcome_unknown",
+                    format!("slicer deadline reached. Check slice_read status for {}/slice before retrying", request.output_dir),
+                )
+            })??;
             control.enter(Phase::Verifying)?;
             let snapshot_output = |name: &str| {
                 let artifact = &state["artifacts"][name];

@@ -85,8 +85,20 @@ def plan(image: Path, output: Path, params: dict) -> dict:
     slots = {f["name"]: f["slot"] for f in params["filaments"] if f.get("slot")}
     settings = PlanSettings(params["max_layers"], params["layer_height"], params["max_colors"], params["max_swaps"])
     image, size, pitch = _artwork(image, params["size_mm"], nozzle, printer, settings, params.get("temperature_key", "textured_plate_temp"))
-    winner, height, preview, error, count = _choose(image, library, settings, params["quality"], pitch, nozzle)
-    vertices, triangles = square_steps(settings.first_layer_mm + settings.layer_mm * height, size)
+    original = image
+    while True:
+        winner, height, preview, error, count = _choose(image, library, settings, params["quality"], pitch, nozzle)
+        vertices, triangles = square_steps(settings.first_layer_mm + settings.layer_mm * height, size)
+        # Layout inspection reads 64 MiB of model XML. Bound each serialized
+        # vertex and triangle and leave room for the model and relationships.
+        mesh_bytes = len(vertices) * 64 + len(triangles) * 56
+        budget = 63 * 1024**2
+        if mesh_bytes <= budget:
+            break
+        del vertices, triangles
+        scale = min(0.9, (budget / mesh_bytes) ** 0.5)
+        image = original.resize(tuple(max(1, int(n * scale)) for n in image.size), Image.Resampling.BOX)
+        pitch = max(size) / max(image.size)
     start = library[winner.runs[0][0]].name
     swaps = []
     layer = 0
@@ -96,7 +108,9 @@ def plan(image: Path, output: Path, params: dict) -> dict:
         layer += layers
     mesh = PrintPlan(vertices, triangles, settings.first_layer_mm, settings.layer_mm, start, tuple(swaps))
     report = write_3mf(mesh, {s.name: s for s in library}, output / "model.3mf", printer, nozzle, slots, plate)
-    report.update(layers=layer, candidates=count, predicted_mean_delta_e_2000=round(error, 3))
+    report.update(resolution_px=list(image.size), reduced_for_layout=image.size != original.size,
+                  layers=layer, candidates=count, predicted_mean_delta_e_2000=round(error, 3))
+    report["temperature_key"] = params.get("temperature_key", "textured_plate_temp")
     Image.fromarray(np.rint(preview * 255).astype(np.uint8)).save(output / "preview.png")
     (output / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     return report
