@@ -32,7 +32,9 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
     changes = []
     slot = top = None
     count = 0
-    model = printed = awaiting_tool = False
+    model = printed = selected = relative = relative_e = False
+    pending = bed = nozzle = None
+    x = y = z = None
     first, step = plan["first_layer_mm"], plan["layer_mm"]
     with gcode.open(encoding="utf-8") as lines:
         for line in lines:
@@ -51,37 +53,61 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
                 model = printed = False
                 count += 1
                 top = None
-            elif line.startswith("M620 S"):
-                match = re.match(r"M620 S(\d+)A?\b", line)
-                if match and int(match[1]) < 255:  # Larger values are unload commands.
-                    new = int(match[1]) + 1
-                    if slot != new:
-                        if printed:
-                            raise ValueError("AMS changed after the layer started printing")
-                        if count:
-                            awaiting_tool = True
-                            changes.append({"top_z_mm": round(first + (count - 1) * step, 6), "slot": new})
-                        elif new != plan["start_slot"]:
-                            raise ValueError("Unexpected starting AMS slot")
-                        slot = new
+            elif line.startswith(("M620 S", "M621 S")):
+                match = re.match(r"M62([01]) S(\d+)A?\b", line)
+                if not match or int(match[2]) >= 255:  # Unload commands.
+                    continue
+                new = int(match[2]) + 1
+                if match[1] == "0":
+                    if pending is not None or printed:
+                        raise ValueError("Unexpected AMS selection")
+                    pending, selected = new, False
+                else:
+                    if pending != new or not selected:
+                        raise ValueError("Incomplete AMS selection")
+                    pending = None
+                    if count and slot != new:
+                        changes.append({"top_z_mm": round(first + (count - 1) * step, 6), "slot": new})
+                    slot = new
             elif line.startswith("T"):
                 tool = re.match(r"T(\d+)\b", line)
                 if tool and int(tool[1]) < 255:
-                    if int(tool[1]) + 1 != slot:
+                    if int(tool[1]) + 1 != pending:
                         raise ValueError("Tool selection disagrees with the AMS slot")
-                    awaiting_tool = False
+                    selected = True
             elif line.startswith("; FEATURE:"):
                 model = count > 0 and line.strip() != "; FEATURE: Custom"
                 if re.search(r"support|tower|brim|skirt|raft", line, re.I):
                     raise ValueError("Unexpected support, tower or bed adhesion feature")
-            elif model and not printed and line.startswith(("G1 ", "G2 ", "G3 ")):
-                # Orca uses relative extrusion. Ignore stationary priming and travel.
-                fields = line.partition(";")[0].split()[1:]
-                if any(f.startswith(("X", "Y")) for f in fields) and any(
-                        f.startswith("E") and float(f[1:]) > 0 for f in fields):
-                    if awaiting_tool:
-                        raise ValueError("Missing tool selection after an AMS change")
-                    printed = True
+            elif line.startswith(("M140 ", "M190 ", "M104 ", "M109 ")):
+                target = re.search(r"\sS([0-9.]+)", line.partition(";")[0])
+                if target:
+                    if line.startswith(("M140 ", "M190 ")):
+                        bed = float(target[1])
+                    else:
+                        nozzle = float(target[1])
+            elif line.partition(";")[0].strip() in ("G90", "G91", "M82", "M83"):
+                if line.startswith("G"):
+                    relative = line.startswith("G91")
+                else:
+                    relative_e = line.startswith("M83")
+            elif line.startswith(("G0 ", "G1 ", "G2 ", "G3 ", "G92 ")):
+                words = {k: float(v) for k, v in re.findall(r"([XYZE])(-?[0-9.]+)", line.partition(";")[0])}
+                reset = line.startswith("G92 ")
+                old = x, y
+                x, y, z = (words[a] + (v if relative and not reset and v is not None else 0)
+                           if a in words else v for a, v in zip("XYZ", (x, y, z)))
+                if not model or reset or words.get("E", 0) <= 0 or old == (x, y):
+                    continue
+                if pending is not None or not relative_e or relative:
+                    raise ValueError("Unexpected tool or motion mode during model extrusion")
+                if z is None or not math.isclose(z, first + (count - 1) * step, abs_tol=0.001):
+                    raise ValueError("Model extrusion is at the wrong height")
+                suffix = "_initial_layer" if count == 1 else ""
+                if bed != float(settings[plan["temperature_key"] + suffix][0]) or nozzle != float(
+                        settings["nozzle_temperature" + suffix][0]):
+                    raise ValueError("Unexpected model extrusion temperature")
+                printed = True
             elif line.startswith("; "):
                 key, _, value = line[2:].partition(" = ")
                 if key in expected:
@@ -93,7 +119,7 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
                     actual[key] = profiles
     if not printed or count != plan["layers"] or top is not None:
         raise ValueError("Sliced layer count differs from the project")
-    if slot is None or changes != plan["swaps"]:
+    if pending is not None or slot is None or changes != plan["swaps"]:
         raise ValueError("Sliced AMS changes differ from the project")
     if "filament_settings_id" not in actual:
         raise ValueError("Missing filament profiles")
