@@ -97,12 +97,12 @@
     },
     {
       "name": "Bambu Lab profiles and purge data from OrcaSlicer",
-      "version": "2.5.1",
+      "version": "2.5.4",
       "roles": ["recon"],
       "license": "AGPL-3.0-only",
-      "source_url": "https://github.com/OrcaSlicer/OrcaSlicer/tree/eef7710cb102fdb51a9bcdbd9efd61047f44774a/resources",
-      "source_commit": "eef7710cb102fdb51a9bcdbd9efd61047f44774a",
-      "recipe_paths": ["Dockerfile", "recon/image_to_3d/profiles/SOURCE.md"],
+      "source_url": "https://github.com/chrisbennight/OrcaSlicer/tree/79d61e47701cf6517c4b1437a6a229a4140a6722/resources",
+      "source_commit": "79d61e47701cf6517c4b1437a6a229a4140a6722",
+      "recipe_paths": ["Dockerfile", "recon/build_image_profiles.py", "recon/image_to_3d/profiles/SOURCE.md"],
       "notice_locations": [
         "/opt/printable/recon/image_to_3d/profiles/SOURCE.md",
         "/usr/share/doc/printable/LICENSE-OrcaSlicer.txt"

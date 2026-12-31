@@ -128,6 +128,8 @@ RUN orca_source=79d61e47701cf6517c4b1437a6a229a4140a6722 \
  && install -d /opt/orca-worker-profiles \
  && tar -xzf /tmp/orca-source.tar.gz -C /opt/orca-worker-profiles --strip-components=3 \
       "OrcaSlicer-${orca_source}/resources/profiles/BBL" \
+      "OrcaSlicer-${orca_source}/resources/profiles/BBL.json" \
+      "OrcaSlicer-${orca_source}/resources/flush/flush_data_dual_standard.txt" \
       "OrcaSlicer-${orca_source}/resources/profiles/OrcaFilamentLibrary" \
  && rm /tmp/orca-source.tar.gz
 COPY --from=build /app/target/release/printable-slicer-worker /usr/local/bin/printable-slicer-worker
@@ -343,6 +345,10 @@ COPY recon/models /opt/printable/recon/models
 COPY recon/printable_recon /opt/printable/recon/printable_recon
 COPY recon/run_image_to_3d.py /opt/printable/recon/
 COPY recon/image_to_3d /opt/printable/recon/image_to_3d
+# Build the editable project from exactly the profiles the slicer uses.
+RUN --mount=from=slicer-runtime,source=/opt/orca-worker-profiles,target=/profiles \
+    --mount=type=bind,source=recon/build_image_profiles.py,target=/build_image_profiles.py \
+    /opt/recon/bin/python -I /build_image_profiles.py /profiles /opt/printable/recon/image_to_3d/profiles
 # Every geometry model's code imports with the packages installed above.
 # MoGe-3's FlexGEMM reads the GPU when imported, so only its source is
 # compiled here; it runs only on CUDA.
