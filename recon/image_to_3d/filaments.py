@@ -42,16 +42,19 @@ def colour_words(entry: dict) -> frozenset[str]:
 
 
 def matches(name: str, material: str, entries: list[dict], color: str = "") -> list[dict]:
-    """Entries the name can mean, and that list the colour if one is given.
+    """Entries the name can mean.
 
-    A code comes first. An exact colour name comes before a partial one, and
+    A code or a full name with the brand comes first, whatever the colour.
+    Other entries must list the colour if one is given. An exact colour name comes before a partial one, and
     the line being sliced before other lines. When several other lines have
     the exact name, a partial match in the sliced line wins: White is Jade White.
     """
     asked = words(name)
     entries = [e for e in entries if e["line"].startswith(material)]
+    named = [e for e in entries if e.get("code") in asked
+             or words(f"{e['brand']} {e['line']} {e['color']}") == asked]
     agreeing = [e for e in entries if not color or color in listed_colours(e)]
-    hits = [e for e in agreeing if e.get("code") in asked]
+    hits = [e for e in named if e in agreeing] or named
     if asked and not hits:
         fits = [e for e in agreeing if asked <= words(e["line"]) | colour_words(e) | words(e["brand"])]
         exact = [e for e in fits if colour_words(e) <= asked]
@@ -109,15 +112,13 @@ def resolve(filaments: list[dict], material: str, color_model: str) -> tuple[lis
     any_measured = replaced = False
     for given in filaments:
         name, color = given["name"], given.get("color", "").upper()
-        agreeing = matches(name, material, entries, color) if color else []
         if color:
-            # A label may belong to any brand. It is a table entry only if the
-            # colour agrees, or the label is its code or full name. A filament
-            # with several colours may be planned with any colour between them.
+            # A label may belong to any brand, so without a code or full name
+            # the colour must agree. A filament with several colours may be
+            # planned with any colour between them.
             hits = matches(name, material, entries)
-            coded = any(e.get("code") in words(name) for e in entries)
-            same = agreeing or [e for e in hits if coded or any(len(v.get("colors", [])) > 1 for v in e["values"])
-                                or words(name) == words(f"{e['brand']} {e['line']} {e['color']}")]
+            same = matches(name, material, entries, color) or [
+                e for e in hits if any(len(v.get("colors", [])) > 1 for v in e["values"])]
             entry = same[0] if len(same) == 1 else None
             similar = entry or (hits[0] if len(hits) == 1 else None)
             if len(same) > 1 and "td" not in given:
