@@ -466,7 +466,15 @@ impl Client {
             .headers()
             .get("cf-mitigated")
             .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"challenge"));
-        let body = read_bounded(site, response).await.unwrap_or_default();
+        let (body, unread) = match read_bounded(site, response).await {
+            Ok(body) => (body, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        // Without the body there is no site reason, so say why it is missing.
+        let answer = |known: String| match &unread {
+            Some(error) => format!("HTTP {status}, but its answer could not be read: {error}"),
+            None => known,
+        };
         let credentials = if sent.is_some() {
             Credential::Sent
         } else if self.token(site).is_some() {
@@ -477,20 +485,27 @@ impl Client {
         match classify(site, status, credentials, challenged, &body, sent) {
             LibraryError::Forbidden { reason, .. } => LibraryError::Forbidden {
                 site,
-                reason: format!("{operation} returned HTTP {status}: {reason}"),
+                reason: format!(
+                    "{operation} returned {}",
+                    answer(format!("HTTP {status}: {reason}"))
+                ),
             },
             LibraryError::Unavailable { reason, .. } => LibraryError::Unavailable {
                 site,
-                reason: format!("{operation} returned {reason}"),
+                reason: format!("{operation} returned {}", answer(reason)),
             },
             LibraryError::RequestRejected { reason, .. } => LibraryError::RequestRejected {
                 site,
-                reason: format!("{operation} returned HTTP {status}: {reason}"),
+                reason: format!(
+                    "{operation} returned {}",
+                    answer(format!("HTTP {status}: {reason}"))
+                ),
             },
             LibraryError::IncompatibleResponse { .. } => LibraryError::UnexpectedReply {
                 site,
                 detail: format!(
-                    "{operation} returned HTTP {status} without a recognized error response"
+                    "{operation} returned {}",
+                    answer(format!("HTTP {status} without a recognized error response"))
                 ),
             },
             error => error,

@@ -185,13 +185,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// The cleaned-up form of a path that [`Self::validate_public_mutation_path`]
-    /// accepts: redundant separators are removed and `..` is folded.
-    pub fn clean_public_mutation_path(&self, path: &str) -> Result<String, WsError> {
-        self.validate_public_mutation_path(path)?;
-        Ok(normalize(path)?.join("/"))
-    }
-
     /// Atomically reserve an ordinary workspace directory. Returns false for
     /// an existing directory; symlinks and reserved paths remain refused.
     pub fn create_public_directory(&self, path: &str) -> Result<bool, WsError> {

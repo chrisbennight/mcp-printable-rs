@@ -63,7 +63,9 @@ struct UploadState {
 /// release only when the job itself finishes.
 struct Upload {
     staged: StagedFile,
-    target: String,
+    /// A file that holds the destination path, so open uploads take up disk
+    /// space and not memory.
+    target: StagedFile,
     overwrite: bool,
     state: Arc<AsyncMutex<UploadState>>,
 }
@@ -123,9 +125,8 @@ impl UploadRegistry {
         overwrite: bool,
     ) -> Result<String, ToolError> {
         // Validate every destination invariant before allocating staging or a
-        // registry entry; commit repeats the checks against the final path. An
-        // open upload keeps only the cleaned-up path.
-        let target = workspace.clean_public_mutation_path(&target)?;
+        // registry entry; commit repeats the checks against the final path.
+        workspace.validate_public_mutation_path(&target)?;
         let workspace = Arc::clone(workspace);
         let mut shared = Arc::clone(&self.scratch).lock_owned().await;
         // Create the staging file off the async workers. The upload owns it
@@ -139,10 +140,13 @@ impl UploadRegistry {
                     scratch
                 }
             };
+            let _storage = scratch.admit_growth(target.len() as u64)?;
+            let (target_file, mut file) = StagedFile::create(Arc::clone(&scratch))?;
+            file.write_all(target.as_bytes())?;
             let (staged, _) = StagedFile::create(scratch)?;
             Ok::<_, ToolError>(Arc::new(Upload {
                 staged,
-                target,
+                target: target_file,
                 overwrite,
                 state: Arc::new(AsyncMutex::new(UploadState {
                     written: 0,
@@ -250,11 +254,9 @@ impl UploadRegistry {
             // Discard any bytes a prior append left after erroring mid-write, so
             // the committed artifact contains only complete chunks.
             truncate(&upload.staged.path(), state.written)?;
-            let committed = ws.commit_generated_artifact(
-                &upload.target,
-                &upload.staged.path(),
-                upload.overwrite,
-            );
+            let target = std::fs::read_to_string(upload.target.path())?;
+            let committed =
+                ws.commit_generated_artifact(&target, &upload.staged.path(), upload.overwrite);
             // A failed commit can be retried for the full idle time.
             state.last_activity = Instant::now();
             let meta = committed?;
@@ -507,16 +509,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_open_upload_keeps_only_its_clean_path() {
+    async fn an_open_upload_keeps_its_target_on_disk() {
         let dir = TempDir::new().unwrap();
         let ws = Arc::new(Workspace::open(Some(dir.path()), None).unwrap());
         let reg = UploadRegistry::new();
-        let padded = format!("new{}x/../part.stl", "/".repeat(1024 * 1024));
-        let id = reg.begin(&ws, padded, false).await.unwrap();
-        assert_eq!(reg.get(&id).unwrap().target, "new/part.stl");
+        let id = reg.begin(&ws, "new/part.stl".into(), false).await.unwrap();
+        let target = reg.get(&id).unwrap().target.path();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new/part.stl");
         reg.chunk(&id, b"model".to_vec()).await.unwrap();
         reg.commit(&id, &ws).await.unwrap();
         assert_eq!(ws.read_artifact("new/part.stl").unwrap().1, b"model");
+        assert!(!target.exists());
     }
 
     #[tokio::test]

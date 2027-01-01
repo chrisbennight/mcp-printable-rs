@@ -1011,6 +1011,21 @@ async fn signed_in_refusal(reply: ResponseTemplate) -> LibraryError {
 }
 
 #[tokio::test]
+async fn a_refusal_whose_answer_cannot_be_read_says_why() {
+    for status in [400, 403, 503] {
+        let reply = ResponseTemplate::new(status).set_body_string("x".repeat(9 * 1024 * 1024));
+        let error = signed_in_refusal(reply).await.to_string();
+        let cause = LibraryError::ResponseTooLarge {
+            site: Site::Printables,
+        };
+        assert!(
+            error.contains(&format!("HTTP {status}")) && error.contains(&cause.to_string()),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn signed_in_refusals_give_the_site_reason_but_never_the_sent_token() {
     for (status, answer) in [
         (200, r#"{"errors":[{"message":"MESSAGE"}]}"#),
