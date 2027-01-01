@@ -85,9 +85,10 @@ class Filaments(unittest.TestCase):
     def test_report_lists_each_difference_from_the_plates_once(self):
         library, _ = resolve([{"name": "White"}, {"name": "Cyan"}], "PLA", "auto")
         thickness = np.array([0.16] + [0.08] * 11)
-        self.assertEqual(outside_measured_conditions(((0, 7), (1, 5)), library, thickness, 0.4), [])
+        first_layer = "Some layers are 0.16 mm; the plates use 0.04 and 0.08 mm."
+        self.assertEqual(outside_measured_conditions(((0, 7), (1, 5)), library, thickness, 0.4), [first_layer])
         reasons = outside_measured_conditions(((0, 1), (1, 3)), library, thickness, 0.4)
-        self.assertEqual(reasons, ["The white base is 0.16 mm; the plates have at least 0.4 mm."])
+        self.assertEqual(reasons, ["The white base is 0.16 mm; the plates have at least 0.4 mm.", first_layer])
         reasons = outside_measured_conditions(((1, 7), (0, 5)), library, thickness, 0.2)
         self.assertEqual(len(reasons), 4)
         mine = [Spool("Mine", "#FFFFFF", 5, (0.5,) * 3, (2.0,) * 3)]

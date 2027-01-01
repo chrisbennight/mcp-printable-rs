@@ -51,7 +51,7 @@ def matches(name: str, material: str, entries: list[dict], color: str = "") -> l
     asked = words(name)
     entries = [e for e in entries if material.lower() in words(e["line"])]
     agreeing = [e for e in entries if not color or color in listed_colours(e)]
-    hits = coded = [e for e in agreeing if e.get("code") in asked]
+    hits = [e for e in agreeing if e.get("code") in asked]
     if asked and not hits:
         fits = [e for e in agreeing if asked <= words(e["line"]) | colour_words(e) | words(e["brand"])]
         exact = [e for e in fits if colour_words(e) <= asked]
@@ -60,17 +60,14 @@ def matches(name: str, material: str, entries: list[dict], color: str = "") -> l
             return [e for e in group if words(e["line"]) == words(SLICED_LINE[material])]
 
         hits = sliced(exact) or (exact if len(exact) == 1 else sliced(fits)) or exact or fits
-    # One filament can be listed under two codes. Prefer measured values, then
-    # the td of a code that was asked for, then the entry with more values.
+    # One filament can be listed under two codes. Keep the entry with more
+    # values, unless the two list different transmission distances.
     def same(a: dict, b: dict) -> bool:
-        return (a["brand"], a["line"], colour_words(a)) == (b["brand"], b["line"], colour_words(b)) and bool(
-            listed_colours(a) & listed_colours(b))
+        td_a, td_b = ({v["td"] for v in e["values"] if "td" in v} for e in (a, b))
+        return ((a["brand"], a["line"], colour_words(a)) == (b["brand"], b["line"], colour_words(b))
+                and bool(listed_colours(a) & listed_colours(b)) and (td_a == td_b or not td_a or not td_b))
 
-    def worth(e: dict) -> tuple:
-        keys = {key for v in e["values"] for key in v}
-        return "solid" in keys, e in coded and "td" in keys, len(e["values"])
-
-    best = [max((e for e in entries if same(e, hit)), key=worth) for hit in hits]
+    best = [max((e for e in entries if same(e, hit)), key=lambda e: len(e["values"])) for hit in hits]
     return [e for i, e in enumerate(best) if e not in best[:i]]
 
 
@@ -200,7 +197,8 @@ def outside_measured_conditions(runs, library: list[Spool], thickness: np.ndarra
     first, count = runs[0]
     white = count if library[first].solid == StackModel.base else 0
     base = thickness[:white].sum()
-    colour = thickness[white:sum(n for _, n in runs)]
+    used = thickness[:sum(n for _, n in runs)]
+    colour = used[white:]
     low, high = plates["layer_mm"]
     reasons = []
     if not white:
@@ -209,8 +207,8 @@ def outside_measured_conditions(runs, library: list[Spool], thickness: np.ndarra
         reasons.append(f"The white base is {base:.2f} mm; the plates have at least {plates['base_mm']} mm.")
     if colour.sum() > plates["stack_mm"] + 1e-6:
         reasons.append(f"Colour layers reach {colour.sum():.2f} mm; the plates reach {plates['stack_mm']} mm.")
-    if heights := sorted({round(float(t), 3) for t in colour if not low - 1e-6 <= t <= high + 1e-6}):
-        reasons.append(f"Some colour layers are {', '.join(map(str, heights))} mm; the plates use {low} and {high} mm.")
+    if heights := sorted({round(float(t), 3) for t in used if not low - 1e-6 <= t <= high + 1e-6}):
+        reasons.append(f"Some layers are {', '.join(map(str, heights))} mm; the plates use {low} and {high} mm.")
     if nozzle != plates["nozzle_mm"]:
         reasons.append(f"The nozzle is {nozzle} mm; the plates were printed with {plates['line_width_mm']} mm lines.")
     return reasons
