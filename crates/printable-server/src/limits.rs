@@ -60,9 +60,9 @@ impl Limits {
     }
 }
 
-/// The limits in effect.
+/// The limits in effect: the defaults until [`Limits::apply`] has run.
 pub(crate) fn limits() -> Limits {
-    *CONFIGURED.get_or_init(Limits::default)
+    CONFIGURED.get().copied().unwrap_or_default()
 }
 
 #[cfg(test)]

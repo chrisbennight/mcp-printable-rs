@@ -138,6 +138,7 @@ async fn fixture_with(sites: &[Site], account: &[(&str, String)]) -> Fixture {
         sites.iter().copied().collect(),
         makerworld,
         printables,
+        2,
     )));
     let workspace = tempfile::tempdir().unwrap();
     let server = PrintableServer::new(
@@ -1607,4 +1608,19 @@ async fn printables_passkey_signs_in_persists_session_and_refreshes_on_rejection
     let saved = std::fs::read_to_string(&session_file).unwrap();
     assert!(saved.contains("prusa_tok_2"));
     assert!(saved.contains("prusa_ref_2"));
+}
+
+#[test]
+fn the_configured_concurrency_applies_to_the_library() {
+    let library = configure(&|key| {
+        match key {
+            "PRINTABLE_LIBRARY_SITES" => Some("printables"),
+            "PRINTABLE_LIBRARY_CONCURRENCY" => Some("5"),
+            _ => None,
+        }
+        .map(str::to_owned)
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(library.gate.available_permits(), 5);
 }

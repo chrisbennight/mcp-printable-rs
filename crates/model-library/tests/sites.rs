@@ -1139,7 +1139,7 @@ async fn prusa_passkey_sign_in_and_refresh_flow_works_against_loopback_server() 
         .and(header("x-csrftoken", "csrf123"))
         .respond_with(
             ResponseTemplate::new(200)
-                .insert_header("Set-Cookie", "sessionid=sess999; Path=/")
+                .insert_header("Set-Cookie", "sessionid=sess9999; Path=/")
                 .set_body_json(json!({
                     "ok": true,
                     "redirect": "/prusa-account/o/authorize/finish"
@@ -1199,6 +1199,37 @@ async fn prusa_passkey_sign_in_and_refresh_flow_works_against_loopback_server() 
         refreshed.refresh_token.as_ref().unwrap().expose_secret(),
         "prusa_refresh_2"
     );
+
+    let redirect = |parameters: &str| {
+        ResponseTemplate::new(302)
+            .insert_header("Location", format!("prusaslicer://login?{parameters}"))
+    };
+    let refusals = [
+        redirect("error=access_denied&error_description=Account+is+locked"),
+        redirect("state=1"),
+        // This refusal repeats the session cookie it replaces.
+        ResponseTemplate::new(403)
+            .insert_header("Set-Cookie", "sessionid=replaced; Path=/")
+            .set_body_string("bad session sess9999"),
+    ];
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    Mock::given(method("GET"))
+        .and(path("/prusa-account/o/authorize/finish"))
+        .respond_with(move |_: &wiremock::Request| {
+            refusals[next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)].clone()
+        })
+        .with_priority(1)
+        .mount(&site)
+        .await;
+    for expected in [
+        "HTTP 302 Found: access_denied: Account is locked",
+        "(HTTP 302 Found) did not include an authorization code",
+        "HTTP 403 Forbidden: the site's message is left out",
+    ] {
+        let error = client.prusa_sign_in(&passkey).await.unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+        assert!(!error.to_string().contains("sess9999"), "{error}");
+    }
 }
 
 #[tokio::test]

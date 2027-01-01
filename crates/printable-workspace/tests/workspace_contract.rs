@@ -375,14 +375,19 @@ fn escapes_are_refused() {
 fn any_file_type_is_stored_and_listed() {
     let dir = tmp();
     let ws = ws(dir.path());
-    let names = ["README", "x.STL", "x.exe", "x.stl.bak"];
-    for unfinished in [
-        ".printable-1".into(),
-        format!(".x.stl.tmp-{}", "0a".repeat(16)),
-    ] {
-        std::fs::write(dir.path().join(unfinished), b"x").unwrap();
+    let names = [
+        ".printable-notes.txt",
+        "README",
+        "x.STL",
+        "x.exe",
+        "x.stl.bak",
+    ];
+    for unfinished in [".printable-", ".x.stl.tmp-"] {
+        let name = unfinished.to_owned() + &"0a".repeat(16);
+        std::fs::write(dir.path().join(name), b"x").unwrap();
     }
     for (name, media) in names.iter().zip([
+        "text/plain",
         "application/octet-stream",
         "model/stl",
         "application/octet-stream",
@@ -398,6 +403,11 @@ fn any_file_type_is_stored_and_listed() {
         .map(|artifact| artifact.path)
         .collect();
     assert_eq!(listed, names);
+    let internal = ws.list_artifacts(".printable", 100).unwrap();
+    assert!(
+        internal.iter().all(|file| !file.path.ends_with(".lock")),
+        "{internal:?}"
+    );
     assert_eq!(
         ws.write_artifact("", b"x", false).unwrap_err().code(),
         "not_regular_file"

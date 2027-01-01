@@ -722,7 +722,9 @@ impl Workspace {
                     FileType::Directory if child_rel == RESERVED_WORKSPACE_ROOT => {}
                     FileType::Directory => stack.push(child_rel),
                     // A file that is still being written is internal.
-                    FileType::RegularFile if !is_temporary(name) => {
+                    FileType::RegularFile
+                        if !is_temporary(name) && !is_internal_lock(&child_rel) =>
+                    {
                         found.push(meta_from(child_rel, &st));
                     }
                     _ => {}
@@ -1102,13 +1104,21 @@ fn require_mutation_scope(parts: &[String], scope: MutationScope) -> Result<(), 
 }
 
 /// Whether this server or its Blender add-on gave a file this name while still
-/// writing it. The add-on writes `.<name>.tmp-<32 hexadecimal digits>`.
+/// writing it: `.printable-<id>` or `.<name>.tmp-<id>`.
 fn is_temporary(name: &str) -> bool {
-    name.starts_with(TEMP_PREFIX)
-        || name.starts_with('.')
-            && name.rsplit_once(".tmp-").is_some_and(|(_, id)| {
-                id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
-            })
+    let id = name.strip_prefix(TEMP_PREFIX).or_else(|| {
+        let (_, id) = name.strip_prefix('.')?.rsplit_once(".tmp-")?;
+        Some(id)
+    });
+    id.is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// Whether a file is one of the locks beside the server's own records.
+fn is_internal_lock(rel: &str) -> bool {
+    rel.ends_with(".lock")
+        && rel
+            .strip_prefix(RESERVED_WORKSPACE_ROOT)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 fn snapshot_too_large(max_bytes: u64) -> WsError {

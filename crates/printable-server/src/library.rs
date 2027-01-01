@@ -207,8 +207,13 @@ fn configure_with(
     let makerworld = account::MakerWorldAccount::configure(get)?;
     let printables = printables_account::PrintablesAccount::configure(get)?;
     let client = client(credentials).map_err(|_| SettingsError::Library(SITES_SETTING))?;
+    let concurrent_requests = crate::limits::Limits::from_env(get)?.library_requests;
     Ok(Some(Arc::new(LibraryService::new(
-        client, sites, makerworld, printables,
+        client,
+        sites,
+        makerworld,
+        printables,
+        concurrent_requests,
     ))))
 }
 
@@ -218,13 +223,14 @@ impl LibraryService {
         sites: BTreeSet<Site>,
         makerworld: account::MakerWorldAccount,
         printables: printables_account::PrintablesAccount,
+        concurrent_requests: usize,
     ) -> Self {
         client.set_token(Site::MakerWorld, makerworld.initial_token());
         client.set_token(Site::Printables, printables.initial_token());
         Self {
             client,
             sites,
-            gate: Semaphore::new(crate::limits::limits().library_requests),
+            gate: Semaphore::new(concurrent_requests),
             makerworld,
             printables,
         }

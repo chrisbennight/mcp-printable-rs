@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     LibraryError, Site, Token,
-    client::{Client, Exchange, MAXIMUM_REDIRECTS},
+    client::{Client, Exchange, MAXIMUM_REDIRECTS, first_reason},
 };
 
 const SITE: Site = Site::Printables;
@@ -362,14 +362,18 @@ impl Client {
             options_req = options_req.header(header::COOKIE, cookie_header);
         }
         let options_exchange = self.exchange(SITE, options_req).await?;
+        let submitted = cookies.clone();
         collect_cookies(&options_exchange, &mut cookies);
         if options_exchange.challenged() {
-            return Err(challenged(&options_exchange, &sent(&csrf_token, &cookies)));
+            return Err(challenged(
+                &options_exchange,
+                &sent(&csrf_token, &submitted),
+            ));
         }
         if !options_exchange.status.is_success() {
             return Err(prusa_refusal(
                 &options_exchange,
-                &sent(&csrf_token, &cookies),
+                &sent(&csrf_token, &submitted),
                 "Prusa Account passkey options",
             ));
         }
@@ -400,14 +404,15 @@ impl Client {
             verify_req = verify_req.header(header::COOKIE, cookie_header);
         }
         let verify_exchange = self.exchange(SITE, verify_req).await?;
+        let submitted = cookies.clone();
         collect_cookies(&verify_exchange, &mut cookies);
         if verify_exchange.challenged() {
-            return Err(challenged(&verify_exchange, &sent(&csrf_token, &cookies)));
+            return Err(challenged(&verify_exchange, &sent(&csrf_token, &submitted)));
         }
         if !verify_exchange.status.is_success() {
             return Err(sign_in_refusal(
                 &verify_exchange,
-                &sent(&csrf_token, &cookies),
+                &sent(&csrf_token, &submitted),
                 "Prusa Account rejected the configured passkey",
             ));
         }
@@ -540,9 +545,10 @@ impl Client {
                 req = req.header(header::COOKIE, cookie_header);
             }
             let exchange = self.exchange(SITE, req).await?;
+            let submitted = cookies.clone();
             collect_cookies(&exchange, cookies);
             if exchange.challenged() {
-                return Err(challenged(&exchange, &sent("", cookies)));
+                return Err(challenged(&exchange, &sent("", &submitted)));
             }
             if !exchange.status.is_redirection() {
                 if exchange.status.is_server_error()
@@ -550,7 +556,7 @@ impl Client {
                 {
                     return Err(prusa_refusal(
                         &exchange,
-                        &sent("", cookies),
+                        &sent("", &submitted),
                         "Prusa Account OAuth authorization",
                     ));
                 }
@@ -558,7 +564,7 @@ impl Client {
                     site: SITE,
                     detail: format!(
                         "Prusa Account OAuth authorization returned {} instead of a redirect",
-                        exchange.answer(&sent("", cookies))
+                        exchange.answer(&sent("", &submitted))
                     ),
                 });
             }
@@ -575,17 +581,36 @@ impl Client {
                     site: SITE,
                     detail: "Prusa Account OAuth redirect URL was malformed".into(),
                 })?;
-                let code = parsed
-                    .query_pairs()
-                    .find_map(|(key, value)| {
-                        (key == "code" && !value.is_empty()).then(|| value.into_owned())
-                    })
-                    .ok_or_else(|| LibraryError::UnexpectedReply {
-                        site: SITE,
-                        detail:
-                            "Prusa Account OAuth redirect did not include an authorization code"
-                                .into(),
-                    })?;
+                let parameter = |name: &str| {
+                    parsed
+                        .query_pairs()
+                        .find(|(key, value)| key == name && !value.is_empty())
+                        .map(|(_, value)| value.into_owned())
+                };
+                let Some(code) = parameter("code") else {
+                    // A refusal comes back as OAuth error parameters.
+                    let refusal: Vec<String> = ["error", "error_description"]
+                        .into_iter()
+                        .filter_map(parameter)
+                        .collect();
+                    let status = exchange.status;
+                    return Err(
+                        match first_reason([refusal.join(": ").as_str()], &sent("", &submitted)) {
+                            Some(reason) => LibraryError::SignInRejected {
+                                site: SITE,
+                                reason: format!(
+                                    "Prusa Account refused the authorization (HTTP {status}: {reason})"
+                                ),
+                            },
+                            None => LibraryError::UnexpectedReply {
+                                site: SITE,
+                                detail: format!(
+                                    "Prusa Account OAuth redirect (HTTP {status}) did not include an authorization code"
+                                ),
+                            },
+                        },
+                    );
+                };
                 return Ok(Zeroizing::new(code));
             }
             url = url
