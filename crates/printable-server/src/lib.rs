@@ -14,6 +14,7 @@ pub mod file_ingest;
 pub mod file_transfer;
 pub mod flame;
 pub mod health;
+pub mod identity;
 pub mod jobs;
 pub mod library;
 pub mod mcp;

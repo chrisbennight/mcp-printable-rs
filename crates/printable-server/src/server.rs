@@ -29,9 +29,10 @@ use printable_workspace::Workspace;
 
 use crate::{
     admission::{Admission, retain_response},
-    config::{BearerSecret, Settings},
+    config::Settings,
     file_transfer,
     health::HealthResponse,
+    identity::{CallerAuth, authenticate},
     mcp::PrintableServer,
     upload::CHUNK_MAX_DECODED,
 };
@@ -126,7 +127,7 @@ pub fn build_routers(settings: &Settings, cancel: CancellationToken) -> anyhow::
     }
 
     let admission = Admission::new(cancel.child_token());
-    let transport = |server: PrintableServer, bearer: BearerSecret, agw: bool| {
+    let transport = |server: PrintableServer, auth: CallerAuth, agw: bool| {
         let server = server.with_gateway(agw);
         let mcp_service = StreamableHttpService::new(
             move || Ok(server.clone()),
@@ -146,10 +147,8 @@ pub fn build_routers(settings: &Settings, cancel: CancellationToken) -> anyhow::
                 settings.allowed_origins.clone(),
                 require_allowed_origin,
             ))
-            .layer(middleware::from_fn_with_state(
-                (bearer, agw),
-                require_mcp_bearer,
-            ))
+            .layer(middleware::from_fn_with_state(auth, authenticate))
+            .layer(middleware::from_fn_with_state(agw, require_subject))
             .layer(middleware::from_fn_with_state(
                 admission.clone(),
                 validate_json_request,
@@ -184,10 +183,17 @@ pub fn build_routers(settings: &Settings, cancel: CancellationToken) -> anyhow::
         )
         .nest_service(
             "/mcp",
-            transport(server.clone(), settings.mcp_bearer.clone(), false),
+            transport(
+                server.clone(),
+                CallerAuth::new(settings.mcp_bearer.clone(), None)?,
+                false,
+            ),
         );
     let mcp = match &settings.agw_bearer {
-        Some(bearer) => mcp.nest_service("/agw/mcp", transport(server, bearer.clone(), true)),
+        Some(bearer) => {
+            let auth = CallerAuth::new(bearer.clone(), settings.agw_signed_token.clone())?;
+            mcp.nest_service("/agw/mcp", transport(server, auth, true))
+        }
         None => mcp,
     }
     .layer(TraceLayer::new_for_http());
@@ -210,29 +216,13 @@ async fn readyz(server: PrintableServer) -> Response {
     (status, Json(readiness)).into_response()
 }
 
-async fn require_mcp_bearer(
-    State((expected, agw)): State<(BearerSecret, bool)>,
-    request: Request,
-    next: Next,
-) -> Response {
-    let authorized = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .is_some_and(|candidate| expected.matches(candidate));
-    if !authorized
-        || request
-            .headers()
-            .get_all(header::AUTHORIZATION)
-            .iter()
-            .count()
-            != 1
-    {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn require_subject(State(agw): State<bool>, request: Request, next: Next) -> Response {
     if agw && subject(request.headers()).is_none() {
-        return StatusCode::UNAUTHORIZED.into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            "the gateway must send one x-forwarded-user header and no x-mcp-identity",
+        )
+            .into_response();
     }
     next.run(request).await
 }

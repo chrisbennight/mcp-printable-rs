@@ -73,6 +73,7 @@ fn test_settings(blender_port: u16) -> Settings {
         file_upload_max_bytes: 1024 * 1024 * 1024,
         s3: None,
         agw_bearer: None,
+        agw_signed_token: None,
         file_upload_max_staged: 20,
         mcp_bearer: BearerSecret::parse(TEST_MCP_BEARER.to_string()).expect("test bearer is valid"),
         allowed_hosts: vec!["127.0.0.1".to_string(), "localhost".to_string()],
@@ -2644,4 +2645,98 @@ async fn photo_advertises_depth_before_the_depth_model_is_ready() {
     assert_eq!(photo(&list(2).await), photo(&cold));
     server.shutdown().await;
     worker.abort();
+}
+
+/// Public half of the test-only key in `tests/testdata/signed-token-rsa.der`.
+const SIGNING_MODULUS: &str = "0q71o24tqXDeBnmqRUlVPp0gpZUmMHE28bV5v4T2xUl5fIGObcM_1dbNjd1u3IGFr1J5HV6hCjXyfJueL6Z5PO19ohNlux3ImlW4cK5IWbA-9bwEIBVP84VhCK7FSKkaKECLdSB5-hqa3MMfH96cvHedeoEIkLZb8Wgo59BYuCFP1UekgUKC4qhUSYF-YxG5BqIzlnZZUIq4iyzPNLbYh_FbAOBwnQOIib63HGNY8MwPyjCQdR0zKTNRmEmx8_lLUCjrO8y1Zt5W-9VxkGDeXLZmmRjGcYPTPxrVZwwAfk2kakk5QXw6dmzfsE0LNLoONUrkXxeb81KyEHnisciO7Q";
+
+/// A gateway token for alice, with some claims replaced.
+fn signed_token(changes: Value) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut claims = json!({"iss":"https://gateway.test","aud":"agw-printable","sub":"alice",
+        "exp":now + 240,"act":{"sub":"gateway","act":{"sub":"program"}}});
+    claims
+        .as_object_mut()
+        .unwrap()
+        .extend(changes.as_object().unwrap().clone());
+    let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
+    header.kid = Some("test".into());
+    let key =
+        jsonwebtoken::EncodingKey::from_rsa_der(include_bytes!("testdata/signed-token-rsa.der"));
+    jsonwebtoken::encode(&header, &claims, &key).unwrap()
+}
+
+#[tokio::test]
+async fn gateway_endpoint_accepts_its_bearer_or_a_signed_token() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+    let issuer = MockServer::start().await;
+    Mock::given(path("/jwks"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"keys":[{
+            "kty":"RSA","alg":"RS256","use":"sig","kid":"test","n":SIGNING_MODULUS,"e":"AQAB"}]})))
+        .mount(&issuer)
+        .await;
+    let workspace = tempfile::tempdir().unwrap();
+    let bearer = "1".repeat(64);
+    let config = |actor: Option<&str>| {
+        Settings::from_lookup(|key| match key {
+            "PRINTABLE_MCP_BEARER" => Some(TEST_MCP_BEARER.into()),
+            "PRINTABLE_AGW_BEARER" => Some(bearer.clone()),
+            "PRINTABLE_WORKSPACE_ROOT" => Some(workspace.path().display().to_string()),
+            "PRINTABLE_S3_ENDPOINT" => Some("http://127.0.0.1:9/".into()),
+            "PRINTABLE_S3_BUCKET"
+            | "PRINTABLE_S3_REGION"
+            | "PRINTABLE_S3_PREFIX"
+            | "PRINTABLE_S3_ACCESS_KEY_ID"
+            | "PRINTABLE_S3_SECRET_ACCESS_KEY" => Some("fixture".into()),
+            "PRINTABLE_AUTHENTIK_ISSUER" => Some("https://gateway.test".into()),
+            "PRINTABLE_AUTHENTIK_JWKS_URL" => Some(format!("{}/jwks", issuer.uri())),
+            "PRINTABLE_AUTHENTIK_AUDIENCE" => Some("agw-printable".into()),
+            "PRINTABLE_AUTHENTIK_ACTOR" => actor.map(str::to_owned),
+            _ => None,
+        })
+    };
+    assert!(config(None).is_err());
+    let server = start_with_settings(config(Some("gateway")).unwrap()).await;
+    let http = reqwest::Client::new();
+    // The upload key starts with the caller's own folder, which shows who was
+    // identified.
+    let folder = async |token: &str, user: &str| {
+        let reply = http
+            .post(format!("{}/agw/mcp", server.base))
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", protocol_version())
+            .header("x-forwarded-user", user)
+            .bearer_auth(token)
+            .json(
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                "name":"artifact","arguments":{"action":"prepare_upload","params":{
+                    "name":"part.stl","size":5,"sha256":"0".repeat(64)}}}}),
+            )
+            .send()
+            .await
+            .unwrap();
+        if reply.status().as_u16() != 200 {
+            return Err((reply.status().as_u16(), reply.text().await.unwrap()));
+        }
+        let result = rpc_result(reply).await;
+        let key = result["structuredContent"]["file"]["key"].as_str().unwrap();
+        Ok(key.split_once("/inputs/").unwrap().0.to_owned())
+    };
+    let alice = folder(&bearer, "alice").await;
+    assert!(alice.is_ok());
+    assert_ne!(folder(&bearer, "bob").await, alice);
+    assert_eq!(folder(&signed_token(json!({})), "bob").await, alice);
+    for (changes, reason) in [
+        (json!({"aud":"agw-other"}), "InvalidAudience"),
+        (json!({"act":{"sub":"other"}}), "wrong actor"),
+        (json!({"exp":1}), "ExpiredSignature"),
+    ] {
+        let refused = folder(&signed_token(changes), "alice").await;
+        let body = format!("signed token refused: {reason}");
+        assert_eq!(refused, Err((401, body)));
+    }
+    server.shutdown().await;
 }

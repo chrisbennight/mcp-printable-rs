@@ -102,6 +102,8 @@ pub struct Settings {
     /// Shared bearer required on every MCP transport request.
     pub mcp_bearer: BearerSecret,
     pub agw_bearer: Option<BearerSecret>,
+    /// Signed tokens also accepted on `/agw/mcp`.
+    pub agw_signed_token: Option<crate::identity::SignedTokenSettings>,
     /// Hostnames accepted in the `Host` header for `/mcp` (the transport's
     /// DNS-rebinding guard). The default covers loopback only; a container
     /// deployment must add its service DNS name.
@@ -148,6 +150,10 @@ pub enum SettingsError {
     #[error("PRINTABLE_MCP_BEARER must contain exactly 64 lowercase hexadecimal characters")]
     McpBearerInvalid,
     #[error(
+    #[error(
+        "PRINTABLE_AUTHENTIK_ISSUER, _JWKS_URL, _AUDIENCE and _ACTOR must be set together, with a valid key address"
+    )]
+    InvalidSignedToken,
         "PRINTABLE_ALLOWED_ORIGINS must list exact HTTP(S) origins without paths, credentials, or wildcards"
     )]
     AllowedOriginsInvalid,
@@ -261,6 +267,7 @@ impl Settings {
             file_upload_max_staged: file_upload_max_staged(&get)?,
             mcp_bearer,
             agw_bearer,
+            agw_signed_token: crate::identity::SignedTokenSettings::configure(&get)?,
             allowed_hosts: allowed_hosts(nonempty(&get, "PRINTABLE_ALLOWED_HOSTS")),
             allowed_origins: allowed_origins(nonempty(&get, "PRINTABLE_ALLOWED_ORIGINS"))?,
             download_base_url: download_base_url(nonempty(&get, "PRINTABLE_DOWNLOAD_BASE_URL"))?,

@@ -555,6 +555,7 @@ fn settings(blender_host: &str, blender_port: u16) -> Settings {
         file_upload_max_bytes: 1024 * 1024 * 1024,
         s3: None,
         agw_bearer: None,
+        agw_signed_token: None,
         file_upload_max_staged: 20,
         mcp_bearer: BearerSecret::parse(
             concat!(
