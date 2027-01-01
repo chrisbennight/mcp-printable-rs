@@ -456,7 +456,14 @@ impl Parser {
                     } else {
                         let restored = delta.min(*debt);
                         *debt -= restored;
-                        travel = delta - restored <= 0.;
+                        // Decimal repayments can leave a few rounding bits on
+                        // either side of zero. With no repayment, count even
+                        // the smallest positive extrusion.
+                        let tolerance = 4. * f64::EPSILON * restored;
+                        if *debt <= tolerance {
+                            *debt = 0.;
+                        }
+                        travel = delta - restored <= tolerance;
                     }
                     if !self.relative_e && values.contains_key(&b'E') {
                         capture.known_extrusion = true;

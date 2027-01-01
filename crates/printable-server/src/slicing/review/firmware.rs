@@ -102,6 +102,9 @@ impl Parser {
                     || entry.material_unknown != fw.material_unknown;
                 fw.material_unknown |= fw.conditional_tool;
                 for (tool, (debt, uncertain)) in entry.debt {
+                    // A nested block may have been the first to touch this
+                    // tool. Preserve its entry balance for the outer skip.
+                    fw.remember_debt(tool, debt, uncertain);
                     let current = c.retracted_mm.entry(tool).or_default();
                     if uncertain || *current != debt {
                         *current = current.max(debt);
@@ -362,6 +365,35 @@ mod tests {
             assert!(paths.planned_moves().is_none(), "{block}");
             assert!(!paths.planned_complete, "{block}");
         }
+    }
+
+    #[test]
+    fn nested_retraction_preserves_the_outer_entry_balance() {
+        let paths = parse(
+            &format!("M83\nM622 J1\nM622 J2\nG1 E-1\nM623\nG1 E1\nM623\n{LAYER}G1 X10 E0.2\n"),
+            "Bambu Lab H2D",
+        );
+        assert!(paths.planned_complete);
+        assert_eq!(paths.coverage["deposition_features"]["part"]["planned"], 1);
+    }
+
+    #[test]
+    fn split_repayment_ignores_only_floating_point_residue() {
+        for balance in ["G1 E-0.3\nG1 E0.1\nG1 E0.2", "G1 E-0.1\nG1 E-0.2\nG1 E0.3"] {
+            let paths = parse(
+                &format!("{LAYER}{balance}\nG1 X10 E0.00000000000000001\n"),
+                "Bambu Lab A1",
+            );
+            assert!(paths.planned_complete, "{balance}");
+            assert_eq!(paths.coverage["deposition"]["candidates"], 1);
+            assert_eq!(paths.coverage["deposition"]["planned"], 1);
+        }
+        let paths = parse(
+            &format!("{LAYER}G1 E-0.3\nG1 E0.300000000001\n"),
+            "Bambu Lab A1",
+        );
+        assert!(!paths.planned_complete);
+        assert_eq!(paths.coverage["deposition"]["skipped"], 1);
     }
 
     #[test]
