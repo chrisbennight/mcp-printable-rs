@@ -39,7 +39,7 @@
   }
  }
 },
-"estimate": {"intercept": 2.075, "slope": 0.489, "td": 4.1},
+"estimate": {"intercept": 2.076, "slope": 0.492, "td": 4.15},
 "filaments": [
   {"brand":"Bambu Lab","line":"ABS","color":"White","code":"40100","values":[{"source":"orca","colors":["#FFFFFF"]},{"source":"listing","colors":["#FFFFFF"],"ref":245,"td":3.0}]},
   {"brand":"Bambu Lab","line":"ABS","color":"Black","code":"40101","values":[{"source":"orca","colors":["#000000"]},{"source":"listing","colors":["#000000"],"ref":79,"td":0.3}]},

@@ -45,9 +45,10 @@ def matches(name: str, material: str, entries: list[dict], color: str = "") -> l
     """Entries the name can mean.
 
     A code or a full name with the brand comes first, whatever the colour.
-    Other entries must list the colour if one is given. An exact colour name comes before a partial one, and
-    the line being sliced before other lines. When several other lines have
-    the exact name, a partial match in the sliced line wins: White is Jade White.
+    Other entries must list the colour if one is given. An exact colour name
+    comes before a partial one, and the line being sliced before other lines.
+    When several other lines have the exact name, a partial match in the sliced
+    line wins: White is Jade White.
     """
     asked = words(name)
     entries = [e for e in entries if e["line"].startswith(material)]

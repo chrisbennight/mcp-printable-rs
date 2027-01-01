@@ -16,6 +16,7 @@ import sys
 import urllib.request
 from datetime import date
 from pathlib import Path
+from statistics import median
 
 import numpy as np
 from scipy.optimize import least_squares
@@ -220,7 +221,7 @@ def main() -> None:
     values = fit(plates, np.array(StackModel.base))
     by_code = {e["code"]: e for e in entries if "code" in e}
     advertised = {c: Spool(title(by_code[c]), by_code[c]["values"][0]["colors"][0],
-                           next(v["td"] for v in by_code[c]["values"] if v["source"] == "listing" and "td" in v))
+                           median(v["td"] for v in by_code[c]["values"] if "td" in v))
                   for c in values}
     compare(plates, values, advertised)
 
