@@ -24,7 +24,7 @@ SLICED_LINE = {"PLA": "PLA Basic", "PETG": "PETG HF"}
 def words(text: str) -> frozenset[str]:
     """Compare names without regard to case, word order, common variants or the word Lab."""
     text = text.lower().replace("grey", "gray").replace("metallic", "metal")
-    return frozenset(re.findall(r"[a-z0-9]+\+?", text)) - {"lab"}
+    return frozenset(re.findall(r"\w+\+?", text)) - {"lab"}
 
 
 def title(entry: dict) -> str:
@@ -42,21 +42,24 @@ def colour_words(entry: dict) -> frozenset[str]:
 
 
 def matches(name: str, material: str, entries: list[dict], color: str = "") -> list[dict]:
-    """Entries the name can mean, and that list the colour if one is given: by
-    code, then the line being sliced before other lines, and within each an
-    exact colour name before a partial one."""
+    """Entries the name can mean, and that list the colour if one is given.
+
+    A code comes first. An exact colour name comes before a partial one, and
+    the line being sliced before other lines. When several other lines have
+    the exact name, a partial match in the sliced line wins: White is Jade White.
+    """
     asked = words(name)
     entries = [e for e in entries if material.lower() in words(e["line"])]
     agreeing = [e for e in entries if not color or color in listed_colours(e)]
     hits = coded = [e for e in agreeing if e.get("code") in asked]
-    if not hits:
-        sliced = words(SLICED_LINE[material])
-        ranked: dict[tuple, list[dict]] = {}
-        for entry in agreeing:
-            line, colour = words(entry["line"]), colour_words(entry)
-            if asked <= line | colour | words(entry["brand"]):
-                ranked.setdefault((line != sliced, not colour <= asked), []).append(entry)
-        hits = ranked[min(ranked)] if ranked else []
+    if asked and not hits:
+        fits = [e for e in agreeing if asked <= words(e["line"]) | colour_words(e) | words(e["brand"])]
+        exact = [e for e in fits if colour_words(e) <= asked]
+
+        def sliced(group: list[dict]) -> list[dict]:
+            return [e for e in group if words(e["line"]) == words(SLICED_LINE[material])]
+
+        hits = sliced(exact) or (exact if len(exact) == 1 else sliced(fits)) or exact or fits
     # One filament can be listed under two codes. Prefer measured values, then
     # the td of a code that was asked for, then the entry with more values.
     def same(a: dict, b: dict) -> bool:
@@ -151,7 +154,7 @@ def resolve(filaments: list[dict], material: str, color_model: str) -> tuple[lis
         estimated = False
         if "measured" in given:
             pair, source = given["measured"], "entered"
-        elif measured and ("color" not in given or len(agreeing) == 1):
+        elif measured and ("color" not in given or entry and color in listed_colours(entry)):
             pair, source = measured, cite(measured)
         else:
             estimated = True
