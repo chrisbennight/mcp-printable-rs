@@ -1,0 +1,192 @@
+"""Fill in spool values the request leaves out, and record where each came from.
+
+Entered values come before the table in filaments.json, which
+recon/build_filament_table.py writes. Nothing here uses the network.
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+import re
+from pathlib import Path
+from statistics import median
+
+import numpy as np
+
+from .picker import Spool, StackModel, to_linear
+
+TABLE = Path(__file__).with_name("filaments.json")
+# The product line whose slicer profile each material uses.
+SLICED_LINE = {"PLA": "PLA Basic", "PETG": "PETG HF"}
+
+
+def words(text: str) -> frozenset[str]:
+    """Compare names without regard to case, word order, common variants or the word Lab."""
+    text = text.lower().replace("grey", "gray").replace("metallic", "metal")
+    return frozenset(re.findall(r"[a-z0-9]+\+?", text)) - {"lab"}
+
+
+def title(entry: dict) -> str:
+    name = f"{entry['brand']} {entry['line']} {entry['color']}"
+    return f"{name} ({entry['code']})" if "code" in entry else name
+
+
+def listed_colours(entry: dict) -> set[str]:
+    return {c for v in entry["values"] for c in v.get("colors", [])}
+
+
+def matches(name: str, material: str, entries: list[dict]) -> list[dict]:
+    """Entries the name can mean: by code, then the line being sliced before
+    other lines, and within each the fullest exact colour name before a partial one."""
+    asked = words(name)
+    entries = [e for e in entries if material.lower() in words(e["line"])]
+    hits = [e for e in entries if e.get("code") in asked]
+    if not hits:
+        sliced = words(SLICED_LINE[material])
+        ranked: dict[tuple, list[dict]] = {}
+        for entry in entries:
+            line, colour = words(entry["line"]), words(entry["color"])
+            if asked <= line | colour | words(entry["brand"]):
+                exact = len(colour) if colour <= asked else 0
+                ranked.setdefault((line != sliced, -exact), []).append(entry)
+        hits = ranked[min(ranked)] if ranked else []
+    # One filament can be listed under two codes. Keep the one with more values.
+    best: dict[tuple, dict] = {}
+    for hit in hits:
+        for entry in entries:
+            key = entry["brand"], entry["line"], entry["color"]
+            if (key == (hit["brand"], hit["line"], hit["color"]) and listed_colours(entry) & listed_colours(hit)
+                    and (key not in best or len(entry["values"]) > len(best[key]["values"]))):
+                best[key] = entry
+    return list(best.values())
+
+
+def find(name: str, material: str, entries: list[dict]) -> dict:
+    """The one entry a name alone stands for."""
+    hits = matches(name, material, entries)
+    if len(hits) == 1:
+        return hits[0]
+    if hits:
+        raise ValueError(f"{name!r} matches {len(hits)} {material} filaments. Use one of these codes or full names, "
+                         "or give a color: " + "; ".join(title(e) for e in hits))
+    names = [title(e) for e in entries if material.lower() in words(e["line"])]
+    close = difflib.get_close_matches(f"Bambu Lab {SLICED_LINE[material]} {name}", names, n=5, cutoff=0)
+    raise ValueError(f"{name!r} matches no {material} filament in the table. Give a color, or use a code or name "
+                     "from the table. The closest are: " + "; ".join(close))
+
+
+def advertised_solid(color: str) -> np.ndarray:
+    return to_linear(np.frombuffer(bytes.fromhex(color[1:]), np.uint8) / 255)
+
+
+def estimate_absorption(solid: np.ndarray, td: float | None, fit: dict) -> np.ndarray:
+    """Darker channels absorb more. Listed transmission distances disagree, so
+    they move the estimate by their square root rather than in proportion."""
+    q = np.log(-np.log(np.clip(solid, 0.003, 0.97)))
+    return np.exp(fit["intercept"] + fit["slope"] * q) * (fit["td"] / (td or fit["td"])) ** 0.5
+
+
+def resolve(filaments: list[dict], material: str, color_model: str) -> tuple[list[Spool], dict]:
+    """Complete every spool and choose the colour model: blended layers when any spool has measured values."""
+    table = json.loads(TABLE.read_text(encoding="utf-8"))
+    entries, sources = table["filaments"], table["sources"]
+
+    def cite(value: dict) -> str:
+        source = sources[value["source"]]
+        return f"{source['name']}, retrieved {source['retrieved']}"
+
+    spools, rows, notes = [], [], []
+    any_measured = replaced = False
+    for given in filaments:
+        name, color = given["name"], given.get("color", "").upper()
+        if color:
+            # A label may belong to any brand. It is a table entry only if the
+            # colour agrees, or the label is its code or full name.
+            hits = matches(name, material, entries)
+            same = [e for e in hits if color in listed_colours(e) or e.get("code") in words(name)
+                    or words(name) == words(f"{e['brand']} {e['line']} {e['color']}")]
+            entry = same[0] if len(same) == 1 else None
+            similar = entry or (hits[0] if len(hits) == 1 else None)
+        else:
+            entry = similar = find(name, material, entries)
+        values = entry["values"] if entry else []
+        measured = next((v for v in similar["values"] if "solid" in v), None) if similar else None
+
+        row = {"name": name, "filament": title(entry) if entry else None, "color_source": "entered"}
+        if not color:
+            value = next(v for v in values if "colors" in v)
+            if len(value["colors"]) > 1:
+                raise ValueError(f"{title(entry)} has several colours ({', '.join(value['colors'])}). "
+                                 "Give the color to plan with.")
+            color, row["color_source"] = value["colors"][0], cite(value)
+        row["color"] = color
+
+        tds = [v for v in values if "td" in v]
+        if "td" in given:
+            td, td_source = given["td"], "entered"
+        elif tds:
+            td, td_source = median(v["td"] for v in tds), "table: " + "; ".join(
+                f"{v['td']:g} mm ({cite(v)})" for v in tds)
+        else:
+            td, td_source = None, "typical value, none listed"
+
+        estimated = False
+        if "measured" in given:
+            pair, source = given["measured"], "entered"
+        elif measured and ("color" not in given or entry and color in listed_colours(entry)):
+            pair, source = measured, cite(measured)
+        else:
+            estimated = True
+            solid = advertised_solid(color)
+            pair = {"solid": solid, "absorption": estimate_absorption(solid, td, table["estimate"])}
+            source = "estimated from the colour" + (f" and td {td:g} mm, {td_source}" if td else "")
+            if measured and color_model == "auto":
+                replaced = True
+                notes.append(f"{name}: the entered color is used instead of the measured values for "
+                             f"{title(similar)}. If it is that filament, leave out color to use them.")
+        any_measured |= not estimated
+        spools.append(Spool(name, color, td or table["estimate"]["td"],
+                            tuple(map(float, pair["solid"])), tuple(map(float, pair["absorption"]))))
+        rows.append((row, estimated, source, td_source))
+
+    blend = color_model == "auto" and any_measured
+    if not blend:
+        spools = [Spool(s.name, s.hex_color, s.td_mm) for s in spools]
+        if replaced:
+            notes.append("No filament in this job has measured values now, so the whole job uses the td formula.")
+    for spool, (row, estimated, source, td_source) in zip(spools, rows):
+        row |= ({"solid": [round(x, 4) for x in spool.solid], "absorption": [round(x, 2) for x in spool.absorption],
+                 "source": source} if blend else {"td": round(spool.td_mm, 2), "source": td_source})
+    if blend:
+        unused = [f["name"] for f, (_, estimated, *_) in zip(filaments, rows) if "td" in f and not estimated]
+        if unused:
+            notes.append(f"The entered td had no effect for {', '.join(unused)}, which use measured values. "
+                         "Set color_model to td to use it.")
+    elif unused := [f["name"] for f in filaments if "measured" in f]:
+        notes.append(f"The entered measured values had no effect for {', '.join(unused)} under color_model td.")
+    return spools, {"color_model": "blended_layers" if blend else "td",
+                    "filaments": [row for row, *_ in rows], "color_notes": notes}
+
+
+def outside_measured_conditions(runs, library: list[Spool], thickness: np.ndarray, nozzle: float) -> list[str]:
+    """How a plan that uses the table's measured values differs from the plates they came from."""
+    table = json.loads(TABLE.read_text(encoding="utf-8"))
+    measured = {tuple(v["solid"]) for e in table["filaments"] for v in e["values"] if "solid" in v}
+    if not any(library[s].solid in measured for s, _ in runs):
+        return []
+    plates = table["sources"]["plates"]["conditions"]
+    first, count = runs[0]
+    white = count if library[first].solid == StackModel.base else 0
+    colour = thickness[white:sum(n for _, n in runs)]
+    low, high = plates["layer_mm"]
+    reasons = []
+    if not white:
+        reasons.append(f"The print starts with {library[first].name}; the plates have a white base.")
+    if colour.sum() > plates["stack_mm"] + 1e-6:
+        reasons.append(f"Colour layers reach {colour.sum():.2f} mm; the plates reach {plates['stack_mm']} mm.")
+    if heights := sorted({round(float(t), 3) for t in colour if not low - 1e-6 <= t <= high + 1e-6}):
+        reasons.append(f"Some colour layers are {', '.join(map(str, heights))} mm; the plates use {low} and {high} mm.")
+    if nozzle != plates["nozzle_mm"]:
+        reasons.append(f"The nozzle is {nozzle} mm; the plates were printed with {plates['line_width_mm']} mm lines.")
+    return reasons

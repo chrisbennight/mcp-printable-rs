@@ -1,9 +1,11 @@
 """Rank sequences using mean plus half the 95th percentile colour error.
 
 The ranking follows Kromacut (vycdev/Kromacut, src/lib/autoPaint.ts).
-Colours use Garnet Liu's stacked-filament model, doi:10.31224/7794,
-equations 1 to 7, over a white backing. Shared coefficients were fitted
-on photos of 22 MakerWorld prints with the paper's black coefficient.
+StackModel predicts the colours. With a solid colour and absorption for each
+filament it blends every layer over the ones below. With only transmission
+distances it uses Garnet Liu's stacked-filament model, doi:10.31224/7794,
+equations 1 to 7. Shared coefficients of that model were fitted on photos of
+22 MakerWorld prints with the paper's black coefficient.
 """
 
 from __future__ import annotations
@@ -23,6 +25,10 @@ class Spool:
     name: str
     hex_color: str
     td_mm: float
+    # Linear RGB of a solid block, and absorption per mm in each channel. They
+    # are fitted together, so a value from one fit cannot be mixed with another.
+    solid: tuple[float, float, float] | None = None
+    absorption: tuple[float, float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -71,8 +77,27 @@ class Plan:
         return tuple(s for s, _ in self.runs)
 
 
+def to_linear(srgb: np.ndarray) -> np.ndarray:
+    return np.where(srgb > 0.04045, ((srgb + 0.055) / 1.055) ** 2.4, srgb / 12.92)
+
+
+def to_srgb(linear: np.ndarray) -> np.ndarray:
+    return np.where(linear > 0.0031308, 1.055 * linear ** (1 / 2.4) - 0.055, 12.92 * linear)
+
+
 class StackModel:
+    """Layers are blended when every spool has a solid colour and absorption."""
+
+    # Linear RGB below the first layer: the plain white of the calibration
+    # plates, which is also the solid colour of the measured white filament.
+    base = (0.843, 0.875, 0.861)
+
     def __init__(self, library: Sequence[Spool]):
+        self.blend = all(f.solid and f.absorption for f in library)
+        if self.blend:
+            self.solid = np.array([f.solid for f in library])
+            self.rate = np.array([f.absorption for f in library])
+            return
         rgb = np.array([list(bytes.fromhex(f.hex_color[1:])) for f in library]) / 255.0
         self.absorb = 1.0 - rgb
         k = np.where(self.absorb.mean(axis=1) >= 0.85, 23.66, 8.55)
@@ -80,8 +105,15 @@ class StackModel:
         self.rate = 13.46 / effective_td[:, None] + k[:, None] * self.absorb
 
     def tables(self, layer_spools: np.ndarray, thickness: np.ndarray) -> np.ndarray:
-        """Add each new layer above the previous stack, keeping every possible height."""
+        """Add each new layer above the previous stack, keeping every possible height (sRGB)."""
         table = np.ones((*layer_spools.shape, 3))
+        if self.blend:
+            below = np.array(self.base)
+            for i, spools in enumerate(layer_spools.T):
+                transmission = np.exp(-self.rate[spools] * thickness[i])
+                below = (1.0 - transmission) * self.solid[spools] + transmission * below
+                table[:, i] = below
+            return to_srgb(table)
         remaining = 1.0
         loss = 0.0
         for i, spools in enumerate(layer_spools.T):
