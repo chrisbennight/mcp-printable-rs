@@ -122,6 +122,12 @@ struct Parser {
     preflight: Option<PreflightCapture>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Retraction {
+    remaining: f64,
+    peak: f64,
+}
+
 #[derive(Default)]
 struct PreflightCapture {
     moves: Vec<PlannedMove>,
@@ -144,7 +150,7 @@ struct PreflightCapture {
     unsupported_centre_mode: bool,
     uncertain_extrusion: BTreeSet<Option<usize>>,
     bounded_retractions: BTreeSet<Option<usize>>,
-    retracted_mm: BTreeMap<Option<usize>, f64>,
+    retracted_mm: BTreeMap<Option<usize>, Retraction>,
 }
 
 pub(super) struct ParsedPaths {
@@ -456,16 +462,17 @@ impl Parser {
                         capture.uncertain_extrusion.insert(slot);
                         travel = true;
                     } else if delta < 0. {
-                        *debt -= delta;
+                        debt.remaining -= delta;
+                        debt.peak = debt.peak.max(debt.remaining);
                     } else {
-                        let restored = delta.min(*debt);
-                        *debt -= restored;
-                        // Decimal repayments can leave a few rounding bits on
-                        // either side of zero. With no repayment, count even
-                        // the smallest positive extrusion.
-                        let tolerance = 4. * f64::EPSILON * restored;
-                        if *debt <= tolerance {
-                            *debt = 0.;
+                        let restored = delta.min(debt.remaining);
+                        debt.remaining -= restored;
+                        // An earlier, larger payment may have rounded the
+                        // remaining balance. Forget that scale as soon as
+                        // repayment ends so tiny new deposits still count.
+                        let tolerance = 4. * f64::EPSILON * debt.peak;
+                        if debt.remaining <= tolerance {
+                            *debt = Retraction::default();
                         }
                         travel = delta - restored <= tolerance;
                     }
@@ -479,7 +486,7 @@ impl Parser {
                     // may only restore filament. Later moves become usable
                     // once even the largest possible retraction is repaid.
                     let ambiguous = delta > 0. && capture.bounded_retractions.contains(&slot);
-                    if *debt == 0. {
+                    if debt.remaining == 0. {
                         capture.bounded_retractions.remove(&slot);
                     }
                     if ambiguous

@@ -1,6 +1,6 @@
 //! Conditional firmware blocks affect the interpretation of later G-code.
 //! Keep the slicer's explicit plan distinct from movements the firmware may add.
-use super::{BTreeMap, Parser, PathRole, PreflightCapture, Serialize, Value, json};
+use super::{BTreeMap, Parser, PathRole, PreflightCapture, Retraction, Serialize, Value, json};
 
 #[derive(Default)]
 pub(super) struct Firmware {
@@ -29,7 +29,7 @@ struct Branch {
     material_unknown: bool,
     conditional_tool: bool,
     // Record only tools touched in this block, even when blocks nest.
-    debt: BTreeMap<Option<usize>, (f64, bool)>,
+    debt: BTreeMap<Option<usize>, (Retraction, bool)>,
 }
 
 impl Firmware {
@@ -37,7 +37,7 @@ impl Firmware {
         self.malformed || !self.branches.is_empty() || self.ams.is_some()
     }
 
-    pub fn remember_debt(&mut self, material: Option<usize>, debt: f64, uncertain: bool) {
+    pub fn remember_debt(&mut self, material: Option<usize>, debt: Retraction, uncertain: bool) {
         if let Some(branch) = self.branches.last_mut() {
             branch.debt.entry(material).or_insert((debt, uncertain));
         }
@@ -107,8 +107,9 @@ impl Parser {
                     // tool. Preserve its entry balance for the outer skip.
                     fw.remember_debt(tool, debt, uncertain);
                     let current = c.retracted_mm.entry(tool).or_default();
-                    if uncertain || *current != debt {
-                        *current = current.max(debt);
+                    current.peak = current.peak.max(debt.peak);
+                    if uncertain || current.remaining != debt.remaining {
+                        current.remaining = current.remaining.max(debt.remaining);
                         c.bounded_retractions.insert(tool);
                     }
                 }
@@ -247,7 +248,7 @@ impl PreflightCapture {
         let initial = self.retracted_mm.get(&None).copied().unwrap_or_default();
         let slot = Some(material);
         self.retracted_mm.entry(slot).or_insert_with(|| {
-            if initial > 0. {
+            if initial.remaining > 0. {
                 self.bounded_retractions.insert(slot);
             }
             initial
@@ -423,6 +424,25 @@ mod tests {
         );
         assert!(paths.planned_complete);
         assert_eq!(paths.coverage["deposition_features"]["part"]["planned"], 1);
+    }
+
+    #[test]
+    fn uneven_repayments_keep_the_original_scale_until_the_debt_is_clear() {
+        for (payment, deposits) in [("0.0001", false), ("0.000100000001", true)] {
+            let paths = parse(
+                &format!(
+                    "M83\nT0\nG1 X310 Y50 Z0.2\n{LAYER}G1 E-1\nG1 E0.9999\nG1 X330 E{payment}\nG1 X300 E0.00000000000000001\n"
+                ),
+                "Bambu Lab H2D",
+            );
+            let moves = paths.planned_moves().unwrap();
+            assert_eq!(moves[0].travel, !deposits, "{payment}");
+            assert!(!moves[1].travel);
+            assert_eq!(
+                paths.coverage["deposition"]["planned"],
+                1 + u64::from(deposits)
+            );
+        }
     }
 
     #[test]
