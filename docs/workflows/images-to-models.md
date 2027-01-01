@@ -113,11 +113,33 @@ to retrieve the result. Use `photo_read.list` to find a job after reconnecting
 or `photo.cancel` with the job ID to request cancellation.
 
 Inspect `preview.png` and `report.json` alongside `model.3mf`. The preview
-predicts colour from the layers visible at each point. It cannot show exactly
-which thin lines a nozzle will reproduce. A lower predicted colour error
-means a closer match under the model. On highly detailed pictures the planner
-can reduce the grid resolution to fit the slicer's layout check. The report
-shows `resolution_px` and `reduced_for_layout`. Physical dimensions stay the same. For a sliced result, check the
+predicts colour from the layers visible at each point, and has every thin
+feature as it will print. A lower predicted colour error means a closer match
+under the model.
+
+The nozzle and the print size alone set the detail: the picture is divided into
+cells half a line of filament wide, 0.21 mm with a 0.4 mm nozzle and 0.11 mm
+with a 0.2 mm nozzle. `resolution_px` in the report gives the number of cells.
+Lettering and line art keep hard edges in their own colours. A raised line
+thinner than one line of filament is widened until it prints. A loose piece too
+small to print is joined to a close neighbour or lengthened. Single cells in the
+texture of a photograph blend into their surroundings instead. Where thin lines
+are too close together for both the lines and the gaps to fit, the ones that
+stand out more stay. `thin_features` in the report describes these changes:
+
+| Field | Meaning |
+| --- | --- |
+| `changed_percent` | Share of the picture with a different height than the best colour match |
+| `bridged` | Loose pieces joined to a neighbour |
+| `lengthened` | Loose pieces lengthened |
+| `as_drawn_from_mm` | Approximate `size_mm` from which the widened lines print as drawn. Left out if none were widened or the size does not fit the printer |
+
+Large, detailed prints take longer. The job runs until it finishes or you cancel
+it. If a worker runs out of memory, the job fails and names the setting to raise:
+[`PRINTABLE_RECON_MEMORY`, `PRINTABLE_SLICER_MEMORY`](../installation.md) or
+`PRINTABLE_GEOMETRY_WORKER_MEMORY_MIB`. The picture is never reduced to fit.
+
+For a sliced result, check the
 verification outcome and [slicer warnings](../slicing.md) before retrieving
 the `.gcode.3mf` package with `artifact.publish`. The slicer's time and
 filament estimates are in `result.estimates`. Review any unresolved clearance

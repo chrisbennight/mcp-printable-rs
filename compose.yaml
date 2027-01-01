@@ -105,8 +105,9 @@ services:
   slicer-worker:
     <<: *runtime
     image: ${PRINTABLE_SLICER_IMAGE:?Set PRINTABLE_SLICER_IMAGE to the matching slicer image}
-    mem_limit: 4g
-    cpus: 2
+    # Detailed Image to 3D pictures need both. 0 means every processor.
+    mem_limit: ${PRINTABLE_SLICER_MEMORY:-16g}
+    cpus: ${PRINTABLE_SLICER_CPUS:-0}
     tmpfs:
       - /tmp:rw,size=2g,uid=10001,gid=10001,mode=1770
     environment:

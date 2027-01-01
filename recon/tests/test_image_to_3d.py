@@ -9,11 +9,16 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from zipfile import ZipFile
 
+import cv2
 import numpy as np
 from PIL import Image
 
+from image_to_3d.detail import printable
 from image_to_3d.filaments import outside_measured_conditions, resolve
+from image_to_3d.grid import to_grid
+from image_to_3d.mesh import square_steps
 from image_to_3d.picker import Spool, StackModel
+from image_to_3d.verification import verify
 from run_image_to_3d import check_package
 
 
@@ -95,6 +100,124 @@ class Filaments(unittest.TestCase):
         self.assertEqual(outside_measured_conditions(((0, 12),), mine, thickness, 0.4), [])
 
 
+def sliced(plan, settings, bed):
+    """G-code for a plan, with a feature name only where the slicer starts a new feature."""
+    def select(slot):
+        return [f"M620 S{slot - 1}A", f"T{slot - 1}", f"M621 S{slot - 1}A"]
+
+    config = {"printer_settings_id": plan["printer_profile"], "print_settings_id": plan["process_profile"],
+              "curr_bed_type": plan["build_plate"], "filament_colour": ";".join(plan["colors"]),
+              "filament_type": ";".join([plan["material"]] * len(plan["colors"])),
+              "filament_settings_id": ";".join([plan["filament_profile"]] * len(plan["colors"])),
+              "filament_map": ",".join(settings["filament_map"]), "nozzle_diameter": plan["nozzle_mm"],
+              "layer_height": plan["layer_mm"], **plan["process_overrides"]}
+    for key in ("nozzle_temperature", plan["temperature_key"]):
+        for key in (key, key + "_initial_layer"):
+            config[key] = ",".join([settings[key][0]] * len(plan["colors"]))
+    text = ["M83", *select(plan["start_slot"])]
+    offset = map(float, settings["extruder_offset"][0].split("x"))
+    ends = [[(b - s) / 2 + 0.2 - o, (b + s) / 2 - 0.2 - o] for b, s, o in zip(bed, plan["size_mm"], offset)]
+    swaps = {swap["top_z_mm"]: swap["slot"] for swap in plan["swaps"]}
+    for layer in range(plan["layers"]):
+        top = round(plan["first_layer_mm"] + layer * plan["layer_mm"], 6)
+        suffix = "" if layer else "_initial_layer"
+        text += [f"; Z_HEIGHT: {top}", f"; LAYER_HEIGHT: {plan['layer_mm'] if layer else plan['first_layer_mm']}",
+                 f"M140 S{settings[plan['temperature_key'] + suffix][0]}",
+                 f"M104 S{settings['nozzle_temperature' + suffix][0]}"]
+        text += select(swaps[top]) if top in swaps else []
+        text += [f"G1 X{ends[0][0]} Y{ends[1][0]} Z{top}"] + ["; FEATURE: Outer wall"] * (not layer)
+        text += [f"G1 X{ends[0][1]} Y{ends[1][1]} E1"]
+    return "\n".join(text + [f"; {key} = {value}" for key, value in config.items()]) + "\n"
+
+
+def lines(size, gap, angle, width=1):
+    picture = np.zeros((size, size), np.uint8)
+    along = np.array([np.cos(np.radians(angle)), np.sin(np.radians(angle))])
+    for offset in range(-size, size, gap):
+        middle = size / 2 + offset * np.array([-along[1], along[0]])
+        ends = [np.round(middle + reach * along).astype(int).tolist() for reach in (-0.4 * size, 0.4 * size)]
+        cv2.line(picture, *ends, 1, width)
+    return picture
+
+
+class Detail(unittest.TestCase):
+    def check_printable(self, height):
+        """Every raised part is made of 2 x 2 squares, is two lines long, and meets others along an edge."""
+        for level in range(1, height.max() + 1):
+            part = (height >= level).astype(np.uint8)
+            square = np.ones((2, 2), np.uint8)
+            kept = cv2.dilate(cv2.erode(part, square, borderValue=0), square, anchor=(0, 0))
+            np.testing.assert_array_equal(kept, part)
+            _, label, box, _ = cv2.connectedComponentsWithStats(part, connectivity=4)
+            self.assertTrue(((box[:, 2:4].min(1) > 2) | (box[:, 2:4].max(1) >= 4)).all())
+            a, b, c, d = part[:-1, :-1], part[:-1, 1:], part[1:, :-1], part[1:, 1:]
+            self.assertFalse(((a & d & ~(b | c)) | (b & c & ~(a | d))).any())
+
+    def test_any_height_map_becomes_printable(self):
+        random = np.random.default_rng(0)
+        for levels in (2, 3, 9):
+            noise = random.integers(0, levels, (60, 80))
+            for drawn in (True, False):
+                self.check_printable(printable(noise, np.full(noise.shape, drawn))[0])
+
+    def test_thin_lines_stay_connected_at_any_angle(self):
+        for angle in range(0, 180, 5):
+            for gap in (100, 8, 4):
+                with self.subTest(angle=angle, gap=gap):
+                    drawn = lines(100, gap, angle)
+                    pieces = cv2.connectedComponents(drawn)[0]
+                    raised = printable(3 * drawn.astype(int), np.ones(drawn.shape, bool))[0]
+                    self.assertLess(((drawn > 0) & (raised < 3)).sum(), 0.01 * drawn.sum() + 1)
+                    self.assertLessEqual(cv2.connectedComponents((raised == 3).astype(np.uint8), connectivity=4)[0], pieces)
+                    recessed = printable(3 - 3 * drawn.astype(int), np.ones(drawn.shape, bool))[0]
+                    self.assertLess((recessed[drawn > 0] > 0).sum(), 0.01 * drawn.sum())
+
+    def test_loose_pieces_are_bridged_or_lengthened(self):
+        height = np.zeros((40, 40), int)
+        height[10:12, 10:12] = height[10:12, 13:30] = 2  # a dot beside a bar
+        height[30, 30] = 2  # a dot alone
+        result, adjusted = printable(height, np.ones(height.shape, bool))
+        self.check_printable(result)
+        np.testing.assert_array_equal(result[height == 2], 2)
+        self.assertEqual((adjusted["bridged"], adjusted["lengthened"]), (1, 1))
+        result, _ = printable(height, np.zeros(height.shape, bool))
+        self.assertEqual(result[30, 30], 0)
+
+    def test_hard_edges_keep_their_two_colours(self):
+        picture = np.full((700, 700, 3), (250, 240, 20), np.uint8)
+        ink = (20, 30, 90)
+        cv2.circle(picture, (350, 350), 200, ink, 2)
+        cv2.line(picture, (40, 600), (660, 660), ink, 9)
+        for size in (97, 300, 1100):
+            cells, width = to_grid(picture, (size, size))
+            self.assertEqual({tuple(c) for c in cells.reshape(-1, 3).tolist()}, {(250, 240, 20), ink})
+            self.assertTrue((width > 0).any())
+            ring = (cells[..., 0] < 128)[:int(size * 0.8)].astype(np.uint8)
+            self.assertEqual(cv2.connectedComponents(ring)[0], 2)
+
+    def test_photographs_are_averaged(self):
+        x = np.linspace(0, 255, 600)
+        picture = np.stack(np.broadcast_arrays(x[None], x[:, None], 128), -1).astype(np.uint8)
+        cells, width = to_grid(picture, (150, 150))
+        self.assertFalse(width.any())
+        self.assertLess(np.abs(cells[75, :, 0] - (np.arange(150) + 0.5) * 255 / 150).max(), 2)
+
+    def test_mesh_is_closed_and_fills_the_steps(self):
+        random = np.random.default_rng(0)
+        for rows, cols in ((3, 50), (40, 30)):
+            levels = printable(random.integers(0, 6, (rows, cols)), np.zeros((rows, cols), bool))[0]
+            tops = 0.16 + 0.08 * np.arange(levels.max() + 1)
+            vertices, triangles = square_steps(levels, tops, (cols * 0.21, rows * 0.21))
+            edges = np.concatenate([triangles[:, [0, 1]], triangles[:, [1, 2]], triangles[:, [2, 0]]])
+            _, count = np.unique(edges, axis=0, return_counts=True)
+            self.assertTrue((count == 1).all())
+            _, count = np.unique(np.sort(edges), axis=0, return_counts=True)
+            self.assertTrue((count == 2).all())
+            a, b, c = (vertices[triangles[:, i]] for i in range(3))
+            self.assertGreater(np.linalg.norm(np.cross(b - a, c - a), axis=1).min(), 1e-6)
+            self.assertAlmostEqual(float((a * np.cross(b, c)).sum() / 6), float(tops[levels].sum() * 0.21**2), 6)
+
+
 class ImageTo3D(unittest.TestCase):
     def test_package_must_contain_the_checked_toolpath(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -154,3 +277,10 @@ class ImageTo3D(unittest.TestCase):
                 change, = root.findall("plate/layer")
                 self.assertEqual(float(change.attrib["top_z"]), report["swaps"][0]["top_z_mm"])
                 self.assertEqual(int(change.attrib["extruder"]), report["swaps"][0]["slot"])
+            self.assertEqual(report["resolution_px"], [95, 47])
+            self.assertEqual(report["thin_features"], {"changed_percent": 0.0, "bridged": 0, "lengthened": 0})
+            # The slicer does not repeat a feature's name on the next layer.
+            gcode = directory / "plate_1.gcode"
+            gcode.write_text(sliced(report, settings, (256, 256)))
+            self.assertEqual(verify(directory / "model.3mf", gcode, report),
+                             {"ok": True, "layers": report["layers"], "filament_changes": 1})

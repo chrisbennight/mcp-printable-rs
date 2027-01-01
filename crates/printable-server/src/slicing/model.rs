@@ -7,7 +7,7 @@ pub use native::{NativeMetadata, NativeObject, NativePart};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
-    io::Read,
+    io::{BufRead, BufReader, Read},
     path::Path,
 };
 
@@ -203,47 +203,40 @@ fn archive_name(value: &str) -> Result<String, ToolError> {
     Ok(value.to_owned())
 }
 
-fn model_entry(
+/// Read one member through `read`, which must reach its end. A model can be
+/// far larger than the geometry it describes, so it is never held whole.
+fn with_entry<T>(
     archive: &mut ZipArchive<File>,
     name: &str,
     remaining: &mut u64,
-    continue_work: &mut impl FnMut() -> bool,
-) -> Result<Vec<u8>, ToolError> {
-    let mut entry = archive
+    read: impl FnOnce(&mut dyn BufRead) -> Result<T, ToolError>,
+) -> Result<T, ToolError> {
+    let entry = archive
         .by_name(name)
         .map_err(|_| invalid("referenced archive member is missing or unreadable"))?;
+    let over_budget = || invalid("inspection exceeds its requested XML byte budget");
     if entry.size() > *remaining {
-        return Err(invalid("inspection exceeds its requested XML byte budget"));
+        return Err(over_budget());
     }
-    let mut bytes = Vec::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        if !continue_work() {
-            return Err(invalid(
-                "inspection stopped at its time or cancellation budget",
-            ));
-        }
-        let read = entry.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        if bytes.len() as u64 + read as u64 > *remaining {
-            return Err(invalid("inspection exceeds its requested XML byte budget"));
-        }
-        bytes.extend_from_slice(&buffer[..read]);
-    }
-    *remaining -= bytes.len() as u64;
-    Ok(bytes)
+    let allowed = remaining.saturating_add(1);
+    let mut reader = BufReader::with_capacity(64 * 1024, entry.take(allowed));
+    let result = read(&mut reader);
+    *remaining = remaining
+        .checked_sub(allowed - reader.get_ref().limit())
+        .ok_or_else(over_budget)?;
+    result
 }
 
 /// Read only the primary model and resources reachable from its build. Call this
 /// in the disposable geometry worker so expansion and exact CSG share its memory
-/// and runtime limits. Other archive members remain untouched.
+/// and runtime limits. Other archive members remain untouched. Without
+/// `max_xml_bytes`, only those limits bound how much XML is read.
 pub fn read_archive(
     path: &Path,
-    max_xml_bytes: u64,
+    max_xml_bytes: impl Into<Option<u64>>,
     mut continue_work: impl FnMut() -> bool,
 ) -> Result<SourceArchive, ToolError> {
+    let max_xml_bytes = max_xml_bytes.into().unwrap_or(u64::MAX);
     if max_xml_bytes == 0 {
         return Err(invalid("inspection requires a positive XML byte budget"));
     }
@@ -288,15 +281,16 @@ pub fn read_archive(
             .ok_or_else(|| invalid("referenced model member is missing"))
     };
     let mut remaining = max_xml_bytes;
-    let relationships = model_entry(
+    let target = with_entry(
         &mut archive,
         &canonical("_rels/.rels")?,
         &mut remaining,
-        &mut continue_work,
+        |xml| primary_model(xml, &mut continue_work),
     )?;
-    let primary = canonical(&primary_model(&relationships, &mut continue_work)?)?;
-    let bytes = model_entry(&mut archive, &primary, &mut remaining, &mut continue_work)?;
-    let document = parse_model(&bytes, &mut continue_work)?;
+    let primary = canonical(&target)?;
+    let document = with_entry(&mut archive, &primary, &mut remaining, |xml| {
+        parse_model(xml, &mut continue_work)
+    })?;
     let reference = |base: &str, component: &Component| -> Result<ObjectKey, ToolError> {
         let model = if let Some(path) = &component.path {
             if !path.starts_with('/') {
@@ -331,8 +325,10 @@ pub fn read_archive(
             continue;
         }
         if !documents.contains_key(&key.model) {
-            let bytes = model_entry(&mut archive, &key.model, &mut remaining, &mut continue_work)?;
-            documents.insert(key.model.clone(), parse_model(&bytes, &mut continue_work)?);
+            let document = with_entry(&mut archive, &key.model, &mut remaining, |xml| {
+                parse_model(xml, &mut continue_work)
+            })?;
+            documents.insert(key.model.clone(), document);
         }
         let document = &documents[&key.model];
         if document.unit != "millimeter" {
@@ -369,13 +365,13 @@ struct Element {
 }
 
 fn xml(
-    bytes: &[u8],
+    source: impl BufRead,
     root_name: &str,
     root_namespace: Option<&str>,
     continue_work: &mut impl FnMut() -> bool,
     mut visit: impl FnMut(bool, Element) -> Result<(), ToolError>,
 ) -> Result<(), ToolError> {
-    let mut reader = NsReader::from_reader(bytes);
+    let mut reader = NsReader::from_reader(source);
     reader.config_mut().expand_empty_elements = true;
     let mut buffer = Vec::new();
     let mut depth = 0usize;
@@ -564,7 +560,7 @@ fn component(element: &Element) -> Result<Component, ToolError> {
 }
 
 pub fn parse_model(
-    bytes: &[u8],
+    source: impl BufRead,
     mut continue_work: impl FnMut() -> bool,
 ) -> Result<Document, ToolError> {
     let mut document = Document {
@@ -577,7 +573,7 @@ pub fn parse_model(
     let mut current: Option<(u32, Object)> = None;
     let mut copies = BTreeMap::<(Option<String>, u32), u32>::new();
     xml(
-        bytes,
+        source,
         "model",
         Some(CORE),
         &mut continue_work,
@@ -746,9 +742,11 @@ pub fn parse_model(
                         (true, "object"),
                     ])
                 {
-                    let (id, object) = current
+                    let (id, mut object) = current
                         .take()
                         .ok_or_else(|| invalid("object closing without a definition"))?;
+                    object.mesh.vertices.shrink_to_fit();
+                    object.mesh.triangles.shrink_to_fit();
                     if document.objects.insert(id, object).is_some() {
                         return Err(invalid("duplicate object resource"));
                     }
@@ -765,12 +763,12 @@ pub fn parse_model(
 
 /// Select the sole internal OPC relationship identifying the primary model.
 pub fn primary_model(
-    bytes: &[u8],
+    source: impl BufRead,
     mut continue_work: impl FnMut() -> bool,
 ) -> Result<String, ToolError> {
     let mut targets = Vec::new();
     xml(
-        bytes,
+        source,
         "Relationships",
         Some(RELATIONSHIPS),
         &mut continue_work,
@@ -855,8 +853,8 @@ mod tests {
         let valid = model(r#"<resources><object id="1"/><object id="1"/></resources><build/>"#);
         assert!(parse_model(valid.as_bytes(), || true).is_err());
         assert!(parse_model(model("<resources/><build/>").as_bytes(), || false).is_err());
-        assert!(parse_model(br#"<!DOCTYPE model><model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"/>"#, || true).is_err());
-        assert!(parse_model(b"<model xmlns='wrong'/>", || true).is_err());
+        assert!(parse_model(&br#"<!DOCTYPE model><model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"/>"#[..], || true).is_err());
+        assert!(parse_model(&b"<model xmlns='wrong'/>"[..], || true).is_err());
     }
 
     fn archive_fixture(extra: &[(&str, &[u8])]) -> (tempfile::NamedTempFile, u64) {
@@ -888,6 +886,12 @@ mod tests {
         let archive = read_archive(file.path(), bytes, || true).unwrap();
         assert_eq!(archive.primary_model, "3D/3dmodel.model");
         assert_eq!(archive.xml_bytes_read, bytes);
+        assert_eq!(
+            read_archive(file.path(), None, || true)
+                .unwrap()
+                .xml_bytes_read,
+            bytes
+        );
         assert_eq!(archive.documents.len(), 2);
         assert_eq!(
             archive.documents["3D/Objects/a.model"].objects[&1]

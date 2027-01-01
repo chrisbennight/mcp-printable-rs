@@ -5513,6 +5513,8 @@ fn run_geometry_worker_process(
     parse_geometry_worker_output(status.success(), &output)
 }
 
+const GEOMETRY_WORKER_STOPPED: &str = "geometry worker ran out of memory or stopped unexpectedly; PRINTABLE_GEOMETRY_WORKER_MEMORY_MIB sets its memory";
+
 pub(crate) fn parse_geometry_worker_output(
     status_success: bool,
     stdout: &[u8],
@@ -5524,10 +5526,7 @@ pub(crate) fn parse_geometry_worker_output(
                 "geometry worker returned an invalid response",
             )
         } else {
-            geometry_worker_error(
-                "geometry_resource_limit",
-                "geometry worker exceeded its memory budget or terminated unexpectedly",
-            )
+            geometry_worker_error("geometry_resource_limit", GEOMETRY_WORKER_STOPPED)
         }
     })?;
     if let Some(error) = envelope.get("error") {
@@ -5546,7 +5545,7 @@ pub(crate) fn parse_geometry_worker_output(
     if !status_success {
         return Err(geometry_worker_error(
             "geometry_resource_limit",
-            "geometry worker exceeded its memory budget or terminated unexpectedly",
+            GEOMETRY_WORKER_STOPPED,
         ));
     }
     envelope.get("report").cloned().ok_or_else(|| {

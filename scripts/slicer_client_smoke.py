@@ -4,10 +4,12 @@ import base64
 import hashlib
 import json
 import math
+import random
 import struct
 import time
 import uuid
 import zipfile
+import zlib
 
 
 def verify_camera_replay(actual, expected):
@@ -38,6 +40,27 @@ def check_image_to_3d(call, project):
     if (not plan["filament_profile"].startswith("Bambu PETG HF ")
             or {s["color"]: s["mapping_id"] for s in plan["slots"].values()} != trays):
         raise ValueError("The PETG loading guide does not match the supplied trays")
+    # Detailed pictures, wide enough for over a thousand cells, keep the whole
+    # grid: two cells for each line of filament, 0.22 mm and 0.42 mm wide.
+    for nozzle, size, cells in ((0.2, 115, [1045, 381]), (0.4, 219, [1042, 300])):
+        plan = check_picture(call, project, f"detail-{nozzle}", detailed_picture(*cells),
+            [{"name": "Black"}, {"name": "White"}], nozzle_diameter=nozzle, size_mm=size)
+        if plan["resolution_px"] != cells:
+            raise ValueError(f"The {nozzle} mm picture was planned at {plan['resolution_px']} cells, not {cells}")
+
+
+def detailed_picture(width, height):
+    """A PNG of random grey blocks three pixels wide, so most of the picture is edges."""
+    grey = random.Random(1)
+    rows = []
+    for _ in range(0, height, 3):
+        row = b"".join(bytes([grey.randrange(0, 256, 51)]) * 3 for _ in range(0, width, 3))
+        rows += [b"\0" + row[:width]] * 3
+    chunks = ((b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)),
+              (b"IDAT", zlib.compress(b"".join(rows[:height]))), (b"IEND", b""))
+    return base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"".join(
+        struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        for kind, data in chunks)).decode("ascii")
 
 
 def check_picture(call, project, name, png, filaments, **settings):
@@ -47,7 +70,7 @@ def check_picture(call, project, name, png, filaments, **settings):
         "project_id": project["project_id"], "image": path, "output_dir": name,
         "printer": "P1S", "build_plate": "Textured PEI Plate",
         "quality": "fast", "filaments": filaments, **settings})
-    deadline = time.monotonic() + 360
+    deadline = time.monotonic() + 1200
     while job["state"] in ("queued", "running") and time.monotonic() < deadline:
         time.sleep(1)
         job = call("photo_read", "status", {"job_id": job["job_id"]})
