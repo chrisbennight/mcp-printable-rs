@@ -272,7 +272,8 @@ async fn validate_json_request(
         .headers
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok()?.parse().ok());
-    // Held until the call has answered, because its arguments stay in memory.
+    // Held until the response starts. A JSON answer starts when the call is done;
+    // a streamed one starts earlier, and then only the work permit bounds the call.
     let (bytes, _memory) = match admission
         .read_body(body, declared, MAX_REQUEST_BODY_BYTES)
         .await
