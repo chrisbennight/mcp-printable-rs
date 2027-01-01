@@ -348,14 +348,14 @@ impl LibraryService {
                 "directory components must be at most {MAXIMUM_COMPONENT_BYTES} bytes without control characters"
             )));
         }
-        let resolve = |name: &str| {
-            crate::projects::resolve(
-                workspace,
-                &params.project_id,
-                &format!("{directory}/{name}"),
-            )
-        };
-        let manifest_path = resolve(MANIFEST)?;
+        let manifest_path = crate::projects::resolve(
+            workspace,
+            &params.project_id,
+            &format!("{directory}/{MANIFEST}"),
+        )?;
+        // Every file goes in the record's folder. That folder is kept once;
+        // a file's full path is built only when it is needed.
+        let folder = &manifest_path[..manifest_path.len() - MANIFEST.len()];
         if !self.downloads_available(site) {
             return Err(LibraryError::CredentialsRequired { site }.into());
         }
@@ -367,16 +367,17 @@ impl LibraryService {
         for file_id in &file_ids {
             let file = detail.download_file(file_id)?;
             let name = unique_name(local_name(&file.name)?, file_id, &mut names);
-            plan.push((file, resolve(&name)?));
+            plan.push((file, name));
         }
         // Only an absent destination is free. Any other answer, such as a
         // path through an existing file, means the commit cannot succeed.
-        for path in plan
+        for name in plan
             .iter()
-            .map(|(_, path)| path)
-            .chain(std::iter::once(&manifest_path))
+            .map(|(_, name)| name.as_str())
+            .chain(std::iter::once(MANIFEST))
         {
-            match workspace.stat_artifact(path) {
+            let path = format!("{folder}{name}");
+            match workspace.stat_artifact(&path) {
                 Err(printable_workspace::WsError::NotFound(_)) => {}
                 Err(error) => return Err(error.into()),
                 Ok(_) if params.overwrite => {}
@@ -404,7 +405,7 @@ impl LibraryService {
             .await
             .map_err(|error| ToolError::Io(std::io::Error::other(error)))??;
         let scratch = Arc::new(scratch);
-        for (file, path) in plan {
+        for (file, name) in plan {
             let stream = match self
                 .client
                 .open_file(&detail, &file.file_id, max_file_bytes)
@@ -462,11 +463,12 @@ impl LibraryService {
                 }
                 result => result?,
             };
-            staged.push((file, path, receive(&scratch, stream, max_file_bytes).await?));
+            staged.push((file, name, receive(&scratch, stream, max_file_bytes).await?));
         }
 
         let mut saved = Vec::with_capacity(staged.len());
-        for (file, path, received) in staged {
+        for (file, name, received) in staged {
+            let path = format!("{folder}{name}");
             let workspace_for_commit = Arc::clone(workspace);
             let overwrite = params.overwrite;
             let attempted = path.clone();

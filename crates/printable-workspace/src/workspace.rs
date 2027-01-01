@@ -186,24 +186,10 @@ impl Workspace {
     }
 
     /// The cleaned-up form of a path that [`Self::validate_public_mutation_path`]
-    /// accepts. A path or name that the file system finds too long is refused
-    /// with the file system's own error, so the result is short enough to keep.
+    /// accepts: redundant separators are removed and `..` is folded.
     pub fn clean_public_mutation_path(&self, path: &str) -> Result<String, WsError> {
         self.validate_public_mutation_path(path)?;
-        let root = &self.require_confined()?.root_fd;
-        let comps = normalize(path)?;
-        let clean = comps.join("/");
-        // The whole path comes first, so a long one is refused at once. Names
-        // are also checked alone: below a missing directory the file system
-        // does not look at them. Nothing else is decided here.
-        for name in std::iter::once(&clean).chain(&comps) {
-            if let Err(error @ Errno::NAMETOOLONG) =
-                rustix::fs::statat(root, name.as_str(), AtFlags::SYMLINK_NOFOLLOW)
-            {
-                return Err(errno_io(error));
-            }
-        }
-        Ok(clean)
+        Ok(normalize(path)?.join("/"))
     }
 
     /// Atomically reserve an ordinary workspace directory. Returns false for

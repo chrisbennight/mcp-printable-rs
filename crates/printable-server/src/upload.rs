@@ -122,15 +122,15 @@ impl UploadRegistry {
         target: String,
         overwrite: bool,
     ) -> Result<String, ToolError> {
+        // Validate every destination invariant before allocating staging or a
+        // registry entry; commit repeats the checks against the final path. An
+        // open upload keeps only the cleaned-up path.
+        let target = workspace.clean_public_mutation_path(&target)?;
         let workspace = Arc::clone(workspace);
         let mut shared = Arc::clone(&self.scratch).lock_owned().await;
         // Create the staging file off the async workers. The upload owns it
         // from the start, so a cancelled request leaves nothing behind.
         let upload = blocking(move || {
-            // Validate every destination invariant before allocating staging or
-            // a registry entry; commit repeats the checks. Only the cleaned-up
-            // path is kept while the upload is open.
-            let target = workspace.clean_public_mutation_path(&target)?;
             let scratch = match shared.upgrade() {
                 Some(scratch) => scratch,
                 None => {
@@ -507,7 +507,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn begin_keeps_only_a_clean_path_the_file_system_accepts() {
+    async fn an_open_upload_keeps_only_its_clean_path() {
         let dir = TempDir::new().unwrap();
         let ws = Arc::new(Workspace::open(Some(dir.path()), None).unwrap());
         let reg = UploadRegistry::new();
@@ -517,18 +517,6 @@ mod tests {
         reg.chunk(&id, b"model".to_vec()).await.unwrap();
         reg.commit(&id, &ws).await.unwrap();
         assert_eq!(ws.read_artifact("new/part.stl").unwrap().1, b"model");
-        for long in [
-            format!("{}part.stl", "a/".repeat(5000)),
-            format!("missing/{}.stl", "a".repeat(300)),
-        ] {
-            let error = reg.begin(&ws, long, false).await.unwrap_err();
-            assert!(
-                error.to_string().to_lowercase().contains("name too long"),
-                "{error}"
-            );
-        }
-        assert!(reg.uploads.lock().unwrap().is_empty());
-        assert!(ws.cleanup_preview().unwrap().is_empty());
     }
 
     #[tokio::test]
