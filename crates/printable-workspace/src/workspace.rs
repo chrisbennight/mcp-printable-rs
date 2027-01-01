@@ -15,6 +15,8 @@ mod storage;
 pub use storage::{ChildLease, CleanupEntry, ManagedScratch, StorageUsage};
 
 pub const RESERVED_WORKSPACE_ROOT: &str = ".printable";
+/// Files that are still being received or built, before any check has passed.
+const STAGING_ROOT: &str = ".printable/storage";
 
 /// Metadata for one workspace artifact. `path` is normalized and relative to
 /// the configured workspace root.
@@ -553,7 +555,7 @@ impl Workspace {
     /// The metadata describes a mutable file at the time of the descriptor stat.
     pub fn stat_artifact(&self, path: &str) -> Result<ArtifactMeta, WsError> {
         self.require_confined()?;
-        let comps = normalize(path)?;
+        let comps = normalize_readable(path)?;
         let rel = comps.join("/");
         let name = comps.last().ok_or(WsError::NotRegularFile)?;
         let parent = self.walk_to(&comps[..comps.len() - 1], &rel, Missing::Error)?;
@@ -586,7 +588,7 @@ impl Workspace {
         read: impl FnOnce(&mut dyn Read) -> std::io::Result<T>,
     ) -> Result<(ArtifactMeta, T), WsError> {
         self.require_confined()?;
-        let comps = normalize(path)?;
+        let comps = normalize_readable(path)?;
         let rel = comps.join("/");
         let name = comps.last().ok_or(WsError::NotRegularFile)?;
         let parent = self.walk_to(&comps[..comps.len() - 1], &rel, Missing::Error)?;
@@ -620,7 +622,7 @@ impl Workspace {
         transfer_limit: Option<u64>,
     ) -> Result<(ArtifactMeta, Vec<u8>), WsError> {
         self.require_confined()?;
-        let comps = normalize(path)?;
+        let comps = normalize_readable(path)?;
         let rel = comps.join("/");
         let name = comps.last().ok_or(WsError::NotRegularFile)?.clone();
         if transfer_limit.is_some() && media_type_of(&name) == "video/mp4" {
@@ -673,7 +675,7 @@ impl Workspace {
             return Err(WsError::InvalidLimit);
         }
         self.require_confined()?;
-        let comps = normalize(path)?;
+        let comps = normalize_readable(path)?;
         let rel = comps.join("/");
         // Validate the target directory exists (listing a missing directory is
         // an error, not an empty result). The fd is dropped immediately.
@@ -719,7 +721,8 @@ impl Workspace {
                     format!("{prefix}/{name}")
                 };
                 match ftype {
-                    FileType::Directory if child_rel == RESERVED_WORKSPACE_ROOT => {}
+                    FileType::Directory
+                        if child_rel == RESERVED_WORKSPACE_ROOT || child_rel == STAGING_ROOT => {}
                     FileType::Directory => stack.push(child_rel),
                     // A file that is still being written is internal.
                     FileType::RegularFile
@@ -777,7 +780,7 @@ impl Workspace {
         if max_bytes == 0 {
             return Err(WsError::SnapshotTooLarge(0));
         }
-        let comps = normalize(path)?;
+        let comps = normalize_readable(path)?;
         let rel = comps.join("/");
         let name = comps.last().ok_or(WsError::NotRegularFile)?.clone();
         let parent = self.walk_to(&comps[..comps.len() - 1], &rel, Missing::Error)?;
@@ -1101,6 +1104,20 @@ fn require_mutation_scope(parts: &[String], scope: MutationScope) -> Result<(), 
     } else {
         Err(WsError::ReservedPath)
     }
+}
+
+/// Normalize a path to read or list, which cannot name staged files.
+fn normalize_readable(path: &str) -> Result<Vec<String>, WsError> {
+    let comps = normalize(path)?;
+    if comps
+        .iter()
+        .map(String::as_str)
+        .take(2)
+        .eq(STAGING_ROOT.split('/'))
+    {
+        return Err(WsError::ReservedPath);
+    }
+    Ok(comps)
 }
 
 /// Whether this server or its Blender add-on gave a file this name while still

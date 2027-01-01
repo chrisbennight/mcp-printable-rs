@@ -171,7 +171,8 @@ async fn wrong_and_expired_email_codes_are_rejected_and_expiry_sends_a_new_code(
             .await
             .unwrap_err(),
         LibraryError::SignInCodeExpired {
-            site: Site::MakerWorld
+            site: Site::MakerWorld,
+            said: Some("HTTP 400 Bad Request: Code not valid".into())
         }
     );
     assert!(matches!(

@@ -374,6 +374,7 @@ pub(crate) async fn file_url(
         return Err(refusal);
     }
     let refusal = answer.refusal(LibraryError::IncompatibleResponse { site: SITE });
+    let top_level = answer.errors;
     let link = answer.data.get_download_link.ok_or(refusal)?;
     let refused = |errors: &[LinkError]| {
         let messages = || {
@@ -381,6 +382,11 @@ pub(crate) async fn file_url(
                 .iter()
                 .flat_map(|error| &error.messages)
                 .map(String::as_str)
+                .chain(
+                    top_level
+                        .iter()
+                        .filter_map(|error| error.message.as_deref()),
+                )
         };
         if let Some(refusal) = turnstile(status, messages(), token.as_ref()) {
             return refusal;

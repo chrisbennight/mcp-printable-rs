@@ -11,8 +11,11 @@ static CONFIGURED: OnceLock<Limits> = OnceLock::new();
 pub struct Limits {
     /// Largest photograph or picture that a tool takes as input.
     pub photo_bytes: u64,
-    /// Largest depth, normal or mask map that a tool takes as input.
+    /// Largest depth, normal or mask map that photograph analysis stores and
+    /// a relief takes as input.
     pub map_bytes: u64,
+    /// Largest picture or map that a comparison takes as input.
+    pub compare_bytes: u64,
     /// How long one operation may hold the geometry lane.
     pub geometry_time: Duration,
     /// Model library requests served at once.
@@ -36,7 +39,8 @@ impl Limits {
             |key, default| Ok::<_, SettingsError>(Duration::from_secs(value(key, default)? as u64));
         Ok(Self {
             photo_bytes: bytes("PRINTABLE_PHOTO_MAX_MIB", 64)?,
-            map_bytes: bytes("PRINTABLE_MAP_MAX_MIB", 128)?,
+            map_bytes: bytes("PRINTABLE_MAP_MAX_MIB", 64)?,
+            compare_bytes: bytes("PRINTABLE_COMPARE_MAX_MIB", 128)?,
             geometry_time: seconds("PRINTABLE_GEOMETRY_TIMEOUT_SECONDS", 600)?,
             library_requests: value("PRINTABLE_LIBRARY_CONCURRENCY", 2)?,
             upload_idle: seconds("PRINTABLE_UPLOAD_IDLE_SECONDS", 300)?,

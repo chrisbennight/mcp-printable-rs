@@ -367,7 +367,10 @@ impl Client {
             return Err(match refusal.and_then(|refusal| refusal.code) {
                 Some(1) => {
                     self.request_email_code(account).await?;
-                    LibraryError::SignInCodeExpired { site: SITE }
+                    LibraryError::SignInCodeExpired {
+                        site: SITE,
+                        said: Some(exchange.answer(&[code])),
+                    }
                 }
                 _ => sign_in_refusal(&exchange, &[code], "Bambu Lab did not accept the code"),
             });

@@ -664,7 +664,7 @@ impl FileStream {
             .await
             .map_err(|error| LibraryError::Interrupted {
                 site,
-                reason: causes(error),
+                reason: format!("after {} bytes: {}", self.received, causes(error)),
             })?;
         if site == Site::MakerWorld {
             self.validate_profile_header(chunk.as_deref())?;

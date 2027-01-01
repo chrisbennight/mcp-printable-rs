@@ -226,7 +226,7 @@ impl ReconWorker {
         let _permit = self.permit()?;
         let snapshot = |path: &str| {
             self.workspace
-                .snapshot_artifact_bounded(path, crate::limits::limits().map_bytes)
+                .snapshot_artifact_bounded(path, crate::limits::limits().compare_bytes)
                 .map_err(ToolError::from)
         };
         let mut snapshots = Vec::new();

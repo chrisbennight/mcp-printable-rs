@@ -1044,6 +1044,10 @@ async fn signed_in_refusals_give_the_site_reason_but_never_the_sent_token() {
             200,
             r#"{"data":{"getDownloadLink":{"ok":false,"errors":[{"messages":["MESSAGE"]}]}}}"#,
         ),
+        (
+            200,
+            r#"{"data":{"getDownloadLink":{"ok":false}},"errors":[{"message":"MESSAGE"}]}"#,
+        ),
         (400, r#"{"errors":[{"message":"MESSAGE"}]}"#),
         (401, r#"{"detail":"MESSAGE"}"#),
         (403, r#"{"error":"MESSAGE"}"#),

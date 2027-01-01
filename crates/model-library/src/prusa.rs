@@ -698,7 +698,7 @@ fn parse_token_exchange(
 fn sent<'a>(csrf_token: &'a str, cookies: &'a BTreeMap<String, String>) -> Vec<&'a str> {
     cookies
         .values()
-        .map(String::as_str)
+        .map(|value| value.trim_matches('"'))
         .filter(|value| value.len() >= 8)
         .chain((!csrf_token.is_empty()).then_some(csrf_token))
         .collect()

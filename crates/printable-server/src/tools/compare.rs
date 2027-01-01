@@ -85,8 +85,10 @@ pub(super) async fn compare(
                 CompareMode::Synthetic => Ok((SCENE_SIZE, None)),
                 CompareMode::Outputs => match first_map {
                     Some(map) => {
-                        let snapshot = workspace
-                            .snapshot_artifact_bounded(&map, crate::limits::limits().map_bytes)?;
+                        let snapshot = workspace.snapshot_artifact_bounded(
+                            &map,
+                            crate::limits::limits().compare_bytes,
+                        )?;
                         let size = map_size(snapshot.path()).ok_or_else(|| {
                             ToolError::Validation(format!(
                                 "{map} could not be read as a PNG or TIFF map"

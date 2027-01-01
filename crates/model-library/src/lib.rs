@@ -120,6 +120,6 @@ pub enum LibraryError {
     Interrupted { site: Site, reason: String },
     #[error("{site} sign-in failed: {reason}")]
     SignInRejected { site: Site, reason: String },
-    #[error("the {site} sign-in code expired; Bambu Lab has emailed a new one")]
-    SignInCodeExpired { site: Site },
+    #[error("the {site} sign-in code expired; Bambu Lab has emailed a new one{}", answered(.said))]
+    SignInCodeExpired { site: Site, said: Option<String> },
 }
