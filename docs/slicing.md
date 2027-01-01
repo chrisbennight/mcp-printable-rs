@@ -373,6 +373,14 @@ Stationary extrusion beyond retraction recovery counts as a possible deposit.
 During a print layer it leaves planned deposition coverage incomplete
 because the check cannot determine the shape of material deposited in place.
 
+The plate's `deposited_footprints` describe the generated plan
+(`scope: "generated_plan"`). They include modeled paths after a tool
+change even when the printer's internal motion is unknown. Each item's
+`paths` count includes individual straight segments of supported arcs.
+If the full plan is invalid, only the validated prefix is available.
+Check `complete` and `separations_complete` before interpreting distances.
+Missing motion can make the reported footprints incomplete.
+
 ### How much of the plate was checked?
 
 An empty `findings` list can mean that no relevant paths were checked. Read

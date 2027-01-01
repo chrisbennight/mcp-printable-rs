@@ -331,6 +331,9 @@ fn analyze_inner(
     let planned_geometry = plan
         .map(|plan| planned_checks(plan, paths_complete, motion_complete, bed_exclusions_known));
     let plan_processed = plan.is_some_and(|plan| plan.complete);
+    // The footprints describe generated material, including material after a
+    // tool change. Keep the known prefix if validation rejected the full plan.
+    let footprint_moves = planned_moves.filter(|_| plan.is_some()).unwrap_or(definite);
     let nozzle_reach = super::reach::analyze(
         source,
         printer,
@@ -400,11 +403,13 @@ fn analyze_inner(
         "unresolved"
     };
     let (footprints, footprints_complete) =
-        print_collision::deposited_footprints(definite, continue_work)
+        print_collision::deposited_footprints(footprint_moves, continue_work)
             .map_err(|error| invalid(&error.to_string()))?;
     let mut separations = Vec::new();
-    let footprints_complete =
-        footprints_complete && parsed.complete && parsed.unresolved.is_empty();
+    let footprints_complete = footprints_complete
+        && paths_complete
+        && parsed.unresolved.is_empty()
+        && planned_geometry.is_some();
     let mut separations_complete = footprints_complete;
     'separations: for (a_index, a) in footprints.iter().enumerate() {
         for (b_index, b) in footprints.iter().enumerate().skip(a_index + 1) {
@@ -435,7 +440,7 @@ fn analyze_inner(
         "initial_position":options.initial_position,
         "bed_geometry":plate,
         "bed_exclusions_known":bed_exclusions_known,
-        "deposited_footprints":{"coordinate_frame":"final_gcode","units":"mm",
+        "deposited_footprints":{"scope":"generated_plan","coordinate_frame":"final_gcode","units":"mm",
             "representation":"conservative_axis_aligned_bounds_of_rectangular_deposition",
             "complete":footprints_complete,"items":footprints,
             "separations_complete":separations_complete,"separations":separations,
@@ -763,6 +768,41 @@ mod tests {
             );
             assert_eq!(report["coverage_complete"], false);
         }
+    }
+
+    #[test]
+    fn generated_footprints_keep_the_tower_after_an_unverified_tool_change() {
+        let gcode = source(
+            "G90\nM83\nT0\nG92 E0\n; CHANGE_LAYER\n; LAYER_HEIGHT: 0.2\n; LINE_WIDTH: 0.4\n; FEATURE: Outer wall\nG1 X10 Y10 Z0.2\nG1 X20 E1\nT1\nG92 E0\n; FEATURE: Prime tower\nG1 X30 Y10 Z0.2\nG1 Y20 E1\n",
+        );
+        let mut options = known_start();
+        options.machine_envelopes.push(MachineEnvelope {
+            component: "obstructing head".into(),
+            minimum_mm: [-30., -30., -0.1],
+            maximum_mm: [30., 30., 10.],
+            source: "synthetic obstruction".into(),
+        });
+        let report = analyze(gcode.path(), &json!({}), &options, options.deadline());
+        assert_eq!(report["status"], "blocked", "{report}");
+        assert_eq!(report["checks"]["toolhead"], "unsupported");
+        assert_eq!(report["planned_geometry"]["checks"]["toolhead"], "failed");
+        assert_eq!(report["findings"][0]["kind"], "toolhead_interference");
+        assert_eq!(report["findings"][0]["evidence"], "planned_geometry_only");
+        let footprints = &report["deposited_footprints"];
+        assert_eq!(footprints["scope"], "generated_plan");
+        assert_eq!(footprints["complete"], false);
+        assert_eq!(footprints["separations_complete"], false);
+        assert_eq!(footprints["items"].as_array().unwrap().len(), 2);
+        assert!(
+            footprints["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["role"] == "prime_tower"
+                    && item["material"] == 1
+                    && item["first_source_line"] == 15)
+        );
+        assert_eq!(footprints["separations"].as_array().unwrap().len(), 1);
     }
 
     #[test]
