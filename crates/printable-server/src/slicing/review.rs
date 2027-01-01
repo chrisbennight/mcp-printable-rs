@@ -8,12 +8,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader, Write},
     path::Path,
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
+
+mod arc;
+mod firmware;
+use firmware::{Firmware, MotionCoverage};
+use printable_geom::print_collision::{PathRole, PlannedMove};
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -118,7 +124,11 @@ struct Parser {
 
 #[derive(Default)]
 struct PreflightCapture {
-    moves: Vec<printable_geom::print_collision::PlannedMove>,
+    moves: Vec<PlannedMove>,
+    definite_len: usize,
+    coverage: MotionCoverage,
+    firmware: Firmware,
+    planned_incomplete: bool,
     unresolved: BTreeSet<String>,
     width: Option<f64>,
     height: Option<f64>,
@@ -128,15 +138,47 @@ struct PreflightCapture {
     unknown_origin: [bool; 3],
     segment_known: bool,
     known_extrusion: bool,
+    possible_deposition: bool,
+    arc: Option<(&'static str, Result<arc::Arc, arc::Gap>)>,
+    unsupported_plane: bool,
+    unsupported_centre_mode: bool,
     uncertain_extrusion: BTreeSet<usize>,
+    bounded_retractions: BTreeSet<usize>,
     retracted_mm: BTreeMap<usize, f64>,
-    conditional_state_unknown: bool,
 }
 
 pub(super) struct ParsedPaths {
-    pub moves: Vec<printable_geom::print_collision::PlannedMove>,
+    moves: Vec<PlannedMove>,
+    definite_len: usize,
+    pub planned_complete: bool,
+    pub planned_motion_complete: bool,
+    pub coverage: Value,
     pub unresolved: BTreeSet<String>,
     pub complete: bool,
+}
+
+impl ParsedPaths {
+    pub(super) fn definite_moves(&self) -> Cow<'_, [PlannedMove]> {
+        let prefix = &self.moves[..self.definite_len];
+        if prefix.iter().any(|m| m.arc_error_mm.is_some()) {
+            Cow::Owned(
+                prefix
+                    .iter()
+                    .filter(|m| m.arc_error_mm.is_none())
+                    .cloned()
+                    .collect(),
+            )
+        } else {
+            Cow::Borrowed(prefix)
+        }
+    }
+
+    /// Return a separate plan only when the firmware obscured execution.
+    pub(super) fn planned_moves(&self) -> Option<&[PlannedMove]> {
+        (self.definite_len < self.moves.len()
+            || self.moves.iter().any(|m| m.arc_error_mm.is_some()))
+        .then_some(&self.moves)
+    }
 }
 
 pub(super) fn native_bambu_total_time(line: &str) -> Option<&str> {
@@ -224,30 +266,22 @@ impl Parser {
         let Some(command) = words.next() else {
             return Ok(());
         };
+        if self.firmware_command(command, &code[command.len()..]) {
+            return Ok(());
+        }
         match command {
             "G90" => self.relative = false,
             "G91" => self.relative = true,
             "M82" => self.relative_e = false,
             "M83" => self.relative_e = true,
-            "M622" if self.preflight.is_some() => {
-                let capture = self.preflight.as_mut().expect("preflight parser");
-                capture.conditional_state_unknown = true;
-                capture.known_position = [false; 3];
-                capture
-                    .unresolved
-                    .insert("unsupported_conditional_firmware_motion".into());
-            }
-            "M623" if self.preflight.is_some() => {
-                let capture = self.preflight.as_mut().expect("preflight parser");
-                capture.conditional_state_unknown = true;
-                capture.known_position = [false; 3];
-                capture
-                    .unresolved
-                    .insert("unsupported_conditional_firmware_motion".into());
-            }
             "M620" | "M621" | "M600" | "M701" | "M702" if self.preflight.is_some() => {
                 let capture = self.preflight.as_mut().expect("preflight parser");
                 capture.known_position = [false; 3];
+                capture.known_extrusion = false;
+                capture
+                    .firmware
+                    .physical_gap
+                    .get_or_insert("unsupported_firmware_toolchange_motion");
                 capture
                     .unresolved
                     .insert("unsupported_firmware_toolchange_motion".into());
@@ -273,6 +307,19 @@ impl Parser {
                     "inch G-code is unsupported for toolpath review",
                 ));
             }
+            "G17" | "G18" | "G19" | "G90.1" | "G91.1" if self.preflight.is_some() => {
+                let capture = self.preflight.as_mut().expect("preflight parser");
+                match command {
+                    "G17" | "G18" | "G19" => {
+                        capture.unsupported_plane =
+                            command != "G17" || capture.firmware.conditional()
+                    }
+                    _ => {
+                        capture.unsupported_centre_mode =
+                            command != "G91.1" || capture.firmware.conditional()
+                    }
+                }
+            }
             "G18" | "G19" => {
                 return Err(slice_error(
                     "non-XY arc planes are unsupported for toolpath review",
@@ -283,6 +330,12 @@ impl Parser {
                     .parse::<usize>()
                     .map_err(|_| slice_error("tool index exceeds the supported integer range"))?;
                 if let Some(capture) = &mut self.preflight {
+                    capture.firmware.material_unknown = false;
+                    capture.firmware.conditional_tool = false;
+                    capture
+                        .firmware
+                        .physical_gap
+                        .get_or_insert("unsupported_firmware_toolchange_motion");
                     capture.known_extrusion = false;
                     capture.known_position = [false; 3];
                     capture
@@ -291,13 +344,21 @@ impl Parser {
                 }
             }
             "G0" | "G00" | "G1" | "G01" | "G2" | "G02" | "G3" | "G03" | "G92" => {
+                let arc = matches!(command, "G2" | "G02" | "G3" | "G03");
+                let mut unsupported_arc = false;
+                let mut turns = false;
                 let mut values = BTreeMap::new();
                 for word in words {
                     if word.len() < 2 {
+                        unsupported_arc = true;
                         continue;
                     }
                     let axis = word.as_bytes()[0];
                     if !b"XYZEIJR".contains(&axis) {
+                        if arc && self.preflight.is_some() && axis != b'F' {
+                            unsupported_arc |= axis != b'P' || turns || word != "P1";
+                            turns = true;
+                        }
                         continue;
                     }
                     let value = word[1..]
@@ -308,7 +369,7 @@ impl Parser {
                             "toolpath coordinate is outside the review range",
                         ));
                     }
-                    values.insert(axis, value);
+                    unsupported_arc |= values.insert(axis, value).is_some();
                 }
                 let before = self.position;
                 let before_known = self
@@ -327,6 +388,8 @@ impl Parser {
                                         "coordinate_reset_without_known_physical_origin".into(),
                                     );
                                 }
+                            } else if capture.firmware.xyz_mode_unknown {
+                                capture.known_position[index] = false;
                             } else if !self.relative {
                                 capture.known_position[index] = !capture.unknown_origin[index];
                             }
@@ -358,9 +421,31 @@ impl Parser {
                 }
                 let mut travel = self.position[3] <= before[3];
                 if let Some(capture) = &mut self.preflight {
-                    let delta = self.position[3] - before[3];
+                    let delta = if self.relative_e {
+                        values.get(&b'E').copied().unwrap_or_default()
+                    } else {
+                        self.position[3] - before[3]
+                    };
                     let debt = capture.retracted_mm.entry(self.material).or_default();
-                    if !self.relative_e && values.contains_key(&b'E') && !capture.known_extrusion {
+                    if values.contains_key(&b'E') {
+                        capture.firmware.remember_debt(
+                            self.material,
+                            *debt,
+                            capture.bounded_retractions.contains(&self.material),
+                        );
+                        // A retraction after an optional tool selection can
+                        // affect either slot, even after a later explicit T.
+                        if capture.firmware.conditional_tool {
+                            capture.firmware.unknown_tool_debt = true;
+                            capture
+                                .unresolved
+                                .insert("unsupported_conditional_tool_extrusion".into());
+                        }
+                    }
+                    if values.contains_key(&b'E')
+                        && (capture.firmware.e_mode_unknown
+                            || (!self.relative_e && !capture.known_extrusion))
+                    {
                         capture
                             .unresolved
                             .insert("absolute_extrusion_origin_unknown".into());
@@ -378,20 +463,51 @@ impl Parser {
                     }
                     // A later coordinate reset establishes E's numerical origin,
                     // not the physical retraction debt of an ambiguous move.
-                    if capture.uncertain_extrusion.contains(&self.material) {
+                    capture.possible_deposition = !travel;
+                    // If a branch changed the retraction balance, this move
+                    // may only restore filament. Later moves become usable
+                    // once even the largest possible retraction is repaid.
+                    let ambiguous =
+                        delta > 0. && capture.bounded_retractions.contains(&self.material);
+                    if *debt == 0. {
+                        capture.bounded_retractions.remove(&self.material);
+                    }
+                    if ambiguous
+                        || capture.uncertain_extrusion.contains(&self.material)
+                        || capture.firmware.unknown_tool_debt
+                    {
+                        capture.possible_deposition = values.contains_key(&b'E');
                         travel = true;
                     }
                 }
                 let from = [before[0], before[1], before[2]];
                 let to = [self.position[0], self.position[1], self.position[2]];
-                let arc = matches!(command, "G2" | "G02" | "G3" | "G03");
                 if let Some(capture) = &mut self.preflight {
                     capture.segment_known =
                         before_known && capture.known_position.iter().all(|v| *v);
                     if arc {
-                        capture
-                            .unresolved
-                            .insert("arc_clearance_not_checked".into());
+                        let ccw = matches!(command, "G3" | "G03");
+                        capture.arc = Some((
+                            if ccw { "G3" } else { "G2" },
+                            if unsupported_arc
+                                || capture.unsupported_plane
+                                || capture.unsupported_centre_mode
+                            {
+                                Err(arc::Gap::Unsupported)
+                            } else if !capture.segment_known {
+                                Err(arc::Gap::Uncertain("motion_without_known_xyz_origin"))
+                            } else {
+                                arc::Arc::parse(from, to, &values, ccw)
+                            },
+                        ));
+                        return self.segment(from, to, travel, request);
+                    }
+                    if !values.keys().any(|axis| b"XYZ".contains(axis)) {
+                        if capture.possible_deposition {
+                            capture
+                                .unresolved
+                                .insert("stationary_extrusion_not_checked".into());
+                        }
                         return Ok(());
                     }
                 }
@@ -517,13 +633,30 @@ impl Parser {
                     );
                     if unsupported_g || unsupported_m || coordinate_change || named_firmware_command
                     {
-                        capture.known_position = [false; 3];
-                        if self.layer > 0
-                            || unsupported_m
-                            || coordinate_change
-                            || named_firmware_command
-                        {
-                            capture.unknown_origin = [true; 3];
+                        if capture.firmware.bambu && firmware::opaque_bambu(command) {
+                            capture
+                                .firmware
+                                .physical_gap
+                                .get_or_insert("unsupported_bambu_firmware_motion");
+                            // A label, fan or camera setting must not erase
+                            // the previous endpoint in the generated plan.
+                            if unsupported_g || matches!(command, "M9711" | "M290") {
+                                capture.known_position = [false; 3];
+                            }
+                        } else {
+                            capture.known_position = [false; 3];
+                            if self.layer > 0
+                                || unsupported_m
+                                || coordinate_change
+                                || named_firmware_command
+                            {
+                                capture.unknown_origin = [true; 3];
+                                capture.planned_incomplete = true;
+                                capture
+                                    .firmware
+                                    .physical_gap
+                                    .get_or_insert("unsupported_coordinate_or_motion_command");
+                            }
                         }
                         capture.unresolved.insert(format!(
                             "unsupported_coordinate_or_motion_command:{command}"
@@ -556,22 +689,8 @@ impl Parser {
             return Ok(());
         }
         if let Some(capture) = &mut self.preflight {
-            use printable_geom::print_collision::{PathRole, PlannedMove};
-            // A firmware branch may change motion, tool or extrusion state.
-            // Later explicit XYZ alone cannot restore its deposition history.
-            if capture.conditional_state_unknown {
-                capture
-                    .unresolved
-                    .insert("unsupported_conditional_firmware_motion".into());
-                return Ok(());
-            }
-            if !capture.segment_known {
-                capture
-                    .unresolved
-                    .insert("motion_without_known_xyz_origin".into());
-                return Ok(());
-            }
-            if from == to {
+            let arc = capture.arc.take();
+            if arc.is_none() && capture.segment_known && from == to {
                 if !travel {
                     capture
                         .unresolved
@@ -596,13 +715,19 @@ impl Parser {
                 | "Gap infill" => PathRole::Part,
                 _ => PathRole::Other,
             };
-            if role == PathRole::Other && !travel {
-                capture
-                    .unresolved
-                    .insert("custom_or_unclassified_motion_not_checked".into());
-                return Ok(());
-            }
-            capture.moves.push(PlannedMove {
+            let mut gap = if capture.firmware.conditional() {
+                Some("unsupported_conditional_firmware_motion")
+            } else if !capture.segment_known {
+                Some("motion_without_known_xyz_origin")
+            } else if capture.possible_deposition && travel {
+                Some("unsupported_uncertain_extrusion")
+            } else if role == PathRole::Other && !travel {
+                Some("custom_or_unclassified_motion_not_checked")
+            } else {
+                None
+            };
+            let movement = PlannedMove {
+                arc_error_mm: None,
                 from_mm: from,
                 to_mm: to,
                 source_line: capture.source_line,
@@ -613,11 +738,74 @@ impl Parser {
                     capture.object.clone()
                 },
                 role,
-                material: self.material,
+                material: (!capture.firmware.material_unknown).then_some(self.material),
                 travel,
                 width_mm: capture.width,
                 height_mm: capture.height,
-            });
+            };
+            let movement_is_arc = arc.is_some();
+            if let Some((command, curve)) = arc {
+                capture.coverage.arcs += 1;
+                *capture.coverage.arc_features.entry(role).or_default() += 1;
+                let analysis = &mut capture.coverage.arc_analysis;
+                let result = match (curve, gap) {
+                    (Err(reason), _) => Err(reason),
+                    (_, Some(reason)) => Err(arc::Gap::Uncertain(reason)),
+                    (Ok(curve), None) => Ok(curve),
+                };
+                match result {
+                    Ok(curve) => {
+                        let before = capture.moves.len();
+                        let limit = self.limit.as_ref().expect("preflight processing limit");
+                        if let Err(error) = curve.append(&movement, &mut capture.moves, limit) {
+                            capture.moves.truncate(before);
+                            analysis.skipped(
+                                &movement,
+                                command,
+                                arc::Gap::Uncertain("arc_processing_interrupted"),
+                            );
+                            return Err(error);
+                        }
+                        analysis.planned += 1;
+                        analysis.segments += (capture.moves.len() - before) as u64;
+                        capture.unresolved.insert("arc_approximated_in_plan".into());
+                    }
+                    Err(problem) => {
+                        gap = Some(problem.reason());
+                        analysis.skipped(&movement, command, problem);
+                        // The endpoint still describes the next planned move.
+                        // No subsequent physical route is established.
+                        capture
+                            .firmware
+                            .physical_gap
+                            .get_or_insert("arc_clearance_not_checked");
+                        capture
+                            .unresolved
+                            .insert("arc_clearance_not_checked".into());
+                    }
+                }
+            } else {
+                capture.record_motion(self.layer, role, gap);
+                if gap.is_none() {
+                    capture.moves.push(movement);
+                    if capture.firmware.physical_gap.is_none() {
+                        capture.definite_len = capture.moves.len();
+                    }
+                }
+            }
+            if capture.possible_deposition {
+                let dimensions_gap = (capture.width.is_none() || capture.height.is_none())
+                    .then_some("missing_deposition_dimensions");
+                capture.record_deposition(
+                    self.layer,
+                    role,
+                    gap.or(dimensions_gap),
+                    movement_is_arc,
+                );
+            }
+            if let Some(reason) = gap {
+                capture.unresolved.insert(reason.into());
+            }
             return Ok(());
         }
         if from == to {
@@ -654,6 +842,7 @@ pub(super) fn parse_for_preflight(
     deadline: Instant,
     cancel: &CancellationToken,
     initial_position: Option<[f64; 3]>,
+    printer_model: Option<&str>,
 ) -> Result<ParsedPaths, ToolError> {
     let request = ReviewParams {
         slice: SliceHandle {
@@ -672,7 +861,14 @@ pub(super) fn parse_for_preflight(
         timeout_seconds: 1,
     };
     let mut parser = Parser::new();
-    parser.preflight = Some(PreflightCapture::default());
+    let bambu = matches!(
+        printer_model,
+        Some("Bambu Lab A1" | "Bambu Lab X1 Carbon" | "Bambu Lab H2D")
+    );
+    let mut capture = PreflightCapture::default();
+    capture.firmware.bambu = bambu;
+    capture.firmware.material_unknown = bambu;
+    parser.preflight = Some(capture);
     if let Some(position) = initial_position {
         parser.position[..3].copy_from_slice(&position);
         parser
@@ -733,9 +929,22 @@ pub(super) fn parse_for_preflight(
             break;
         }
     }
-    let capture = parser.preflight.expect("preflight parser");
+    let mut capture = parser.preflight.expect("preflight parser");
+    if capture.firmware.conditional() {
+        capture
+            .unresolved
+            .insert("unsupported_unmatched_firmware_block".into());
+        capture.planned_incomplete = true;
+    }
+    let planned_complete = complete
+        && !capture.planned_incomplete
+        && (parser.layer > 0 || capture.coverage.all_deposits_captured());
     Ok(ParsedPaths {
         moves: capture.moves,
+        definite_len: capture.definite_len,
+        planned_complete,
+        planned_motion_complete: planned_complete && capture.coverage.motion_complete(),
+        coverage: json!(capture.coverage),
         unresolved: capture.unresolved,
         complete,
     })

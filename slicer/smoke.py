@@ -157,6 +157,38 @@ def request(action, params):
     return result
 
 
+def verify_print_paths(plate, expected_nozzles, tower_angle=None):
+    """The bundled startup scripts must leave useful evidence for the printed layers."""
+    coverage = plate["coverage"]
+    assert coverage["deposition_features"]["part"]["planned"] > 0, coverage
+    plan = plate["planned_geometry"]
+    arcs = coverage["arc_analysis"]
+    assert arcs["planned"] > 0, arcs
+    assert sum(coverage["arc_features"].values()) == coverage["arcs"], coverage
+    assert sum(arcs[key] for key in ("planned", "invalid", "uncertain", "unsupported")) == coverage["arcs"]
+    assert 0 < plan["checked_paths"]["arc_segments"] <= arcs["segments"], plan
+    assert plan["checked_paths"]["part_or_support"] > 0, plan
+    assert plan["checked_paths"]["bed"] > 0, plan
+    reach = plate["nozzle_reach"]
+    assert reach["status"] in ("passed", "unmeasured"), reach
+    assert reach["checked_paths"] > 0 and reach["unmapped_paths"] == 0, reach
+    assert {r["nozzle"] for r in reach["nozzles"] if r["checked_paths"]} == expected_nozzles, reach
+    if len(expected_nozzles) == 2:
+        assert plan["checked_paths"]["prime_tower"] > 0, plan
+    if tower_angle is not None:
+        tower = coverage["deposition_features"]["prime_tower"]
+        assert coverage["arc_features"]["prime_tower"] > 0, coverage
+        if tower_angle == 0:
+            assert tower["planned"] == tower["candidates"], tower
+        elif tower["planned"] < tower["candidates"]:
+            # The pinned slicer can rotate endpoints without rotating centre offsets.
+            assert tower["first_planned_skip"]["reason"] == "invalid_arc_radius_mismatch", tower
+            assert arcs["first_invalid"]["radius_mismatch_mm"] > 0.005, arcs
+            assert plan["checks"]["tower_interference"] != "passed", plan
+    assert plate["checks"]["toolhead"] == "unmeasured", plate["checks"]
+    assert not plate["coverage_complete"] and plate["status"] != "modeled_checks_passed"
+
+
 def cube():
     points = [(0,0,0),(10,0,0),(10,10,0),(0,10,0),
               (0,0,3),(10,0,3),(10,10,3),(0,10,3)]
@@ -283,6 +315,9 @@ with tempfile.TemporaryDirectory() as directory:
             assert isinstance(state["progress"]["total_percent"], (int, float))
             toolpath = next(name for name in state["artifacts"] if name.endswith(".gcode"))
             gcode = (project / model / toolpath).read_text()
+            if model in ("a1", "x1c", "h2d-stl"):
+                verify_print_paths(state["preflight"]["plates"][toolpath],
+                                   {"right"} if model == "h2d-stl" else {"single"})
             assert f'; curr_bed_type = {state["setup"]["build_plate"]}' in gcode
             temperature = state["setup"]["filaments"][0]["bed_temperature_initial_layer"][0]
             assert f"M190 S{temperature}" in gcode or f"M140 S{temperature}" in gcode
@@ -834,11 +869,14 @@ with tempfile.TemporaryDirectory() as directory:
                        "No surface roughness, fit performance, adhesion or dissimilar-material bond is established."]}
         (project / "native-preparation-evidence.json").write_text(json.dumps(evidence, indent=2))
         print("Native flat-top comparison estimates, ironing paths, separate relief ridges, fitting dimensions and support-interface transitions passed", json.dumps(evidence))
-        def h2d_trial(name, source, chosen=(None, None)):
+        def h2d_trial(name, source, chosen=(None, None), tower_angle=None):
             handle = {"project_id": "native-slice", "output_dir": name}
+            process = {"name": "0.20mm Standard @BBL H2D"}
+            if tower_angle is not None:
+                process["overrides"] = {"wipe_tower_rotation_angle": str(tower_angle)}
             state = request("prepare", {**handle, "source": source, "plate": 1,
                 "build_plate": "Textured PEI Plate", "printer": {"name": "Bambu Lab H2D 0.4 nozzle"},
-                "process": {"name": "0.20mm Standard @BBL H2D"},
+                "process": process,
                 "filaments": [{"name": "Bambu PLA Basic @BBL H2D", "nozzle": chosen[0]},
                               {"name": "Bambu PETG HF @BBL H2D 0.4 nozzle", "nozzle": chosen[1]}],
                 "auto_arrange": False, "timeout_seconds": 300})
@@ -851,6 +889,9 @@ with tempfile.TemporaryDirectory() as directory:
                 raise RuntimeError(f"H2D slice failed: {state}; {log.read_text() if log.exists() else 'no log'}")
             toolpath = next(key for key in state["artifacts"] if key.endswith(".gcode"))
             lines = (project / name / toolpath).read_text().splitlines()
+            if tower_angle is not None:
+                assert f"; wipe_tower_rotation_angle = {tower_angle}" in lines
+            verify_print_paths(state["preflight"]["plates"][toolpath], {"left", "right"}, tower_angle)
             # Automatic grouping puts the first filament right and the second left.
             first, second = (1, 2) if chosen[0] else (2, 1)
             assert {"; filament_type = PLA;PETG", f"; filament_map = {first},{second}",
@@ -881,7 +922,8 @@ with tempfile.TemporaryDirectory() as directory:
             return used_purge, stored_purge
 
         h2d_trial("h2d-two-filaments", material_source.name)
-        h2d_trial("h2d-chosen-nozzles", material_source.name, ("left", "right"))
+        h2d_trial("h2d-chosen-nozzles", material_source.name, ("left", "right"), tower_angle=15)
+        h2d_trial("h2d-zero-rotation", material_source.name, ("left", "right"), tower_angle=0)
         authored_source = project / "h2d-authored-purge.3mf"
         authored_purge = [0, 501, 371, 0, 0, 549, 447, 0]
         config_path = "Metadata/project_settings.config"

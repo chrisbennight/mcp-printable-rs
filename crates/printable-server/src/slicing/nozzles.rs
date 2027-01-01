@@ -33,7 +33,7 @@ pub(super) fn report(
         if path.extension().is_none_or(|x| x != "gcode") {
             continue;
         }
-        let map = toolpath_map(&path)?.and_then(|map| map.get(..slots).map(<[_]>::to_vec));
+        let map = toolpath_map(&path, || true)?.and_then(|map| map.get(..slots).map(<[_]>::to_vec));
         if requested.is_some() && map.as_deref() != requested {
             return Err(ignored());
         }
@@ -59,14 +59,31 @@ pub(super) fn report(
 }
 
 /// The `filament_map` recorded in a toolpath's configuration block.
-fn toolpath_map(path: &Path) -> Result<Option<Vec<Nozzle>>, ToolError> {
+pub(super) fn toolpath_map(
+    path: &Path,
+    mut continue_work: impl FnMut() -> bool,
+) -> Result<Option<Vec<Nozzle>>, ToolError> {
+    let mut map = None;
     for line in BufReader::new(File::open(path)?).split(b'\n') {
-        if let Some(value) = line?.strip_prefix(b"; filament_map = ") {
-            return Ok(String::from_utf8_lossy(value)
+        let line = line?;
+        if !continue_work() {
+            return Ok(None);
+        }
+        if line.trim_ascii_end() == b"; CONFIG_BLOCK_END" {
+            break;
+        }
+        if let Some(value) = line.strip_prefix(b"; filament_map = ") {
+            if map.is_some() {
+                return Ok(None);
+            }
+            map = String::from_utf8_lossy(value)
                 .split(',')
                 .map(Nozzle::from_orca)
-                .collect());
+                .collect();
+            if map.is_none() {
+                return Ok(None);
+            }
         }
     }
-    Ok(None)
+    Ok(map)
 }
