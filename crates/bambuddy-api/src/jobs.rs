@@ -87,7 +87,7 @@ impl Client {
             .multipart(Form::new().part("file", part))
             .send()
             .await
-            .map_err(|_| ApiError::AmbiguousOutcome)?;
+            .map_err(|error| ApiError::AmbiguousOutcome(crate::connection(error)))?;
         self.decode_response(response, true).await
     }
 
@@ -99,7 +99,7 @@ impl Client {
             .json(job)
             .send()
             .await
-            .map_err(|_| ApiError::AmbiguousOutcome)?;
+            .map_err(|error| ApiError::AmbiguousOutcome(crate::connection(error)))?;
         self.decode_response(response, true).await
     }
 
@@ -261,10 +261,10 @@ mod tests {
             .unwrap();
         assert!(job.manual_start);
         assert!(!client.start_print_job(job.id).await.unwrap().manual_start);
-        assert_eq!(
+        assert!(matches!(
             client.start_print_job(43).await.unwrap_err(),
-            ApiError::AmbiguousOutcome
-        );
+            ApiError::AmbiguousOutcome(_)
+        ));
         server.verify().await;
     }
 }

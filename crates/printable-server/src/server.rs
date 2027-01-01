@@ -28,7 +28,7 @@ use printable_blender::{BlenderClient, ClientOptions};
 use printable_workspace::Workspace;
 
 use crate::{
-    admission::{Admission, retain_response},
+    admission::{Admission, is_work, retain_response},
     config::Settings,
     file_transfer,
     health::HealthResponse,
@@ -126,7 +126,7 @@ pub fn build_routers(settings: &Settings, cancel: CancellationToken) -> anyhow::
         Arc::clone(recon).watch(cancel.child_token());
     }
 
-    let admission = Admission::new(cancel.child_token());
+    let admission = Admission::new(cancel.child_token(), settings.max_concurrent_calls);
     let transport = |server: PrintableServer, auth: CallerAuth, agw: bool| {
         let server = server.with_gateway(agw);
         let mcp_service = StreamableHttpService::new(
@@ -139,9 +139,8 @@ pub fn build_routers(settings: &Settings, cancel: CancellationToken) -> anyhow::
                 .with_allowed_hosts(settings.allowed_hosts.clone()),
         );
 
-        // Admission bounds body readers, retained tool work, and subscriptions
-        // separately. Health routes stay outside those lanes, and control requests
-        // retain capacity when ordinary calls occupy the backend.
+        // Admission counts tool work only. Status, cancel and stop calls and
+        // subscriptions are never refused while work fills it.
         ServiceBuilder::new()
             .layer(middleware::from_fn_with_state(
                 settings.allowed_origins.clone(),
@@ -260,19 +259,10 @@ async fn validate_json_request(
     request: Request,
     next: Next,
 ) -> Response {
-    if request.method() == Method::GET {
-        let Some(permit) = admission.subscription() else {
-            return busy_response();
-        };
-        return retain_response(next.run(request).await, permit);
-    }
     if request.method() != Method::POST {
         return next.run(request).await;
     }
 
-    let Some(body_permit) = admission.body() else {
-        return busy_response();
-    };
     let (mut parts, body) = request.into_parts();
     let bytes = match to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
         Ok(bytes) => bytes,
@@ -303,11 +293,15 @@ async fn validate_json_request(
                 .await;
         }
     };
-    let Some(permit) = admission.request(&payload) else {
-        return busy_response();
+    if !is_work(&payload) {
+        return next
+            .run(Request::from_parts(parts, Body::from(bytes)))
+            .await;
+    }
+    let Some(permit) = admission.work() else {
+        return busy_response(&admission);
     };
     drop(payload);
-    drop(body_permit);
     parts.extensions.insert(permit.retained());
     retain_response(
         next.run(Request::from_parts(parts, Body::from(bytes)))
@@ -316,10 +310,13 @@ async fn validate_json_request(
     )
 }
 
-fn busy_response() -> Response {
-    (StatusCode::TOO_MANY_REQUESTS, Json(serde_json::json!({
-        "error": "server_busy", "message": "server admission is full; inspect active work before retrying"
-    }))).into_response()
+fn busy_response(admission: &Admission) -> Response {
+    let message = admission.refusal();
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(serde_json::json!({"error": "server_busy", "message": message})),
+    )
+        .into_response()
 }
 
 struct UniqueJsonValue;

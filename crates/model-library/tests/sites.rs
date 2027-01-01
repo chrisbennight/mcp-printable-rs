@@ -481,7 +481,9 @@ async fn makerworld_refusals_are_classified() {
         client.open_file(&model, "3", 1024).await.unwrap_err(),
         LibraryError::Forbidden {
             site: Site::MakerWorld,
-            reason: "profile download link request returned HTTP 403 Forbidden".into()
+            reason:
+                "profile download link request returned HTTP 403 Forbidden: no reason was given"
+                    .into()
         }
     );
     assert_eq!(

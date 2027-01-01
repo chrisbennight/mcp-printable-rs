@@ -88,7 +88,7 @@ fn site_file_names_become_safe_unique_workspace_names() {
             .len(),
         104
     );
-    for name in ["guide.pdf", "README", "archive.rar"] {
+    for name in ["guide.docx", "README", "archive.rar"] {
         assert!(
             matches!(local_name(name), Err(ToolError::Validation(_))),
             "{name}"
@@ -201,7 +201,7 @@ async fn mount_printables_model(fixture: &Fixture, second_file_status: u16) {
                     {"id": "1", "name": "Tray.STL", "fileSize": 11},
                     {"id": "2", "name": "sub/Tray.stl", "fileSize": 5}
                 ],
-                "otherFiles": [{"id": "3", "name": "guide.pdf"}]
+                "otherFiles": [{"id": "3", "name": "guide.rar"}]
             }}})),
         )
         .mount(&fixture.site)
@@ -386,7 +386,7 @@ async fn unsupported_and_unknown_files_are_refused_before_any_transfer() {
     let fixture = fixture(&[Site::Printables]).await;
     mount_printables_model(&fixture, 200).await;
     for (files, message) in [
-        (json!(["other-3"]), "unsupported type .pdf"),
+        (json!(["other-3"]), "unsupported type .rar"),
         (json!(["stl-9"]), "lists no file stl-9"),
     ] {
         let refused = call(

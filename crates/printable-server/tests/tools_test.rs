@@ -23,7 +23,7 @@ use printable_server::config::{BearerSecret, Settings};
 use printable_server::error::ToolError;
 use printable_server::mcp::PrintableServer;
 use printable_server::tools::{TOOLS, dispatch, lookup};
-use printable_server::upload::{CHUNK_MAX_DECODED, MAX_CONCURRENT_UPLOADS, UploadRegistry};
+use printable_server::upload::{CHUNK_MAX_DECODED, UploadRegistry};
 use printable_workspace::{MAX_TRANSFER_BYTES, Workspace, WsError};
 
 #[path = "../src/bin/smoke/workflow.rs"]
@@ -556,6 +556,7 @@ fn settings(blender_host: &str, blender_port: u16) -> Settings {
         s3: None,
         agw_bearer: None,
         agw_signed_token: None,
+        max_concurrent_calls: 32,
         file_upload_max_staged: 20,
         mcp_bearer: BearerSecret::parse(
             concat!(
@@ -2218,43 +2219,6 @@ async fn write_begin_requires_a_confined_workspace() {
         "got {err:?}"
     );
     assert_eq!(err.code(), "unconfined");
-}
-
-#[tokio::test]
-async fn begin_enforces_the_concurrent_upload_cap() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = workspace(Some(tmp.path()));
-    let up = uploads();
-    let blender = client("127.0.0.1", 9);
-    let cfg = settings("127.0.0.1", 9);
-
-    // Open uploads up to the cap; the registry is shared, so they accumulate.
-    for i in 0..MAX_CONCURRENT_UPLOADS {
-        dispatch(
-            &ws,
-            &up,
-            &blender,
-            &cfg,
-            "printable_workspace_write_begin",
-            json!({"path": format!("f{i}.stl")}),
-        )
-        .await
-        .expect("begin within cap ok");
-    }
-
-    // One more exceeds the concurrent-upload cap.
-    let err = dispatch(
-        &ws,
-        &up,
-        &blender,
-        &cfg,
-        "printable_workspace_write_begin",
-        json!({"path": "overflow.stl"}),
-    )
-    .await
-    .expect_err("begin over the concurrent-upload cap rejected");
-    assert!(matches!(err, ToolError::TooManyUploads(_)), "got {err:?}");
-    assert_eq!(err.code(), "too_many_uploads");
 }
 
 #[tokio::test]

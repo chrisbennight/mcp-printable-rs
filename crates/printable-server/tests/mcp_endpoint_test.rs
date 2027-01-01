@@ -74,6 +74,7 @@ fn test_settings(blender_port: u16) -> Settings {
         s3: None,
         agw_bearer: None,
         agw_signed_token: None,
+        max_concurrent_calls: 32,
         file_upload_max_staged: 20,
         mcp_bearer: BearerSecret::parse(TEST_MCP_BEARER.to_string()).expect("test bearer is valid"),
         allowed_hosts: vec!["127.0.0.1".to_string(), "localhost".to_string()],
@@ -753,7 +754,7 @@ async fn gateway_artifacts_use_private_references_and_relay_metadata() {
             _ => None,
         })
     };
-    assert!(config(TEST_MCP_BEARER).is_err());
+    assert!(config(TEST_MCP_BEARER).is_ok());
     let server = start_with_settings(config(&token).unwrap()).await;
     let url = format!("{}/agw/mcp", server.base);
     let http = reqwest::Client::new();
@@ -827,6 +828,10 @@ async fn gateway_artifacts_use_private_references_and_relay_metadata() {
         call("b", "prepare_download", file.clone()).await["isError"],
         true
     );
+    let other = call("b", "prepare_download", file.clone())
+        .await
+        .to_string();
+    assert!(other.contains("unknown file reference") && other.contains("call publish_s3"));
     let download = call("a", "prepare_download", file).await;
     assert_eq!(download["_meta"]["transfer"]["method"], "GET");
     const FILES: &str = "io.modelcontextprotocol/files";

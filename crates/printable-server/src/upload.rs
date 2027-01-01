@@ -34,9 +34,6 @@ use crate::tools::blocking;
 /// dispatch; larger artifacts are streamed as a sequence of these chunks.
 pub const CHUNK_MAX_DECODED: usize = 1024 * 1024;
 
-/// Largest number of uploads open at once, across all sessions. Bounds registry size.
-pub const MAX_CONCURRENT_UPLOADS: usize = 8;
-
 /// An upload with no `begin`/`chunk` activity for this long is reclaimable on the
 /// next `begin`. Its staging directory is removed when the entry is dropped.
 const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -98,7 +95,7 @@ impl UploadRegistry {
         // registry entry; commit repeats the checks against the final path.
         workspace.validate_public_mutation_path(&target)?;
         // Free expired reservations before asking the workspace for capacity.
-        // In-use entries remain live; insertion below still rechecks the cap.
+        // In-use entries remain live; insertion below rechecks.
         let registry = Arc::clone(&self.uploads);
         blocking(move || {
             let evicted = {
@@ -133,18 +130,12 @@ impl UploadRegistry {
         });
 
         let id = random_hex_id()?;
-        // Reclaim timed-out uploads, enforce the cap, and insert atomically. On a
-        // full registry the new `upload` (and any `evicted` entries) drop *after*
-        // the lock is released, so their staging-dir removals happen off-lock.
+        // Reclaim timed-out uploads and insert atomically. Evicted entries drop
+        // after the lock is released, so staging-dir removals happen off-lock.
         let evicted;
         {
             let mut map = self.uploads.lock().expect("upload registry mutex poisoned");
             evicted = collect_expired(&mut map, Instant::now());
-            if map.len() >= MAX_CONCURRENT_UPLOADS {
-                drop(map);
-                drop(evicted);
-                return Err(ToolError::TooManyUploads(MAX_CONCURRENT_UPLOADS));
-            }
             map.insert(id.clone(), upload);
         }
         drop(evicted);

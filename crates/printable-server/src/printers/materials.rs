@@ -24,6 +24,9 @@ pub struct Observation<T> {
     pub data: Option<T>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<Unavailable>,
+    /// Bambuddy's reason or the connection failure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 impl<T> Observation<T> {
     pub(super) fn from_result(result: Result<T, ApiError>) -> Self {
@@ -31,13 +34,17 @@ impl<T> Observation<T> {
             Ok(data) => Self {
                 data: Some(data),
                 unavailable: None,
+                reason: None,
             },
             Err(error) => Self {
                 data: None,
+                reason: Some(error.to_string()),
                 unavailable: Some(match error {
-                    ApiError::Forbidden | ApiError::Authentication => Unavailable::PermissionDenied,
-                    ApiError::NotFound => Unavailable::NotFound,
-                    ApiError::Unavailable => Unavailable::Unreachable,
+                    ApiError::Forbidden(_) | ApiError::Authentication(_) => {
+                        Unavailable::PermissionDenied
+                    }
+                    ApiError::NotFound(_) => Unavailable::NotFound,
+                    ApiError::Unavailable(_) => Unavailable::Unreachable,
                     _ => Unavailable::InvalidResponse,
                 }),
             },

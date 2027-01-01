@@ -37,8 +37,10 @@ pub enum ToolError {
     /// reclaimed after its idle timeout).
     #[error("no such upload: unknown or expired upload_id")]
     UploadNotFound,
-    /// The concurrent-upload cap is reached; commit or abandon an upload first.
-    #[error("too many concurrent uploads (max {0})")]
+    /// Every staging slot is in use.
+    #[error(
+        "{0} uploads are already staged, the limit set by PRINTABLE_FILE_UPLOAD_MAX_STAGED; finish or cancel one"
+    )]
     TooManyUploads(usize),
     #[error("{message}")]
     FileUpload { code: &'static str, message: String },
@@ -107,7 +109,7 @@ impl ToolError {
             ToolError::Validation(_) => "validation",
             ToolError::Slice(_) | ToolError::SliceRejected(_) => "slice",
             ToolError::NativeCaptureUnavailable(_) => "native_capture_unavailable",
-            ToolError::Printer(bambuddy_api::ApiError::AmbiguousOutcome) => {
+            ToolError::Printer(bambuddy_api::ApiError::AmbiguousOutcome(_)) => {
                 "printer_outcome_unknown"
             }
             ToolError::Printer(bambuddy_api::ApiError::Rejected(_)) => "printer_rejected",

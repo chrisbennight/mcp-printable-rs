@@ -470,7 +470,10 @@ impl Client {
         refused: &Exchange,
     ) -> Result<SignIn, LibraryError> {
         if refused.status.is_server_error() {
-            return Err(LibraryError::Unavailable { site: SITE });
+            return Err(LibraryError::Unavailable {
+                site: SITE,
+                reason: format!("sign-in returned HTTP {}", refused.status),
+            });
         }
         self.request_email_code(account).await?;
         Ok(SignIn::CodeRequired(Challenge::email()))

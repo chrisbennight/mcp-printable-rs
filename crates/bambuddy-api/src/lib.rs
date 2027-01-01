@@ -63,22 +63,36 @@ pub enum ApiError {
     Rejected(Box<rejection::Rejection>),
     #[error("invalid Bambuddy client configuration: {0}")]
     InvalidConfiguration(&'static str),
-    #[error("Bambuddy authentication failed")]
-    Authentication,
-    #[error("Bambuddy denied the operation")]
-    Forbidden,
-    #[error("the requested Bambuddy resource was not found")]
-    NotFound,
-    #[error("Bambuddy is temporarily unavailable")]
-    Unavailable,
+    #[error("Bambuddy authentication failed: {0}")]
+    Authentication(String),
+    #[error("Bambuddy denied the operation: {0}")]
+    Forbidden(String),
+    #[error("the requested Bambuddy resource was not found: {0}")]
+    NotFound(String),
+    #[error("Bambuddy is temporarily unavailable: {0}")]
+    Unavailable(String),
     #[error(
-        "the mutation outcome is unknown; inspect the affected print or queue before acting again"
+        "the mutation outcome is unknown; inspect the affected print or queue before acting again: {0}"
     )]
-    AmbiguousOutcome,
-    #[error("Bambuddy returned an incompatible response")]
-    IncompatibleResponse,
+    AmbiguousOutcome(String),
+    #[error("Bambuddy returned an incompatible response: {0}")]
+    IncompatibleResponse(String),
     #[error("Bambuddy response exceeded the configured bound")]
     ResponseTooLarge,
+}
+
+/// A connection failure with its causes, without the address, which can carry
+/// a camera token.
+pub(crate) fn connection(error: reqwest::Error) -> String {
+    use std::error::Error as _;
+    let error = error.without_url();
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text = format!("{text}: {cause}");
+        source = cause.source();
+    }
+    text
 }
 
 /// Printer metadata safe for agent discovery. Network and device credentials are discarded.
@@ -183,7 +197,7 @@ impl Client {
             .request_once(Method::GET, endpoint.clone(), false)
             .await
         {
-            Err(ApiError::Unavailable) => self.request_once(Method::GET, endpoint, false).await,
+            Err(ApiError::Unavailable(_)) => self.request_once(Method::GET, endpoint, false).await,
             result => result,
         }
     }
@@ -200,13 +214,7 @@ impl Client {
             .header("X-API-Key", self.api_key.0.as_str())
             .send()
             .await
-            .map_err(|_| {
-                if mutation {
-                    ApiError::AmbiguousOutcome
-                } else {
-                    ApiError::Unavailable
-                }
-            })?;
+            .map_err(|error| uncertain(mutation, connection(error)))?;
 
         self.decode_response(response, mutation).await
     }
@@ -217,53 +225,63 @@ impl Client {
         mutation: bool,
     ) -> Result<T, ApiError> {
         let status = response.status();
-        let rejected = matches!(status.as_u16(), 400 | 409 | 422);
-        match status {
-            status if status.is_success() || rejected => {}
-            StatusCode::UNAUTHORIZED => return Err(ApiError::Authentication),
-            StatusCode::FORBIDDEN => return Err(ApiError::Forbidden),
-            StatusCode::NOT_FOUND => return Err(ApiError::NotFound),
-            status
-                if mutation
-                    && (status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT) =>
-            {
-                return Err(ApiError::AmbiguousOutcome);
-            }
-            status if status.is_server_error() => return Err(ApiError::Unavailable),
-            _ => return Err(ApiError::IncompatibleResponse),
-        }
-
         let mut response = response;
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| {
-            if mutation {
-                ApiError::AmbiguousOutcome
-            } else {
-                ApiError::Unavailable
-            }
-        })? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| uncertain(mutation, connection(error)))?
+        {
             if bytes.len().saturating_add(chunk.len()) > MAXIMUM_RESPONSE_BYTES {
                 return Err(if mutation {
-                    ApiError::AmbiguousOutcome
+                    ApiError::AmbiguousOutcome(format!(
+                        "HTTP {status} with more than {MAXIMUM_RESPONSE_BYTES} bytes"
+                    ))
                 } else {
                     ApiError::ResponseTooLarge
                 });
             }
             bytes.extend_from_slice(&chunk);
         }
-        if rejected {
+        if matches!(status.as_u16(), 400 | 409 | 422) {
             return Err(ApiError::Rejected(Box::new(rejection::Rejection::decode(
                 status.as_u16(),
                 &bytes,
             ))));
         }
-        serde_json::from_slice(&bytes).map_err(|_| {
+        if !status.is_success() {
+            return Err(status_error(status, &bytes, mutation));
+        }
+        serde_json::from_slice(&bytes).map_err(|error| {
+            let reason = format!("HTTP {status}: {error}");
             if mutation {
-                ApiError::AmbiguousOutcome
+                ApiError::AmbiguousOutcome(reason)
             } else {
-                ApiError::IncompatibleResponse
+                ApiError::IncompatibleResponse(reason)
             }
         })
+    }
+}
+
+/// A failure that leaves a mutation's outcome unknown.
+fn uncertain(mutation: bool, reason: String) -> ApiError {
+    if mutation {
+        ApiError::AmbiguousOutcome(reason)
+    } else {
+        ApiError::Unavailable(reason)
+    }
+}
+
+/// Classify an unsuccessful status, with Bambuddy's own reason.
+pub(crate) fn status_error(status: StatusCode, body: &[u8], mutation: bool) -> ApiError {
+    let reason = format!("HTTP {status}: {}", rejection::reason(body));
+    match status {
+        StatusCode::UNAUTHORIZED => ApiError::Authentication(reason),
+        StatusCode::FORBIDDEN => ApiError::Forbidden(reason),
+        StatusCode::NOT_FOUND => ApiError::NotFound(reason),
+        StatusCode::REQUEST_TIMEOUT if mutation => ApiError::AmbiguousOutcome(reason),
+        status if status.is_server_error() => uncertain(mutation, reason),
+        _ => ApiError::IncompatibleResponse(reason),
     }
 }
 
@@ -370,13 +388,13 @@ mod tests {
             .mount(&server)
             .await;
 
-        assert_eq!(
+        assert!(matches!(
             client(&server)
                 .control(7, ControlAction::Stop)
                 .await
                 .expect_err("ambiguous mutation"),
-            ApiError::AmbiguousOutcome
-        );
+            ApiError::AmbiguousOutcome(_)
+        ));
     }
 
     #[tokio::test]
@@ -470,13 +488,13 @@ mod tests {
             .mount(&server)
             .await;
 
-        assert_eq!(
+        assert!(matches!(
             client(&server)
                 .control(7, ControlAction::Pause)
                 .await
                 .expect_err("ambiguous mutation"),
-            ApiError::AmbiguousOutcome
-        );
+            ApiError::AmbiguousOutcome(_)
+        ));
     }
 
     #[tokio::test]

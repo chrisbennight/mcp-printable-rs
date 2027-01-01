@@ -8,75 +8,50 @@ use serde_json::Value;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
-pub(crate) const WORK_CAPACITY: usize = 32;
-const CONTROL_CAPACITY: usize = 8;
-const SUBSCRIPTION_CAPACITY: usize = 16;
-const BODY_CAPACITY: usize = 32;
-
 #[derive(Clone)]
 pub(crate) struct WorkPermit(Arc<OwnedSemaphorePermit>);
 
 #[derive(Clone)]
 pub(crate) struct Admission {
     cancel: CancellationToken,
-    bodies: Arc<Semaphore>,
+    capacity: usize,
     work: Arc<Semaphore>,
-    control: Arc<Semaphore>,
-    subscriptions: Arc<Semaphore>,
 }
 
 impl Admission {
-    pub(crate) fn new(cancel: CancellationToken) -> Self {
-        let admission = Self {
-            cancel: cancel.clone(),
-            bodies: Arc::new(Semaphore::new(BODY_CAPACITY)),
-            work: Arc::new(Semaphore::new(WORK_CAPACITY)),
-            control: Arc::new(Semaphore::new(CONTROL_CAPACITY)),
-            subscriptions: Arc::new(Semaphore::new(SUBSCRIPTION_CAPACITY)),
-        };
-        let closing = admission.clone();
-        tokio::spawn(async move {
-            cancel.cancelled().await;
-            for semaphore in [
-                &closing.bodies,
-                &closing.work,
-                &closing.control,
-                &closing.subscriptions,
-            ] {
-                semaphore.close();
-            }
-        });
-        admission
-    }
-
-    pub(crate) fn body(&self) -> Option<OwnedSemaphorePermit> {
-        self.bodies
-            .clone()
-            .try_acquire_owned()
-            .ok()
-            .filter(|_| !self.cancel.is_cancelled())
-    }
-
-    pub(crate) fn subscription(&self) -> Option<WorkPermit> {
-        acquire(&self.subscriptions).filter(|_| !self.cancel.is_cancelled())
-    }
-
-    pub(crate) fn request(&self, request: &Value) -> Option<WorkPermit> {
-        match request["method"].as_str() {
-            Some("subscriptions/listen") => self.subscription(),
-            Some("tools/call") if !is_control_tool(&request["params"]) => acquire(&self.work),
-            _ => acquire(&self.control),
+    /// `capacity` is the number of tool calls running or waiting at once.
+    pub(crate) fn new(cancel: CancellationToken, capacity: usize) -> Self {
+        Self {
+            cancel,
+            capacity,
+            work: Arc::new(Semaphore::new(capacity)),
         }
-        .filter(|_| !self.cancel.is_cancelled())
+    }
+
+    pub(crate) fn work(&self) -> Option<WorkPermit> {
+        if self.cancel.is_cancelled() {
+            return None;
+        }
+        let permit = self.work.clone().try_acquire_owned().ok()?;
+        Some(WorkPermit(Arc::new(permit)))
+    }
+
+    /// Why [`Self::work`] refused.
+    pub(crate) fn refusal(&self) -> String {
+        if self.cancel.is_cancelled() {
+            return "the server is shutting down".into();
+        }
+        format!(
+            "{} tool calls are already running or waiting; retry when one finishes, or raise PRINTABLE_MAX_CONCURRENT_CALLS",
+            self.capacity
+        )
     }
 }
 
-fn acquire(semaphore: &Arc<Semaphore>) -> Option<WorkPermit> {
-    semaphore
-        .clone()
-        .try_acquire_owned()
-        .ok()
-        .map(|permit| WorkPermit(Arc::new(permit)))
+/// Whether a request is tool work, rather than an observation, a stop control
+/// or protocol traffic.
+pub(crate) fn is_work(request: &Value) -> bool {
+    request["method"] == "tools/call" && !is_control_tool(&request["params"])
 }
 
 fn is_control_tool(params: &Value) -> bool {
@@ -119,76 +94,48 @@ mod tests {
         json!({"method": "tools/call", "params": {"name": name, "arguments": {"action": action}}})
     }
 
-    #[tokio::test]
-    async fn saturated_work_preserves_existing_observation_and_stop_controls() {
-        let admission = Admission::new(CancellationToken::new());
-        let _work: Vec<_> = (0..WORK_CAPACITY)
-            .map(|_| admission.request(&call("blender_execute", "")).unwrap())
-            .collect();
-        for (name, action) in [
-            ("status", ""),
-            ("job_read", "get"),
-            ("job_read", "list"),
-            ("job", "cancel"),
-            ("cad_build_read", "status"),
-            ("cad_build", "cancel"),
-            ("slice_read", "status"),
-            ("slice", "cancel"),
-            ("print", "record_status"),
-            ("print", "cancel"),
-            ("print", "pause"),
-            ("print", "stop"),
-            ("printer", "status"),
-            ("artifact_read", "transfer_status"),
-        ] {
-            assert!(
-                admission.request(&call(name, action)).is_some(),
-                "{name}.{action}"
-            );
-        }
-        for (name, action) in [
-            ("cad_build", "model"),
-            ("slice", "prepare"),
-            ("print", "start"),
-            ("print", "clear_plate"),
-            ("print", "resume"),
-            ("blender_execute", ""),
-            ("artifact", "upload_begin"),
-            ("artifact", "upload_chunk"),
-            ("artifact", "upload_commit"),
-        ] {
-            assert!(
-                admission.request(&call(name, action)).is_none(),
-                "{name}.{action}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn subscriptions_are_bounded_separately_and_shutdown_closes_all_admission() {
+    #[test]
+    fn only_tool_work_is_counted_and_a_refusal_says_why() {
         let cancel = CancellationToken::new();
-        let admission = Admission::new(cancel.clone());
-        let _listeners: Vec<_> = (0..SUBSCRIPTION_CAPACITY)
-            .map(|_| admission.subscription().unwrap())
-            .collect();
-        assert!(admission.subscription().is_none());
-        assert!(admission.request(&call("blender_execute", "")).is_some());
-        assert!(admission.request(&call("status", "")).is_some());
+        let admission = Admission::new(cancel.clone(), 1);
+        let held = admission.work().unwrap();
+        assert!(admission.work().is_none());
+        assert!(
+            admission
+                .refusal()
+                .contains("PRINTABLE_MAX_CONCURRENT_CALLS")
+        );
+        drop(held);
         cancel.cancel();
-        assert!(admission.body().is_none());
-        assert!(admission.subscription().is_none());
-        assert!(admission.request(&call("status", "")).is_none());
-        assert!(admission.request(&call("blender_execute", "")).is_none());
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            while !admission.bodies.is_closed() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert!(admission.body().is_none());
-        assert!(admission.subscription().is_none());
-        assert!(admission.request(&call("status", "")).is_none());
-        assert!(admission.request(&call("blender_execute", "")).is_none());
+        assert!(admission.work().is_none());
+        assert!(admission.refusal().contains("shutting down"));
+        for (name, action, work) in [
+            ("status", "", false),
+            ("job_read", "get", false),
+            ("job_read", "list", false),
+            ("job", "cancel", false),
+            ("cad_build_read", "status", false),
+            ("cad_build", "cancel", false),
+            ("slice_read", "status", false),
+            ("slice", "cancel", false),
+            ("print", "record_status", false),
+            ("print", "cancel", false),
+            ("print", "pause", false),
+            ("print", "stop", false),
+            ("printer", "status", false),
+            ("artifact_read", "transfer_status", false),
+            ("cad_build", "model", true),
+            ("slice", "prepare", true),
+            ("print", "start", true),
+            ("print", "clear_plate", true),
+            ("print", "resume", true),
+            ("blender_execute", "", true),
+            ("artifact", "upload_begin", true),
+            ("artifact", "upload_chunk", true),
+            ("artifact", "upload_commit", true),
+        ] {
+            assert_eq!(is_work(&call(name, action)), work, "{name}.{action}");
+        }
+        assert!(!is_work(&json!({"method": "subscriptions/listen"})));
     }
 }

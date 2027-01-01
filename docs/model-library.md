@@ -157,7 +157,7 @@ a ZIP signature and enough bytes for the fixed header.
 Files go to `projects/<project_id>/library/<site>-<model_id>/` unless
 `directory` names another project-relative directory. File names are reduced to
 letters, digits, `-`, `_` and `.` with a lowercase extension. Only workspace
-artifact types are accepted; a PDF or other unsupported file is refused before
+artifact types are accepted; a RAR or other unsupported file is refused before
 any transfer.
 
 A `source.json` record in the same directory keeps the site, model ID, page URL,

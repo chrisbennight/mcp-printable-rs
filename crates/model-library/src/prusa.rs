@@ -655,7 +655,10 @@ fn parse_token_exchange(
 
 fn prusa_refusal(exchange: &Exchange, operation: &str) -> LibraryError {
     if exchange.status.is_server_error() {
-        return LibraryError::Unavailable { site: SITE };
+        return LibraryError::Unavailable {
+            site: SITE,
+            reason: format!("sign-in returned HTTP {}", exchange.status),
+        };
     }
     if exchange.status == StatusCode::TOO_MANY_REQUESTS {
         return LibraryError::RateLimited { site: SITE };
@@ -674,7 +677,10 @@ fn token_endpoint_refusal(
     default_reason: &str,
 ) -> LibraryError {
     if exchange.status.is_server_error() {
-        return LibraryError::Unavailable { site: SITE };
+        return LibraryError::Unavailable {
+            site: SITE,
+            reason: format!("sign-in returned HTTP {}", exchange.status),
+        };
     }
     if exchange.status == StatusCode::TOO_MANY_REQUESTS {
         return LibraryError::RateLimited { site: SITE };
@@ -696,7 +702,10 @@ fn token_endpoint_refusal(
 
 fn sign_in_refusal(exchange: &Exchange, default_reason: &str) -> LibraryError {
     if exchange.status.is_server_error() {
-        return LibraryError::Unavailable { site: SITE };
+        return LibraryError::Unavailable {
+            site: SITE,
+            reason: format!("sign-in returned HTTP {}", exchange.status),
+        };
     }
     if exchange.status == StatusCode::TOO_MANY_REQUESTS {
         return LibraryError::RateLimited { site: SITE };

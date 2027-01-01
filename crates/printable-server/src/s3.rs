@@ -67,15 +67,28 @@ impl std::fmt::Debug for Storage {
     }
 }
 
-fn invalid() -> ToolError {
-    ToolError::Validation("invalid S3 file reference, size or SHA-256".into())
+fn invalid(reason: &str) -> ToolError {
+    ToolError::Validation(reason.into())
 }
 
-fn unavailable() -> ToolError {
+fn unavailable(cause: impl std::fmt::Display) -> ToolError {
     ToolError::FileUpload {
         code: "s3_unavailable",
-        message: "S3 transfer failed".into(),
+        message: format!("S3 transfer failed: {cause}"),
     }
+}
+
+/// A connection failure with its causes, without the signed address.
+fn connection(error: reqwest::Error) -> ToolError {
+    unavailable(format!("{:#}", anyhow::Error::from(error.without_url())))
+}
+
+/// The storage provider's own status and answer.
+async fn refused(operation: &str, response: reqwest::Response) -> ToolError {
+    let status = response.status();
+    let answer = response.text().await.unwrap_or_default();
+    tracing::warn!(%status, answer, "S3 {operation} failed");
+    unavailable(format!("{operation} returned HTTP {status}: {answer}"))
 }
 
 fn lower_hex(value: &str, length: usize) -> bool {
@@ -162,32 +175,52 @@ impl Storage {
     }
 
     fn check(&self, direction: &str, file: &File) -> Result<(), ToolError> {
-        let id = file.key.rsplit('/').nth(1).ok_or_else(invalid)?;
+        let id = file.key.rsplit('/').nth(1).unwrap_or_default();
         if file.bucket != self.bucket.name()
             || !lower_hex(id, 32)
             || !lower_hex(&file.metadata.sha256, 64)
             || file.key != self.key(direction, &file.metadata, id)
         {
-            return Err(invalid());
+            return Err(invalid(if direction == "outputs" {
+                "unknown file reference: it was changed, or belongs to another user ID or an earlier sign-in method; call publish_s3 with the workspace path for a new one"
+            } else {
+                "unknown file reference: it was changed, or belongs to another user ID or an earlier sign-in method; call prepare_upload and upload the file again"
+            }));
         }
         Ok(())
     }
 
     fn prepare_upload(&self, metadata: Upload, limit: u64) -> Result<Value, ToolError> {
         let name = metadata.name.to_ascii_lowercase();
-        if metadata.size > limit
-            || !lower_hex(&metadata.sha256, 64)
-            || name.len() > 1024
-            || name.contains(['/', '\\'])
-            || name.chars().any(char::is_control)
-            || !ALLOWED_ARTIFACT_SUFFIXES
-                .iter()
-                .any(|suffix| name.ends_with(suffix))
-            || metadata.mime_type.as_ref().is_some_and(|m| {
-                m.len() > 256 || m.parse::<reqwest::header::HeaderValue>().is_err()
-            })
+        let too_large =
+            format!("size exceeds the limit of {limit} bytes set by PRINTABLE_FILE_UPLOAD_MAX_MIB");
+        for (refused, reason) in [
+            (metadata.size > limit, too_large.as_str()),
+            (
+                !lower_hex(&metadata.sha256, 64),
+                "sha256 must be 64 lowercase hexadecimal characters",
+            ),
+            (
+                name.contains(['/', '\\']) || name.chars().any(char::is_control),
+                "name must be a file name without a path or control characters",
+            ),
+            (
+                metadata
+                    .mime_type
+                    .as_ref()
+                    .is_some_and(|m| m.parse::<reqwest::header::HeaderValue>().is_err()),
+                "mimeType is not a valid header value",
+            ),
+        ] {
+            if refused {
+                return Err(invalid(reason));
+            }
+        }
+        if !ALLOWED_ARTIFACT_SUFFIXES
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
         {
-            return Err(invalid());
+            return Err(printable_workspace::WsError::UnsupportedArtifactType.into());
         }
         let file = self.reference("inputs", metadata)?;
         let size = file.metadata.size.to_string();
@@ -230,11 +263,10 @@ impl Storage {
             .await;
         tokio::task::spawn_blocking(move || drop(snapshot))
             .await
-            .map_err(|_| unavailable())?;
-        let status = result.map_err(|_| unavailable())?.status();
-        if !status.is_success() {
-            tracing::warn!(status = status.as_u16(), "S3 PUT failed");
-            return Err(unavailable());
+            .map_err(unavailable)?;
+        let response = result.map_err(connection)?;
+        if !response.status().is_success() {
+            return Err(refused("PUT", response).await);
         }
         Ok(json!({"file":file}))
     }
@@ -248,10 +280,10 @@ impl Storage {
         let mut remaining = file.metadata.size;
         let mut hash = Sha256::new();
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| unavailable())?;
+            let chunk = chunk.map_err(unavailable)?;
             remaining = remaining
                 .checked_sub(chunk.len() as u64)
-                .ok_or_else(invalid)?;
+                .ok_or_else(|| invalid("the uploaded file is larger than its declared size"))?;
             hash.update(&chunk);
         }
         if remaining != 0
@@ -262,7 +294,9 @@ impl Storage {
                 .collect::<String>()
                 != file.metadata.sha256
         {
-            return Err(invalid());
+            return Err(invalid(
+                "the uploaded bytes do not match the declared size and SHA-256",
+            ));
         }
         Ok(())
     }
@@ -272,15 +306,9 @@ impl Storage {
             .bucket
             .get_object(Some(&self.credentials), &file.key)
             .sign(LIFETIME);
-        let response = self
-            .client
-            .get(url)
-            .send()
-            .await
-            .map_err(|_| unavailable())?;
+        let response = self.client.get(url).send().await.map_err(connection)?;
         if response.status() != reqwest::StatusCode::OK {
-            tracing::warn!(status = response.status().as_u16(), "S3 GET failed");
-            return Err(unavailable());
+            return Err(refused("GET", response).await);
         }
         Ok(axum::body::Body::from_stream(response.bytes_stream()))
     }
@@ -303,13 +331,15 @@ impl Storage {
                 self.check("inputs", &request.file)?;
                 let size = request.file.metadata.size;
                 if size > limit {
-                    return Err(invalid());
+                    return Err(invalid(&format!(
+                        "size exceeds the limit of {limit} bytes set by PRINTABLE_FILE_UPLOAD_MAX_MIB"
+                    )));
                 }
                 let hash = &request.file.metadata.sha256;
                 let mut expected = [0; 32];
                 for (index, byte) in expected.iter_mut().enumerate() {
                     *byte = u8::from_str_radix(&hash[index * 2..index * 2 + 2], 16)
-                        .map_err(|_| invalid())?;
+                        .map_err(|_| invalid("sha256 is not hexadecimal"))?;
                 }
                 let result = incoming
                     .ingest_stream(

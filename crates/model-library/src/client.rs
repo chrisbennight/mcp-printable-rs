@@ -317,7 +317,7 @@ impl Client {
         let response = request
             .send()
             .await
-            .map_err(|_| LibraryError::Unavailable { site })?;
+            .map_err(|error| unreachable_site(site, error))?;
         let status = response.status();
         let headers = response.headers().clone();
         let body = read_bounded(site, response).await?;
@@ -340,7 +340,7 @@ impl Client {
         let response = request
             .send()
             .await
-            .map_err(|_| LibraryError::Unavailable { site })?;
+            .map_err(|error| unreachable_site(site, error))?;
         let status = response.status();
         if !status.is_success() {
             return Err(self.refusal(site, response, authenticated, operation).await);
@@ -384,7 +384,7 @@ impl Client {
             let response = request
                 .send()
                 .await
-                .map_err(|_| LibraryError::Unavailable { site })?;
+                .map_err(|error| unreachable_site(site, error))?;
             let status = response.status();
             if status.is_redirection() {
                 let location = response
@@ -466,14 +466,14 @@ impl Client {
             .headers()
             .get("cf-mitigated")
             .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"challenge"));
-        // MakerWorld and authenticated Printables errors can echo a bearer
-        // token or signed file URL.
-        let suppress_body = site == Site::MakerWorld || (site == Site::Printables && sent);
-        let body = if suppress_body {
-            Vec::new()
-        } else {
-            read_bounded(site, response).await.unwrap_or_default()
-        };
+        let mut body = read_bounded(site, response).await.unwrap_or_default();
+        // A site can repeat the token it was sent; that one answer stays out.
+        if self
+            .token(site)
+            .is_some_and(|token| String::from_utf8_lossy(&body).contains(token.expose()))
+        {
+            body.clear();
+        }
         let credentials = if sent {
             Credential::Sent
         } else if self.token(site).is_some() {
@@ -482,9 +482,13 @@ impl Client {
             Credential::Missing
         };
         match classify(site, status, credentials, challenged, &body) {
-            LibraryError::Forbidden { .. } if suppress_body => LibraryError::Forbidden {
+            LibraryError::Forbidden { reason, .. } => LibraryError::Forbidden {
                 site,
-                reason: format!("{operation} returned HTTP {status}"),
+                reason: format!("{operation} returned HTTP {status}: {reason}"),
+            },
+            LibraryError::Unavailable { reason, .. } => LibraryError::Unavailable {
+                site,
+                reason: format!("{operation} returned {reason}"),
             },
             LibraryError::IncompatibleResponse { .. } => LibraryError::UnexpectedReply {
                 site,
@@ -644,6 +648,20 @@ impl FileStream {
     }
 }
 
+/// A connection failure with its causes, without the address, which can be a
+/// signed file link.
+fn unreachable_site(site: Site, error: reqwest::Error) -> LibraryError {
+    use std::error::Error as _;
+    let error = error.without_url();
+    let mut reason = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        reason = format!("{reason}: {cause}");
+        source = cause.source();
+    }
+    LibraryError::Unavailable { site, reason }
+}
+
 async fn read_bounded(
     site: Site,
     mut response: reqwest::Response,
@@ -658,7 +676,7 @@ async fn read_bounded(
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|_| LibraryError::Unavailable { site })?
+        .map_err(|error| unreachable_site(site, error))?
     {
         if body.len().saturating_add(chunk.len()) > MAXIMUM_RESPONSE_BYTES {
             return Err(LibraryError::ResponseTooLarge { site });
@@ -698,7 +716,13 @@ pub(crate) fn classify(
             Some(reason) => LibraryError::RequestRejected { site, reason },
             None => LibraryError::IncompatibleResponse { site },
         },
-        status if status.is_server_error() => LibraryError::Unavailable { site },
+        status if status.is_server_error() => LibraryError::Unavailable {
+            site,
+            reason: match refusal_reason(body) {
+                Some(reason) => format!("HTTP {status}: {reason}"),
+                None => format!("HTTP {status}"),
+            },
+        },
         _ => LibraryError::IncompatibleResponse { site },
     }
 }
@@ -916,7 +940,10 @@ mod tests {
         );
         assert_eq!(
             classified(StatusCode::BAD_GATEWAY, Credential::Missing, false, b""),
-            LibraryError::Unavailable { site }
+            LibraryError::Unavailable {
+                site,
+                reason: "HTTP 502 Bad Gateway".into()
+            }
         );
         assert_eq!(
             classified(

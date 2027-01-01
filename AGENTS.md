@@ -20,8 +20,9 @@ stable product contract. Make the smallest coherent change and record a
 disposition for every review finding.
 
 - Rust uses edition 2024, cargo fmt, and clippy with warnings denied.
-- Use thiserror for library errors and tracing for application logs. Redact
-  sensitive fields; do not commit debug prints or stack traces.
+- Use thiserror for library errors and tracing for application logs. Errors
+  and logs keep the real cause and the upstream message; leave out only
+  credentials this server holds. Do not commit debug prints.
 - Keep pure geometry separate from I/O and async code. Exact CSG runs in a
   disposable worker with a bounded address space.
 - The Blender add-on and supervisor live in addon/. Python repository scripts

@@ -1442,17 +1442,9 @@ mod tests {
             .unwrap();
         assert_eq!(cancellation["state"], "cancelling");
         assert_eq!(cancellation["cancelled"], false);
-        let close_admission = CancellationToken::new();
-        let admission = crate::admission::Admission::new(close_admission.clone());
-        let request = serde_json::json!({"method":"files/cancelUpload"});
         let repeated = tokio::time::timeout(
             Duration::from_secs(5),
-            futures_util::future::join_all((0..16).map(|_| async {
-                let _permit = admission
-                    .request(&request)
-                    .expect("cancellation leaves control admission available");
-                files.cancel(&uri).await
-            })),
+            futures_util::future::join_all((0..16).map(|_| async { files.cancel(&uri).await })),
         )
         .await
         .expect("repeated cancellations do not occupy the control lane");
@@ -1461,7 +1453,6 @@ mod tests {
             assert_eq!(response["state"], "cancelling");
             assert_eq!(response["cancelled"], false);
         }
-        close_admission.cancel();
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(files.capabilities()["available_staging_slots"], 0);
         assert_eq!(files.status(&uri).await.unwrap()["state"], "cancelling");

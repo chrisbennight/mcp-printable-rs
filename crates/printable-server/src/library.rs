@@ -26,8 +26,6 @@ const SITES_SETTING: &str = "PRINTABLE_LIBRARY_SITES";
 const THINGIVERSE_TOKEN_SETTING: &str = "PRINTABLE_THINGIVERSE_TOKEN";
 /// Library requests served at once, so a busy agent cannot flood a site.
 const CONCURRENT_REQUESTS: usize = 2;
-/// Files one download request may save.
-const MAXIMUM_FILES: usize = 50;
 pub(crate) const MANIFEST: &str = "source.json";
 const MAXIMUM_STEM_CHARACTERS: usize = 100;
 /// The longest file or directory name Linux file systems accept.
@@ -333,10 +331,10 @@ impl LibraryService {
             .into_iter()
             .filter(|id| seen.insert(id.clone()))
             .collect();
-        if file_ids.is_empty() || file_ids.len() > MAXIMUM_FILES {
-            return Err(ToolError::Validation(format!(
-                "files must list 1 to {MAXIMUM_FILES} file_id values from get"
-            )));
+        if file_ids.is_empty() {
+            return Err(ToolError::Validation(
+                "files must list at least one file_id from get".into(),
+            ));
         }
         let directory = params
             .directory

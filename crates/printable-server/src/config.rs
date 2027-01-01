@@ -16,6 +16,7 @@ const DEFAULT_HTTP_PORT: u16 = 8000;
 const DEFAULT_BLENDER_HOST: &str = "127.0.0.1";
 const DEFAULT_BLENDER_PORT: u16 = 9876;
 const DEFAULT_SCAD_CONCURRENCY: usize = 2;
+const DEFAULT_MAX_CONCURRENT_CALLS: usize = 32;
 const DEFAULT_RENDER_JOB_QUEUE_DEPTH: usize = 16;
 const MAX_RENDER_JOB_QUEUE_DEPTH: usize = 1000;
 const DEFAULT_GEOMETRY_WORKER_MEMORY_MIB: u64 = 1024;
@@ -104,6 +105,8 @@ pub struct Settings {
     pub agw_bearer: Option<BearerSecret>,
     /// Signed tokens also accepted on `/agw/mcp`.
     pub agw_signed_token: Option<crate::identity::SignedTokenSettings>,
+    /// Tool calls running or waiting at once.
+    pub max_concurrent_calls: usize,
     /// Hostnames accepted in the `Host` header for `/mcp` (the transport's
     /// DNS-rebinding guard). The default covers loopback only; a container
     /// deployment must add its service DNS name.
@@ -143,17 +146,17 @@ pub enum SettingsError {
     FileUploadCapacityInvalid,
     #[error("invalid or incomplete PRINTABLE_S3 configuration")]
     InvalidS3,
-    #[error("PRINTABLE_AGW_BEARER requires S3 and a distinct 64-character lowercase hex bearer")]
+    #[error("PRINTABLE_AGW_BEARER requires S3 and a 64-character lowercase hex bearer")]
     InvalidAgw,
+    #[error(
+        "PRINTABLE_AUTHENTIK_ISSUER, _JWKS_URL, _AUDIENCE and _ACTOR must be set together, with a valid key address"
+    )]
+    InvalidSignedToken,
     #[error("PRINTABLE_MCP_BEARER is required")]
     McpBearerMissing,
     #[error("PRINTABLE_MCP_BEARER must contain exactly 64 lowercase hexadecimal characters")]
     McpBearerInvalid,
     #[error(
-    #[error(
-        "PRINTABLE_AUTHENTIK_ISSUER, _JWKS_URL, _AUDIENCE and _ACTOR must be set together, with a valid key address"
-    )]
-    InvalidSignedToken,
         "PRINTABLE_ALLOWED_ORIGINS must list exact HTTP(S) origins without paths, credentials, or wildcards"
     )]
     AllowedOriginsInvalid,
@@ -172,7 +175,7 @@ pub enum SettingsError {
     #[error("PRINTABLE_BLENDER_WORKSPACE_ROOT requires PRINTABLE_WORKSPACE_ROOT")]
     BlenderWorkspaceRequiresWorkspace,
     #[error("{0} must be a positive integer")]
-    ScadConcurrencyNotPositive(&'static str),
+    NotPositive(&'static str),
     #[error("{0} must be an integer between 1 and 1000")]
     RenderJobQueueDepthOutOfRange(&'static str),
     #[error("{0} must be a positive integer")]
@@ -230,7 +233,7 @@ impl Settings {
         let s3 = crate::s3::Storage::configure(&get)?;
         let agw_bearer = nonempty(&get, "PRINTABLE_AGW_BEARER")
             .map(|value| {
-                if s3.is_none() || mcp_bearer.matches(&value) {
+                if s3.is_none() {
                     return Err(SettingsError::InvalidAgw);
                 }
                 BearerSecret::parse(value).map_err(|_| SettingsError::InvalidAgw)
@@ -255,7 +258,11 @@ impl Settings {
             recon: crate::recon::ReconClient::configure(&get)
                 .map_err(SettingsError::ReconInvalid)?,
             project_index: crate::projects::index::configure(&get)?,
-            scad_concurrency: scad_concurrency(&get)?,
+            scad_concurrency: positive(
+                &get,
+                "PRINTABLE_SCAD_CONCURRENCY",
+                DEFAULT_SCAD_CONCURRENCY,
+            )?,
             ffmpeg_bin: nonempty(&get, "FFMPEG_BIN")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("ffmpeg")),
@@ -268,6 +275,11 @@ impl Settings {
             mcp_bearer,
             agw_bearer,
             agw_signed_token: crate::identity::SignedTokenSettings::configure(&get)?,
+            max_concurrent_calls: positive(
+                &get,
+                "PRINTABLE_MAX_CONCURRENT_CALLS",
+                DEFAULT_MAX_CONCURRENT_CALLS,
+            )?,
             allowed_hosts: allowed_hosts(nonempty(&get, "PRINTABLE_ALLOWED_HOSTS")),
             allowed_origins: allowed_origins(nonempty(&get, "PRINTABLE_ALLOWED_ORIGINS"))?,
             download_base_url: download_base_url(nonempty(&get, "PRINTABLE_DOWNLOAD_BASE_URL"))?,
@@ -382,24 +394,19 @@ fn is_integer_literal(s: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// SCAD concurrency: absent uses the default; a configured value must be a
-/// positive integer.
-fn scad_concurrency(get: &impl Fn(&str) -> Option<String>) -> Result<usize, SettingsError> {
-    const KEY: &str = "PRINTABLE_SCAD_CONCURRENCY";
-    match nonempty(get, KEY) {
-        None => Ok(DEFAULT_SCAD_CONCURRENCY),
-        Some(raw) => {
-            let n: i64 = raw
-                .trim()
-                .parse()
-                .map_err(|_| SettingsError::ScadConcurrencyNotPositive(KEY))?;
-            if n >= 1 {
-                Ok(n as usize)
-            } else {
-                Err(SettingsError::ScadConcurrencyNotPositive(KEY))
-            }
-        }
-    }
+/// Absent uses the default; a configured value must be a positive integer.
+fn positive(
+    get: &impl Fn(&str) -> Option<String>,
+    key: &'static str,
+    default: usize,
+) -> Result<usize, SettingsError> {
+    nonempty(get, key).map_or(Ok(default), |raw| {
+        raw.trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|value| (1..=tokio::sync::Semaphore::MAX_PERMITS).contains(value))
+            .ok_or(SettingsError::NotPositive(key))
+    })
 }
 
 fn render_job_queue_depth(get: &impl Fn(&str) -> Option<String>) -> Result<usize, SettingsError> {
@@ -861,7 +868,7 @@ mod tests {
             Settings::from_lookup(lookup(&[("PRINTABLE_SCAD_CONCURRENCY", "0")])).unwrap_err();
         assert_eq!(
             err,
-            SettingsError::ScadConcurrencyNotPositive("PRINTABLE_SCAD_CONCURRENCY")
+            SettingsError::NotPositive("PRINTABLE_SCAD_CONCURRENCY")
         );
     }
 
