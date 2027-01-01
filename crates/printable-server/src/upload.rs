@@ -8,22 +8,25 @@
 //! arrives whole), and `write_commit` promotes the completed staging file into
 //! the workspace through the same atomic path as a server-generated artifact.
 //!
-//! Abandoned uploads are reclaimed lazily by an idle timeout; each upload's
-//! staging directory is removed when its registry entry is dropped. The registry
-//! is shared across all MCP sessions. Per-request chunks bound transport memory;
-//! streamed artifacts use the configured workspace storage budget.
+//! All open uploads share one leased staging directory, so an idle upload holds
+//! no file descriptor of its own. Each upload removes itself once it has been
+//! idle for the timeout; its staging file goes with its registry entry. The
+//! registry is shared across all MCP sessions. Per-request chunks bound
+//! transport memory; streamed artifacts use the configured workspace storage
+//! budget.
 
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 #[cfg(test)]
 use tempfile::TempDir;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::time::Instant;
 
-use printable_workspace::{ArtifactMeta, Workspace};
+use printable_workspace::{ArtifactMeta, ManagedScratch, Workspace};
 
 use crate::error::ToolError;
 use crate::tools::blocking;
@@ -34,11 +37,7 @@ use crate::tools::blocking;
 /// dispatch; larger artifacts are streamed as a sequence of these chunks.
 pub const CHUNK_MAX_DECODED: usize = 1024 * 1024;
 
-/// Largest number of uploads open at once, across all sessions. Bounds registry size.
-pub const MAX_CONCURRENT_UPLOADS: usize = 8;
-
-/// An upload with no `begin`/`chunk` activity for this long is reclaimable on the
-/// next `begin`. Its staging directory is removed when the entry is dropped.
+/// An upload with no `begin`, `chunk` or `commit` for this long is removed.
 const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// One upload's mutable state. Guarded by an async mutex so a client's chunks
@@ -52,8 +51,9 @@ struct UploadState {
     committed: bool,
 }
 
-/// One in-flight upload. Dropping it removes the staging directory (`_dir`),
-/// whether the upload was committed, superseded, or reclaimed by the timeout.
+/// One in-flight upload. Dropping it removes its staging file, whether the
+/// upload was committed or reclaimed by the timeout. The last open upload also
+/// releases the shared staging directory.
 ///
 /// `state` is `Arc`-wrapped so its guard can be taken *owned* and moved into the
 /// blocking append/commit job. `spawn_blocking` detaches: a guard held in the
@@ -62,11 +62,39 @@ struct UploadState {
 /// the job, the guard — and the append and `written` update it protects —
 /// release only when the job itself finishes.
 struct Upload {
-    _dir: printable_workspace::ManagedScratch,
-    staging: PathBuf,
-    target: String,
+    staged: StagedFile,
+    /// A file that holds the destination path, so open uploads take up disk
+    /// space and not memory.
+    target: StagedFile,
     overwrite: bool,
     state: Arc<AsyncMutex<UploadState>>,
+}
+
+/// One file in a staging directory that several files share, so that a file
+/// holds no descriptor of its own. Dropping it removes the file.
+pub(crate) struct StagedFile {
+    scratch: Arc<ManagedScratch>,
+    name: String,
+}
+
+impl StagedFile {
+    pub(crate) fn create(scratch: Arc<ManagedScratch>) -> Result<(Self, std::fs::File), ToolError> {
+        let name = random_hex_id()?;
+        let file = scratch.create_file(&name)?;
+        Ok((Self { scratch, name }, file))
+    }
+
+    pub(crate) fn path(&self) -> PathBuf {
+        self.scratch.path().join(&self.name)
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if let Err(error) = self.scratch.remove_file(&self.name) {
+            tracing::warn!(%error, "a staging file could not be removed");
+        }
+    }
 }
 
 /// Process-wide registry of chunked uploads. The outer mutex guards the map;
@@ -76,18 +104,20 @@ struct Upload {
 /// upload reaches that job — so a cancelled commit can never orphan the entry.
 pub struct UploadRegistry {
     uploads: Arc<Mutex<HashMap<String, Arc<Upload>>>>,
+    /// The staging directory shared by all open uploads, while there are any.
+    scratch: Arc<AsyncMutex<Weak<ManagedScratch>>>,
 }
 
 impl UploadRegistry {
     pub fn new() -> Self {
         Self {
             uploads: Arc::new(Mutex::new(HashMap::new())),
+            scratch: Arc::default(),
         }
     }
 
     /// Open a new upload for `target`, returning its opaque id. Rejects on an
-    /// unconfined server, reserved internal destinations, and a full
-    /// concurrent-upload registry (after reclaiming timed-out uploads).
+    /// unconfined server and reserved internal destinations.
     pub async fn begin(
         &self,
         workspace: &Arc<Workspace>,
@@ -97,57 +127,51 @@ impl UploadRegistry {
         // Validate every destination invariant before allocating staging or a
         // registry entry; commit repeats the checks against the final path.
         workspace.validate_public_mutation_path(&target)?;
-        // Free expired reservations before asking the workspace for capacity.
-        // In-use entries remain live; insertion below still rechecks the cap.
-        let registry = Arc::clone(&self.uploads);
-        blocking(move || {
-            let evicted = {
-                let mut map = registry.lock().expect("upload registry mutex poisoned");
-                collect_expired(&mut map, Instant::now())
-            };
-            drop(evicted);
-            Ok::<_, ToolError>(())
-        })
-        .await?;
-        // Create the staging dir + empty file off the async workers, before
-        // taking the registry lock (so the lock is never held across I/O).
         let workspace = Arc::clone(workspace);
-        let (dir, staging) = blocking(move || {
-            let dir = workspace.scratch(0, "chunked_upload")?;
-            let staging = dir.path().join("blob");
-            std::fs::File::create(&staging)?;
-            Ok::<_, ToolError>((dir, staging))
+        let mut shared = Arc::clone(&self.scratch).lock_owned().await;
+        // Create the staging file off the async workers. The upload owns it
+        // from the start, so a cancelled request leaves nothing behind.
+        let upload = blocking(move || {
+            let scratch = match shared.upgrade() {
+                Some(scratch) => scratch,
+                None => {
+                    let scratch = Arc::new(workspace.scratch(0, "chunked_upload")?);
+                    *shared = Arc::downgrade(&scratch);
+                    scratch
+                }
+            };
+            let (target_file, mut file) = StagedFile::create(Arc::clone(&scratch))?;
+            let (staged, _) = StagedFile::create(Arc::clone(&scratch))?;
+            {
+                // Released before a failed write removes the files, which
+                // takes the same lock.
+                let _storage = scratch.admit_growth(target.len() as u64)?;
+                file.write_all(target.as_bytes())?;
+            }
+            Ok::<_, ToolError>(Arc::new(Upload {
+                staged,
+                target: target_file,
+                overwrite,
+                state: Arc::new(AsyncMutex::new(UploadState {
+                    written: 0,
+                    last_activity: Instant::now(),
+                    committed: false,
+                })),
+            }))
         })
         .await?;
-
-        let upload = Arc::new(Upload {
-            _dir: dir,
-            staging,
-            target,
-            overwrite,
-            state: Arc::new(AsyncMutex::new(UploadState {
-                written: 0,
-                last_activity: Instant::now(),
-                committed: false,
-            })),
-        });
 
         let id = random_hex_id()?;
-        // Reclaim timed-out uploads, enforce the cap, and insert atomically. On a
-        // full registry the new `upload` (and any `evicted` entries) drop *after*
-        // the lock is released, so their staging-dir removals happen off-lock.
-        let evicted;
-        {
-            let mut map = self.uploads.lock().expect("upload registry mutex poisoned");
-            evicted = collect_expired(&mut map, Instant::now());
-            if map.len() >= MAX_CONCURRENT_UPLOADS {
-                drop(map);
-                drop(evicted);
-                return Err(ToolError::TooManyUploads(MAX_CONCURRENT_UPLOADS));
-            }
-            map.insert(id.clone(), upload);
-        }
-        drop(evicted);
+        let state = Arc::clone(&upload.state);
+        self.uploads
+            .lock()
+            .expect("upload registry mutex poisoned")
+            .insert(id.clone(), upload);
+        tokio::spawn(remove_when_idle(
+            Arc::downgrade(&self.uploads),
+            id.clone(),
+            state,
+        ));
         Ok(id)
     }
 
@@ -168,11 +192,11 @@ impl UploadRegistry {
         // release together only when the job finishes — a cancelled request
         // cannot orphan a half-applied append (see `Upload`).
         let guard = Arc::clone(&upload.state).lock_owned().await;
-        // Move the guard *and* `upload` (which owns the staging directory) into the
+        // Move the guard *and* `upload` (which owns the staging file) into the
         // blocking job, so the guard, the append, the `written` update, and the
-        // staging directory all release together only when the job finishes — a
+        // staging file all release together only when the job finishes — a
         // cancelled request can neither orphan a half-applied append nor drop the
-        // staging dir mid-write.
+        // staging file mid-write.
         blocking(move || {
             let mut state = guard;
             // A committed upload rejects further chunks: appending after the
@@ -190,9 +214,11 @@ impl UploadRegistry {
             // (write_all can write some bytes then fail), leaving the file longer
             // than `written`. Roll it back to the tracked length so it holds only
             // fully-appended chunks, then append this one.
-            truncate(&upload.staging, state.written)?;
-            let _storage = upload._dir.admit_growth(decoded.len() as u64)?;
-            append(&upload.staging, &decoded)?;
+            // A refused chunk can be retried, so it restarts the idle time too.
+            state.last_activity = Instant::now();
+            truncate(&upload.staged.path(), state.written)?;
+            let _storage = upload.staged.scratch.admit_growth(decoded.len() as u64)?;
+            append(&upload.staged.path(), &decoded)?;
             state.written = new_total;
             state.last_activity = Instant::now();
             Ok(new_total)
@@ -210,7 +236,7 @@ impl UploadRegistry {
         workspace: &Arc<Workspace>,
     ) -> Result<ArtifactMeta, ToolError> {
         // Clone the handle *without* removing the registry entry, so the entry —
-        // and the staging directory it owns — is retained until the commit actually
+        // and the staging file it owns — is retained until the commit actually
         // runs. If this future is cancelled while awaiting the per-upload lock or
         // the workspace permit below, the registry still holds the upload: the
         // staged data survives and the caller can retry. The entry is dropped only
@@ -231,9 +257,13 @@ impl UploadRegistry {
             }
             // Discard any bytes a prior append left after erroring mid-write, so
             // the committed artifact contains only complete chunks.
-            truncate(&upload.staging, state.written)?;
-            let meta =
-                ws.commit_generated_artifact(&upload.target, &upload.staging, upload.overwrite)?;
+            truncate(&upload.staged.path(), state.written)?;
+            let target = std::fs::read_to_string(upload.target.path())?;
+            let committed =
+                ws.commit_generated_artifact(&target, &upload.staged.path(), upload.overwrite);
+            // A failed commit can be retried for the full idle time.
+            state.last_activity = Instant::now();
+            let meta = committed?;
             // On success only: fence any racing chunk and drop the registry entry,
             // atomically with the commit in this detached job. On failure the entry
             // is kept so the caller can retry.
@@ -243,7 +273,7 @@ impl UploadRegistry {
                 .expect("upload registry mutex poisoned")
                 .remove(&id);
             Ok(meta)
-            // `upload` (and its TempDir) drops here, after the source is read.
+            // `upload` (and its staging file) drops here, after the source is read.
         })
         .await
     }
@@ -265,35 +295,44 @@ impl Default for UploadRegistry {
     }
 }
 
-/// Remove uploads idle since before `now - UPLOAD_IDLE_TIMEOUT`, returning their
-/// entries so their staging directories are dropped by the caller *after* the
-/// lock is released. An upload another task is operating on — one with a chunk in
-/// flight, or one just cloned from the map — is kept. `now` is a parameter so the
-/// timeout is testable without waiting.
-fn collect_expired(map: &mut HashMap<String, Arc<Upload>>, now: Instant) -> Vec<Arc<Upload>> {
-    let expired: Vec<String> = map
-        .iter()
-        .filter(|(_, up)| {
-            // Never evict an upload another task holds. A concurrent chunk/commit
-            // clones the Arc under this same map lock before it takes the state
-            // lock, so `strong_count > 1` means an operation is in flight (its
-            // state may still be unlocked, in the window before it locks) —
-            // evicting it would let that op append to or commit a detached entry
-            // whose bytes are then dropped. Only a truly abandoned entry (the map
-            // its sole owner) is reclaimable.
-            if Arc::strong_count(up) > 1 {
-                return false;
+/// Remove the upload `id` once it has been idle for the timeout. Ends when the
+/// upload is committed or the registry is gone.
+async fn remove_when_idle(
+    uploads: Weak<Mutex<HashMap<String, Arc<Upload>>>>,
+    id: String,
+    state: Arc<AsyncMutex<UploadState>>,
+) {
+    loop {
+        // Waits for a running chunk or commit, which holds this lock.
+        let guard = state.lock().await;
+        let deadline = guard.last_activity + UPLOAD_IDLE_TIMEOUT;
+        if Instant::now() < deadline {
+            drop(guard);
+            tokio::time::sleep_until(deadline).await;
+            continue;
+        }
+        let Some(uploads) = uploads.upgrade() else {
+            return;
+        };
+        let expired = {
+            let mut map = uploads.lock().expect("upload registry mutex poisoned");
+            match map.get(&id) {
+                None => return,
+                // A chunk or commit has looked the upload up and waits for its
+                // state lock. Removing it now would lose that request's bytes.
+                Some(upload) if Arc::strong_count(upload) > 1 => None,
+                Some(_) => map.remove(&id),
             }
-            match up.state.try_lock() {
-                Ok(state) => {
-                    now.saturating_duration_since(state.last_activity) >= UPLOAD_IDLE_TIMEOUT
-                }
-                Err(_) => false,
-            }
-        })
-        .map(|(id, _)| id.clone())
-        .collect();
-    expired.iter().filter_map(|id| map.remove(id)).collect()
+        };
+        drop(guard);
+        if let Some(upload) = expired {
+            // Dropping the upload deletes its staging file.
+            let _ = tokio::task::spawn_blocking(move || drop(upload)).await;
+            return;
+        }
+        drop(uploads);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
 
 /// Append bytes to the staging file (`O_APPEND`). Durability is deferred to
@@ -363,97 +402,94 @@ mod tests {
         assert_eq!(registry.get(&id).unwrap().state.lock().await.written, 8);
     }
 
-    fn staged_upload(workspace: &Workspace, last_activity: Instant) -> Arc<Upload> {
-        let dir = workspace.scratch(0, "test_upload").unwrap();
-        let staging = dir.path().join("blob");
-        std::fs::File::create(&staging).expect("touch staging file");
-        Arc::new(Upload {
-            _dir: dir,
-            staging,
-            target: "x.stl".to_string(),
-            overwrite: false,
-            state: Arc::new(AsyncMutex::new(UploadState {
-                written: 0,
-                last_activity,
-                committed: false,
-            })),
-        })
-    }
-
-    #[test]
-    fn collect_expired_evicts_idle_uploads_and_keeps_fresh_ones() {
-        // Anchor both uploads at `base`, then evaluate the GC at a `now` far
-        // enough ahead that only the older one is past the idle timeout. An
-        // injected `now` keeps the test independent of machine uptime.
-        let base = Instant::now();
-        let now = base + UPLOAD_IDLE_TIMEOUT + Duration::from_secs(1);
-
-        let mut map = HashMap::new();
-        let root = TempDir::new().unwrap();
-        let ws = Workspace::open(Some(root.path()), None).unwrap();
-        map.insert("stale".to_string(), staged_upload(&ws, base));
-        map.insert("fresh".to_string(), staged_upload(&ws, now));
-
-        let evicted = collect_expired(&mut map, now);
-
-        assert_eq!(evicted.len(), 1, "exactly the idle upload is evicted");
-        assert!(map.contains_key("fresh"), "a just-active upload is kept");
-        assert!(!map.contains_key("stale"), "an idle upload is removed");
-    }
-
-    #[test]
-    fn collect_expired_keeps_an_idle_upload_an_operation_still_holds() {
-        // An upload past the idle timeout but with an outstanding Arc clone (a
-        // chunk/commit that cloned it before locking) must not be reclaimed —
-        // otherwise that operation would append to or commit a detached entry
-        // whose bytes are then dropped.
-        let base = Instant::now();
-        let now = base + UPLOAD_IDLE_TIMEOUT + Duration::from_secs(1);
-
-        let mut map = HashMap::new();
-        let root = TempDir::new().unwrap();
-        let ws = Workspace::open(Some(root.path()), None).unwrap();
-        map.insert("in_use".to_string(), staged_upload(&ws, base));
-        // Simulate an in-flight operation holding the upload.
-        let _in_flight = Arc::clone(map.get("in_use").expect("present"));
-
-        let evicted = collect_expired(&mut map, now);
-
-        assert!(evicted.is_empty(), "an in-use idle upload is not evicted");
-        assert!(map.contains_key("in_use"), "the in-use upload is kept");
+    fn open_uploads(registry: &UploadRegistry) -> usize {
+        registry.uploads.lock().unwrap().len()
     }
 
     #[tokio::test]
-    async fn expired_upload_releases_its_budget_before_new_admission() {
+    async fn open_uploads_share_one_lease_that_ends_with_the_last_upload() {
         let root = TempDir::new().unwrap();
         let ws = Arc::new(Workspace::open(Some(root.path()), None).unwrap());
-        ws.configure_storage_budget(Some(5000)).unwrap();
         let registry = UploadRegistry::new();
-        let first = registry
-            .begin(&ws, "first.stl".into(), false)
-            .await
-            .unwrap();
-        assert!(
-            registry
-                .begin(&ws, "second.stl".into(), false)
-                .await
-                .is_err()
-        );
-        {
-            let upload = registry.get(&first).unwrap();
-            upload.state.lock().await.last_activity =
-                Instant::now() - UPLOAD_IDLE_TIMEOUT - Duration::from_secs(1);
+        let mut ids = Vec::new();
+        for n in 0..50 {
+            ids.push(
+                registry
+                    .begin(&ws, format!("{n}.stl"), false)
+                    .await
+                    .unwrap(),
+            );
         }
-        let second = registry
-            .begin(&ws, "second.stl".into(), false)
+        // One leased directory holds the descriptors for all of them.
+        assert_eq!(ws.cleanup_preview().unwrap().len(), 1);
+        assert_eq!(ws.cleanup_preview().unwrap()[0].state, "protected");
+        for (n, id) in ids.iter().enumerate() {
+            registry
+                .chunk(id, n.to_string().into_bytes())
+                .await
+                .unwrap();
+        }
+        for (n, id) in ids.iter().enumerate() {
+            registry.commit(id, &ws).await.unwrap();
+            assert_eq!(
+                ws.read_artifact(&format!("{n}.stl")).unwrap().1,
+                n.to_string().into_bytes()
+            );
+        }
+        assert!(ws.cleanup_preview().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_upload_is_removed_without_another_upload_starting() {
+        let root = TempDir::new().unwrap();
+        let ws = Arc::new(Workspace::open(Some(root.path()), None).unwrap());
+        let registry = UploadRegistry::new();
+        let id = registry.begin(&ws, "idle.stl".into(), false).await.unwrap();
+        tokio::time::sleep(UPLOAD_IDLE_TIMEOUT - Duration::from_secs(10)).await;
+        registry.chunk(&id, b"model".to_vec()).await.unwrap();
+        // The chunk restarts the idle time.
+        tokio::time::sleep(UPLOAD_IDLE_TIMEOUT - Duration::from_secs(10)).await;
+        assert_eq!(open_uploads(&registry), 1);
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert_eq!(open_uploads(&registry), 0);
+        assert!(matches!(
+            registry.chunk(&id, b"late".to_vec()).await,
+            Err(ToolError::UploadNotFound)
+        ));
+        assert!(ws.cleanup_preview().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_commit_near_the_deadline_can_still_be_retried() {
+        let root = TempDir::new().unwrap();
+        let ws = Arc::new(Workspace::open(Some(root.path()), None).unwrap());
+        ws.write_artifact("taken.stl", b"existing", false).unwrap();
+        let registry = UploadRegistry::new();
+        let id = registry
+            .begin(&ws, "taken.stl".into(), false)
             .await
             .unwrap();
-        assert!(registry.get(&first).is_err());
-        assert!(registry.get(&second).is_ok());
-        assert_eq!(ws.cleanup_preview().unwrap().len(), 1);
-        registry.chunk(&second, b"model".to_vec()).await.unwrap();
-        registry.commit(&second, &ws).await.unwrap();
-        assert_eq!(ws.read_artifact("second.stl").unwrap().1, b"model");
+        registry.chunk(&id, b"model".to_vec()).await.unwrap();
+        tokio::time::sleep(UPLOAD_IDLE_TIMEOUT - Duration::from_secs(10)).await;
+        assert!(registry.commit(&id, &ws).await.is_err());
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        std::fs::remove_file(root.path().join("taken.stl")).unwrap();
+        registry.commit(&id, &ws).await.unwrap();
+        assert_eq!(ws.read_artifact("taken.stl").unwrap().1, b"model");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_upload_that_a_request_still_holds_is_kept() {
+        let root = TempDir::new().unwrap();
+        let ws = Arc::new(Workspace::open(Some(root.path()), None).unwrap());
+        let registry = UploadRegistry::new();
+        let id = registry.begin(&ws, "held.stl".into(), false).await.unwrap();
+        let held = registry.get(&id).unwrap();
+        tokio::time::sleep(UPLOAD_IDLE_TIMEOUT * 2).await;
+        assert_eq!(open_uploads(&registry), 1);
+        drop(held);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(open_uploads(&registry), 0);
     }
 
     #[tokio::test]
@@ -474,6 +510,20 @@ mod tests {
             reg.uploads.lock().expect("upload registry").is_empty(),
             "rejected destination must not consume registry capacity"
         );
+    }
+
+    #[tokio::test]
+    async fn an_open_upload_keeps_its_target_on_disk() {
+        let dir = TempDir::new().unwrap();
+        let ws = Arc::new(Workspace::open(Some(dir.path()), None).unwrap());
+        let reg = UploadRegistry::new();
+        let id = reg.begin(&ws, "new/part.stl".into(), false).await.unwrap();
+        let target = reg.get(&id).unwrap().target.path();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new/part.stl");
+        reg.chunk(&id, b"model".to_vec()).await.unwrap();
+        reg.commit(&id, &ws).await.unwrap();
+        assert_eq!(ws.read_artifact("new/part.stl").unwrap().1, b"model");
+        assert!(!target.exists());
     }
 
     #[tokio::test]
@@ -586,7 +636,7 @@ mod tests {
         // bytes are in the staging file but not reflected in `written`.
         let staging = {
             let map = reg.uploads.lock().expect("map");
-            map.get(&id).expect("upload present").staging.clone()
+            map.get(&id).expect("upload present").staged.path()
         };
         append(&staging, b"XX").expect("inject stray bytes");
 

@@ -73,7 +73,9 @@ async fn read<T: serde::de::DeserializeOwned>(
 ) -> Result<T, LibraryError> {
     let token = client.required_token(SITE)?;
     let request = client.api_get(url).bearer_auth(token.expose());
-    client.json(SITE, request, true, "API request").await
+    client
+        .json(SITE, request, Some(&token), "API request")
+        .await
 }
 
 pub(crate) async fn search(

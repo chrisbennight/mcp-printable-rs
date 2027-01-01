@@ -94,8 +94,8 @@ acceptance supplies its printer and setup details.
 Reads retry one transient failure. Mutations are sent once. Transport failure or
 an invalid success response after sending a mutation returns
 `printer_outcome_unknown`; inspect the actual backend state before further action.
-Recognized rejections return `printer_rejected` with bounded typed diagnostic
-details, not the raw response. Telemetry refresh confirms a request, not receipt
+Recognized rejections return `printer_rejected` with Bambuddy's own reason
+and typed details. Telemetry refresh confirms a request, not receipt
 of fresh device observations. Clearing diagnostic errors does not acknowledge
 physical bed clearance.
 

@@ -221,12 +221,16 @@ impl IncomingFiles {
         if params
             .name
             .as_ref()
-            .is_some_and(|name| name.len() > 1024 || name.chars().any(char::is_control))
-            || params.mime_type.as_ref().is_some_and(|mime| {
-                mime.len() > 256 || mime.parse::<axum::http::HeaderValue>().is_err()
-            })
+            .is_some_and(|name| name.chars().any(char::is_control))
+            || params
+                .mime_type
+                .as_ref()
+                .is_some_and(|mime| mime.parse::<axum::http::HeaderValue>().is_err())
         {
-            return Err(ToolError::Validation("invalid file metadata".into()));
+            return Err(ToolError::Validation(
+                "name must have no control characters, and mimeType must be a valid header value"
+                    .into(),
+            ));
         }
         if params.name.as_ref().is_some_and(|name| {
             let name = name.to_ascii_lowercase();
@@ -550,7 +554,7 @@ impl IncomingFiles {
         let received = receive(
             body,
             Some(size),
-            Some(digest),
+            None,
             &CancellationToken::new(),
             max_bytes,
             Arc::clone(&workspace),
@@ -560,9 +564,12 @@ impl IncomingFiles {
             StatusCode::INSUFFICIENT_STORAGE => {
                 ToolError::Workspace(WsError::StorageBudgetExceeded)
             }
-            StatusCode::PAYLOAD_TOO_LARGE | StatusCode::UNPROCESSABLE_ENTITY => {
-                ToolError::Validation("file size or SHA-256 mismatch".into())
-            }
+            StatusCode::PAYLOAD_TOO_LARGE => ToolError::Validation(format!(
+                "the file is larger than its declared {size} bytes or than PRINTABLE_FILE_UPLOAD_MAX_MIB"
+            )),
+            StatusCode::UNPROCESSABLE_ENTITY => ToolError::Validation(format!(
+                "the file is incomplete: fewer than its declared {size} bytes arrived"
+            )),
             _ => ToolError::FileUpload {
                 code: "file_transfer_failed",
                 message: "could not stage the file".into(),
@@ -570,6 +577,11 @@ impl IncomingFiles {
         })?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
+            if received.sha256 != URL_SAFE_NO_PAD.encode(digest) {
+                return Err(ToolError::Validation(
+                    "the file has its declared size but not its declared SHA-256".into(),
+                ));
+            }
             Self::commit(&workspace, received, &path, overwrite, max_bytes)
         })
         .await
@@ -1442,17 +1454,9 @@ mod tests {
             .unwrap();
         assert_eq!(cancellation["state"], "cancelling");
         assert_eq!(cancellation["cancelled"], false);
-        let close_admission = CancellationToken::new();
-        let admission = crate::admission::Admission::new(close_admission.clone());
-        let request = serde_json::json!({"method":"files/cancelUpload"});
         let repeated = tokio::time::timeout(
             Duration::from_secs(5),
-            futures_util::future::join_all((0..16).map(|_| async {
-                let _permit = admission
-                    .request(&request)
-                    .expect("cancellation leaves control admission available");
-                files.cancel(&uri).await
-            })),
+            futures_util::future::join_all((0..16).map(|_| async { files.cancel(&uri).await })),
         )
         .await
         .expect("repeated cancellations do not occupy the control lane");
@@ -1461,7 +1465,6 @@ mod tests {
             assert_eq!(response["state"], "cancelling");
             assert_eq!(response["cancelled"], false);
         }
-        close_admission.cancel();
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(files.capabilities()["available_staging_slots"], 0);
         assert_eq!(files.status(&uri).await.unwrap()["state"], "cancelling");

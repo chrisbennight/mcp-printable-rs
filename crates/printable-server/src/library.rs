@@ -20,14 +20,12 @@ use sha2::{Digest, Sha256};
 
 use tokio::sync::Semaphore;
 
-use crate::{config::SettingsError, error::ToolError};
+use crate::{config::SettingsError, error::ToolError, upload::StagedFile};
 
 const SITES_SETTING: &str = "PRINTABLE_LIBRARY_SITES";
 const THINGIVERSE_TOKEN_SETTING: &str = "PRINTABLE_THINGIVERSE_TOKEN";
 /// Library requests served at once, so a busy agent cannot flood a site.
 const CONCURRENT_REQUESTS: usize = 2;
-/// Files one download request may save.
-const MAXIMUM_FILES: usize = 50;
 pub(crate) const MANIFEST: &str = "source.json";
 const MAXIMUM_STEM_CHARACTERS: usize = 100;
 /// The longest file or directory name Linux file systems accept.
@@ -333,10 +331,10 @@ impl LibraryService {
             .into_iter()
             .filter(|id| seen.insert(id.clone()))
             .collect();
-        if file_ids.is_empty() || file_ids.len() > MAXIMUM_FILES {
-            return Err(ToolError::Validation(format!(
-                "files must list 1 to {MAXIMUM_FILES} file_id values from get"
-            )));
+        if file_ids.is_empty() {
+            return Err(ToolError::Validation(
+                "files must list at least one file_id from get".into(),
+            ));
         }
         let directory = params
             .directory
@@ -350,14 +348,14 @@ impl LibraryService {
                 "directory components must be at most {MAXIMUM_COMPONENT_BYTES} bytes without control characters"
             )));
         }
-        let resolve = |name: &str| {
-            crate::projects::resolve(
-                workspace,
-                &params.project_id,
-                &format!("{directory}/{name}"),
-            )
-        };
-        let manifest_path = resolve(MANIFEST)?;
+        let manifest_path = crate::projects::resolve(
+            workspace,
+            &params.project_id,
+            &format!("{directory}/{MANIFEST}"),
+        )?;
+        // Every file goes in the record's folder. That folder is kept once;
+        // a file's full path is built only when it is needed.
+        let folder = &manifest_path[..manifest_path.len() - MANIFEST.len()];
         if !self.downloads_available(site) {
             return Err(LibraryError::CredentialsRequired { site }.into());
         }
@@ -369,16 +367,17 @@ impl LibraryService {
         for file_id in &file_ids {
             let file = detail.download_file(file_id)?;
             let name = unique_name(local_name(&file.name)?, file_id, &mut names);
-            plan.push((file, resolve(&name)?));
+            plan.push((file, name));
         }
         // Only an absent destination is free. Any other answer, such as a
         // path through an existing file, means the commit cannot succeed.
-        for path in plan
+        for name in plan
             .iter()
-            .map(|(_, path)| path)
-            .chain(std::iter::once(&manifest_path))
+            .map(|(_, name)| name.as_str())
+            .chain(std::iter::once(MANIFEST))
         {
-            match workspace.stat_artifact(path) {
+            let path = format!("{folder}{name}");
+            match workspace.stat_artifact(&path) {
                 Err(printable_workspace::WsError::NotFound(_)) => {}
                 Err(error) => return Err(error.into()),
                 Ok(_) if params.overwrite => {}
@@ -401,7 +400,12 @@ impl LibraryService {
         // Receive every file before committing any, so a failed transfer
         // leaves the project unchanged.
         let mut staged = Vec::with_capacity(plan.len());
-        for (file, path) in plan {
+        let owner = Arc::clone(workspace);
+        let scratch = tokio::task::spawn_blocking(move || owner.scratch(0, "library_download"))
+            .await
+            .map_err(|error| ToolError::Io(std::io::Error::other(error)))??;
+        let scratch = Arc::new(scratch);
+        for (file, name) in plan {
             let stream = match self
                 .client
                 .open_file(&detail, &file.file_id, max_file_bytes)
@@ -459,15 +463,12 @@ impl LibraryService {
                 }
                 result => result?,
             };
-            staged.push((
-                file,
-                path,
-                receive(workspace, stream, max_file_bytes).await?,
-            ));
+            staged.push((file, name, receive(&scratch, stream, max_file_bytes).await?));
         }
 
         let mut saved = Vec::with_capacity(staged.len());
-        for (file, path, received) in staged {
+        for (file, name, received) in staged {
+            let path = format!("{folder}{name}");
             let workspace_for_commit = Arc::clone(workspace);
             let overwrite = params.overwrite;
             let attempted = path.clone();
@@ -475,7 +476,7 @@ impl LibraryService {
                 workspace_for_commit
                     .commit_generated_artifact_bounded(
                         &path,
-                        &received.path,
+                        &received.staged.path(),
                         overwrite,
                         max_file_bytes,
                     )
@@ -571,35 +572,34 @@ fn incomplete(
 }
 
 struct Received {
-    path: std::path::PathBuf,
-    sha256: String,
     /// Keeps the received bytes, and their storage charge, until commit.
-    _scratch: Arc<ManagedScratch>,
+    staged: StagedFile,
+    sha256: String,
 }
 
 /// Bytes written to scratch space per storage admission.
 const WRITE_BLOCK_BYTES: usize = 1024 * 1024;
 
-/// Stream one file into managed scratch space and hash it. A declared size is
-/// reserved up front; otherwise each block is admitted against the workspace
-/// budget as it is written, so the charge follows what actually arrives.
+/// Stream one file into the download's staging directory and hash it. A
+/// declared size that does not fit the workspace budget is refused up front.
+/// Each block is admitted against the budget as it is written, so the charge
+/// follows what actually arrives.
 async fn receive(
-    workspace: &Arc<Workspace>,
+    scratch: &Arc<ManagedScratch>,
     mut stream: FileStream,
     max_file_bytes: u64,
 ) -> Result<Received, ToolError> {
     let declared = stream
         .declared_size()
         .filter(|size| *size <= max_file_bytes);
-    let staging = Arc::clone(workspace);
-    let (scratch, file) = tokio::task::spawn_blocking(move || {
-        let scratch = staging.scratch(declared.unwrap_or(0), "library_download")?;
-        let file = tempfile::NamedTempFile::new_in(scratch.path())?;
-        Ok::<_, ToolError>((Arc::new(scratch), file))
+    let owner = Arc::clone(scratch);
+    let (staged, file) = tokio::task::spawn_blocking(move || {
+        drop(owner.admit_growth(declared.unwrap_or(0))?);
+        StagedFile::create(owner)
     })
     .await
     .map_err(|error| ToolError::Io(std::io::Error::other(error)))??;
-    let mut writer = Some(file.reopen()?);
+    let mut writer = Some(file);
     let mut digest = Sha256::new();
     let mut block = Vec::with_capacity(WRITE_BLOCK_BYTES);
     let mut finished = false;
@@ -614,13 +614,12 @@ async fn receive(
             }
             None => finished = true,
         }
-        let owner = Arc::clone(&scratch);
+        let owner = Arc::clone(scratch);
         let mut file = writer.take().expect("writer returned after each block");
         let pending = std::mem::replace(&mut block, Vec::with_capacity(WRITE_BLOCK_BYTES));
-        let admit = declared.is_none();
         writer = Some(
             tokio::task::spawn_blocking(move || {
-                let _admission = if admit && !pending.is_empty() {
+                let _admission = if !pending.is_empty() {
                     owner.admit_growth(pending.len() as u64)?
                 } else {
                     None
@@ -643,15 +642,7 @@ async fn receive(
             let _ = write!(hex, "{byte:02x}");
             hex
         });
-    let path = file
-        .into_temp_path()
-        .keep()
-        .map_err(|error| ToolError::Io(error.error))?;
-    Ok(Received {
-        path,
-        sha256,
-        _scratch: scratch,
-    })
+    Ok(Received { staged, sha256 })
 }
 
 /// A safe local file name for a site's file name: the final path component,

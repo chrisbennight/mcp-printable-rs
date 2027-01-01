@@ -7,7 +7,9 @@ use url::Url;
 
 use crate::{
     FileKind, LibraryError, License, ModelDetail, ModelSummary, RemoteFile, SearchPage,
-    SearchQuery, SearchSort, Site, client::Client, text, wire,
+    SearchQuery, SearchSort, Site,
+    client::{Client, first_reason},
+    text, wire,
 };
 
 const SITE: Site = Site::Printables;
@@ -168,9 +170,7 @@ async fn query<T: serde::de::DeserializeOwned>(
     if let Some(token) = token {
         request = request.bearer_auth(token.expose());
     }
-    let response: Response<T> = client
-        .json(SITE, request, token.is_some(), "GraphQL request")
-        .await?;
+    let response: Response<T> = client.json(SITE, request, token, "GraphQL request").await?;
     let turnstile = response
         .errors
         .iter()
@@ -183,18 +183,15 @@ async fn query<T: serde::de::DeserializeOwned>(
             LibraryError::CredentialsRequired { site: SITE }
         });
     }
-    let error = response
-        .errors
-        .iter()
-        .filter_map(|error| error.message.as_deref())
-        .map(|message| text::bounded(message, text::REASON_TEXT))
-        .find(|message| !message.is_empty());
+    let error = first_reason(
+        response
+            .errors
+            .iter()
+            .filter_map(|error| error.message.as_deref()),
+        token,
+    );
     let Some(data) = response.data else {
         return Err(match error {
-            Some(_) if token.is_some() => LibraryError::RequestRejected {
-                site: SITE,
-                reason: "authenticated GraphQL request was rejected".into(),
-            },
             Some(reason) => LibraryError::RequestRejected { site: SITE, reason },
             None => LibraryError::IncompatibleResponse { site: SITE },
         });
@@ -345,14 +342,7 @@ pub(crate) async fn file_url(
     {
         return Err(turnstile_error());
     }
-    let refusal = if token.is_some() && answer.error.is_some() {
-        LibraryError::Forbidden {
-            site: SITE,
-            reason: NO_LINK.into(),
-        }
-    } else {
-        answer.refusal(LibraryError::IncompatibleResponse { site: SITE })
-    };
+    let refusal = answer.refusal(LibraryError::IncompatibleResponse { site: SITE });
     let link = answer.data.get_download_link.ok_or(refusal)?;
     let refused = |errors: &[LinkError]| {
         let turnstile = errors
@@ -362,18 +352,14 @@ pub(crate) async fn file_url(
         if turnstile {
             return turnstile_error();
         }
-        // Suppress upstream error text on authenticated calls so an echoed
-        // bearer token cannot reach callers.
-        let reason = if token.is_some() {
-            NO_LINK.into()
-        } else {
+        let reason = first_reason(
             errors
                 .iter()
                 .flat_map(|error| &error.messages)
-                .map(|message| text::bounded(message, text::REASON_TEXT))
-                .find(|message| !message.is_empty())
-                .unwrap_or_else(|| NO_LINK.into())
-        };
+                .map(String::as_str),
+            token.as_ref(),
+        )
+        .unwrap_or_else(|| NO_LINK.into());
         LibraryError::Forbidden { site: SITE, reason }
     };
     if !link.ok {

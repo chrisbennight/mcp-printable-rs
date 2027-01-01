@@ -1027,7 +1027,7 @@ mod tests {
                 code: "geometry_worker_failed",
                 message: "the isolated worker could not complete the analysis".into(),
             },
-            ToolError::Printer(bambuddy_api::ApiError::AmbiguousOutcome),
+            ToolError::Printer(bambuddy_api::ApiError::AmbiguousOutcome("HTTP 500".into())),
         ];
         let available = crate::tools::workflows::Availability {
             head: true,
@@ -1154,14 +1154,14 @@ mod tests {
         ("photo_read", 847, 0),
         ("library", 1_583, 0),
         ("library_read", 1_335, 0),
-        ("artifact", 5_855, 0),
+        ("artifact", 6_009, 0),
         ("artifact_read", 2_273, 0),
     ];
     /// Characters in one tool's description.
     const DESCRIPTION_BUDGET: usize = 600;
     /// Bytes of every advertised tool entry together: names, descriptions,
     /// annotations and schemas.
-    const CATALOG_BUDGET: usize = 212_176;
+    const CATALOG_BUDGET: usize = 212_330;
 
     #[test]
     fn advertised_contracts_stay_within_their_size_budgets() {

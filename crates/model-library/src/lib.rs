@@ -3,7 +3,7 @@
 //! Each site is reached only at its fixed API origin. A download follows at
 //! most [`MAXIMUM_REDIRECTS`] redirects, and every hop must stay on the site's
 //! allowed file hosts over HTTPS. Access tokens are sent only to the site's API
-//! origin, never to file hosts. Raw upstream bodies are discarded from errors.
+//! origin, never to file hosts. Errors carry the site's own reason.
 
 mod bambu;
 mod client;
@@ -93,8 +93,8 @@ pub enum LibraryError {
     Challenged { site: Site },
     #[error("{site} is limiting request rates; wait before trying again")]
     RateLimited { site: Site },
-    #[error("{site} is temporarily unavailable")]
-    Unavailable { site: Site },
+    #[error("{site} is temporarily unavailable: {reason}")]
+    Unavailable { site: Site, reason: String },
     #[error("{site} returned a response this client does not understand")]
     IncompatibleResponse { site: Site },
     #[error("{site} {detail}")]

@@ -67,8 +67,8 @@ prints; never invoke it just to clear a software flag. Resume may cause motion.
 A delivered mutation can have an unknown outcome. Inspect the printer and job
 before deciding whether another action is needed; do not automatically replay
 start, upload, stage or control calls after transport uncertainty. Read requests
-may retry one transient failure. Typed backend rejections preserve bounded,
-sanitized diagnostic details without exposing raw response bodies.
+may retry one transient failure. Typed backend rejections carry Bambuddy's
+own reason.
 
 `FAILED` records a previous-job outcome and can remain valid when a replacement
 is allowed by Bambuddy's dispatch checks. Do not wait for a fabricated transition

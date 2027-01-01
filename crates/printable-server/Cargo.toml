@@ -70,6 +70,7 @@ libc = "=0.2.189"
 sha2 = "=0.11.0"
 # Constant-time comparison for the single long-lived gateway credential.
 subtle = "=2.6.1"
+jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs"] }
 # Clears Bambu Lab sign-in secrets from memory when they are dropped.
 zeroize = "1.9"
 # Store project bundles without encryption. Deflate reads plate thumbnails and

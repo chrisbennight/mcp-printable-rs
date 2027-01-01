@@ -74,7 +74,7 @@ impl Client {
                 action,
                 job_id,
             } => {
-                let response=self.http.post(self.endpoint(&[&id,"hms","execute-action"])?).header("X-API-Key",self.api_key.0.as_str()).json(&serde_json::json!({"print_error":full_code,"action":action,"job_id":job_id})).send().await.map_err(|_|ApiError::AmbiguousOutcome)?;
+                let response=self.http.post(self.endpoint(&[&id,"hms","execute-action"])?).header("X-API-Key",self.api_key.0.as_str()).json(&serde_json::json!({"print_error":full_code,"action":action,"job_id":job_id})).send().await.map_err(|error| ApiError::AmbiguousOutcome(crate::connection(error)))?;
                 return self.decode_response(response, true).await;
             }
         };
@@ -96,21 +96,18 @@ mod tests {
     #[tokio::test]
     async fn refresh_and_recovery_report_rejection_or_uncertainty_without_retry() {
         for (status, body, expected) in [
-            (500, json!({}), ApiError::AmbiguousOutcome),
+            (500, json!({}), "the mutation outcome is unknown"),
             (
                 200,
                 json!({"unexpected":"receipt"}),
-                ApiError::AmbiguousOutcome,
+                "the mutation outcome is unknown",
             ),
-            (403, json!({}), ApiError::Forbidden),
-            (404, json!({}), ApiError::NotFound),
+            (403, json!({}), "denied the operation: HTTP 403"),
+            (404, json!({}), "was not found: HTTP 404"),
             (
                 400,
                 json!({"detail":"Printer not connected"}),
-                ApiError::Rejected(Box::new(crate::rejection::Rejection::decode(
-                    400,
-                    br#"{"detail":"Printer not connected"}"#,
-                ))),
+                "rejected the operation: Printer not connected",
             ),
         ] {
             let server = MockServer::start().await;
@@ -128,14 +125,14 @@ mod tests {
                 Duration::from_secs(1),
             )
             .unwrap();
-            assert_eq!(client.refresh_status(1).await.unwrap_err(), expected);
-            assert_eq!(
-                client
-                    .printer_command(1, &PrinterCommand::ClearErrors)
-                    .await
-                    .unwrap_err(),
-                expected
-            );
+            let refreshed = client.refresh_status(1).await.unwrap_err().to_string();
+            assert!(refreshed.contains(expected), "{refreshed}");
+            let cleared = client
+                .printer_command(1, &PrinterCommand::ClearErrors)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(cleared.contains(expected), "{cleared}");
             server.verify().await;
         }
     }
