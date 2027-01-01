@@ -9,7 +9,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use axum::{
     Json, Router,
-    body::{Body, to_bytes},
+    body::Body,
     extract::{Request, State},
     http::{Method, StatusCode, header},
     middleware::{self, Next},
@@ -28,10 +28,11 @@ use printable_blender::{BlenderClient, ClientOptions};
 use printable_workspace::Workspace;
 
 use crate::{
-    admission::{Admission, retain_response},
-    config::{BearerSecret, Settings},
+    admission::{Admission, is_work, retain_response},
+    config::Settings,
     file_transfer,
     health::HealthResponse,
+    identity::{CallerAuth, authenticate},
     mcp::PrintableServer,
     upload::CHUNK_MAX_DECODED,
 };
@@ -125,8 +126,12 @@ pub fn build_routers(settings: &Settings, cancel: CancellationToken) -> anyhow::
         Arc::clone(recon).watch(cancel.child_token());
     }
 
-    let admission = Admission::new(cancel.child_token());
-    let transport = |server: PrintableServer, bearer: BearerSecret, agw: bool| {
+    let admission = Admission::new(
+        cancel.child_token(),
+        settings.max_concurrent_calls,
+        settings.request_memory_mib,
+    );
+    let transport = |server: PrintableServer, auth: CallerAuth, agw: bool| {
         let server = server.with_gateway(agw);
         let mcp_service = StreamableHttpService::new(
             move || Ok(server.clone()),
@@ -138,18 +143,15 @@ pub fn build_routers(settings: &Settings, cancel: CancellationToken) -> anyhow::
                 .with_allowed_hosts(settings.allowed_hosts.clone()),
         );
 
-        // Admission bounds body readers, retained tool work, and subscriptions
-        // separately. Health routes stay outside those lanes, and control requests
-        // retain capacity when ordinary calls occupy the backend.
+        // Admission counts tool work only. Status, cancel and stop calls and
+        // subscriptions are never refused while work fills it.
         ServiceBuilder::new()
             .layer(middleware::from_fn_with_state(
                 settings.allowed_origins.clone(),
                 require_allowed_origin,
             ))
-            .layer(middleware::from_fn_with_state(
-                (bearer, agw),
-                require_mcp_bearer,
-            ))
+            .layer(middleware::from_fn_with_state(auth, authenticate))
+            .layer(middleware::from_fn_with_state(agw, require_subject))
             .layer(middleware::from_fn_with_state(
                 admission.clone(),
                 validate_json_request,
@@ -184,10 +186,17 @@ pub fn build_routers(settings: &Settings, cancel: CancellationToken) -> anyhow::
         )
         .nest_service(
             "/mcp",
-            transport(server.clone(), settings.mcp_bearer.clone(), false),
+            transport(
+                server.clone(),
+                CallerAuth::new(settings.mcp_bearer.clone(), None)?,
+                false,
+            ),
         );
     let mcp = match &settings.agw_bearer {
-        Some(bearer) => mcp.nest_service("/agw/mcp", transport(server, bearer.clone(), true)),
+        Some(bearer) => {
+            let auth = CallerAuth::new(bearer.clone(), settings.agw_signed_token.clone())?;
+            mcp.nest_service("/agw/mcp", transport(server, auth, true))
+        }
         None => mcp,
     }
     .layer(TraceLayer::new_for_http());
@@ -210,29 +219,13 @@ async fn readyz(server: PrintableServer) -> Response {
     (status, Json(readiness)).into_response()
 }
 
-async fn require_mcp_bearer(
-    State((expected, agw)): State<(BearerSecret, bool)>,
-    request: Request,
-    next: Next,
-) -> Response {
-    let authorized = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .is_some_and(|candidate| expected.matches(candidate));
-    if !authorized
-        || request
-            .headers()
-            .get_all(header::AUTHORIZATION)
-            .iter()
-            .count()
-            != 1
-    {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn require_subject(State(agw): State<bool>, request: Request, next: Next) -> Response {
     if agw && subject(request.headers()).is_none() {
-        return StatusCode::UNAUTHORIZED.into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            "the gateway must send one x-forwarded-user header and no x-mcp-identity",
+        )
+            .into_response();
     }
     next.run(request).await
 }
@@ -270,29 +263,23 @@ async fn validate_json_request(
     request: Request,
     next: Next,
 ) -> Response {
-    if request.method() == Method::GET {
-        let Some(permit) = admission.subscription() else {
-            return busy_response();
-        };
-        return retain_response(next.run(request).await, permit);
-    }
     if request.method() != Method::POST {
         return next.run(request).await;
     }
 
-    let Some(body_permit) = admission.body() else {
-        return busy_response();
-    };
     let (mut parts, body) = request.into_parts();
-    let bytes = match to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "request body exceeds the MCP limit",
-            )
-                .into_response();
-        }
+    let declared = parts
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok()?.parse().ok());
+    // Held until the response starts. A JSON answer starts when the call is done;
+    // a streamed one starts earlier, and then only the work permit bounds the call.
+    let (bytes, _memory) = match admission
+        .read_body(body, declared, MAX_REQUEST_BODY_BYTES)
+        .await
+    {
+        Ok(read) => read,
+        Err(refusal) => return refusal.into_response(),
     };
     let may_contain_definitions = bytes
         .windows(b"\"defines\"".len())
@@ -313,11 +300,15 @@ async fn validate_json_request(
                 .await;
         }
     };
-    let Some(permit) = admission.request(&payload) else {
-        return busy_response();
+    if !is_work(&payload) {
+        return next
+            .run(Request::from_parts(parts, Body::from(bytes)))
+            .await;
+    }
+    let Some(permit) = admission.work() else {
+        return busy_response(&admission);
     };
     drop(payload);
-    drop(body_permit);
     parts.extensions.insert(permit.retained());
     retain_response(
         next.run(Request::from_parts(parts, Body::from(bytes)))
@@ -326,10 +317,13 @@ async fn validate_json_request(
     )
 }
 
-fn busy_response() -> Response {
-    (StatusCode::TOO_MANY_REQUESTS, Json(serde_json::json!({
-        "error": "server_busy", "message": "server admission is full; inspect active work before retrying"
-    }))).into_response()
+fn busy_response(admission: &Admission) -> Response {
+    let message = admission.refusal();
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(serde_json::json!({"error": "server_busy", "message": message})),
+    )
+        .into_response()
 }
 
 struct UniqueJsonValue;

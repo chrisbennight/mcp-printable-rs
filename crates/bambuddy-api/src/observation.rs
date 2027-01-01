@@ -1,6 +1,6 @@
 pub use crate::printer_types::{MaterialTray, MaterialUnit};
 use crate::{ApiError, Client, ControlReceipt};
-use reqwest::{Method, StatusCode};
+use reqwest::Method;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
@@ -34,13 +34,11 @@ impl Client {
             .get(endpoint)
             .send()
             .await
-            .map_err(|_| ApiError::Unavailable)?;
-        match response.status() {
-            status if status.is_success() => {}
-            StatusCode::UNAUTHORIZED => return Err(ApiError::Authentication),
-            StatusCode::FORBIDDEN => return Err(ApiError::Forbidden),
-            StatusCode::NOT_FOUND => return Err(ApiError::NotFound),
-            _ => return Err(ApiError::Unavailable),
+            .map_err(|error| ApiError::Unavailable(crate::connection(error)))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = crate::refusal_body(response).await;
+            return Err(crate::status_error(status, &body, false));
         }
         if response
             .headers()
@@ -48,17 +46,25 @@ impl Client {
             .and_then(|value| value.to_str().ok())
             .is_none_or(|value| value.split(';').next() != Some("image/jpeg"))
         {
-            return Err(ApiError::IncompatibleResponse);
+            return Err(ApiError::IncompatibleResponse(
+                "the camera picture is not image/jpeg".into(),
+            ));
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| ApiError::Unavailable)? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| ApiError::Unavailable(crate::connection(error)))?
+        {
             if bytes.len().saturating_add(chunk.len()) > 8 * 1024 * 1024 {
                 return Err(ApiError::ResponseTooLarge);
             }
             bytes.extend_from_slice(&chunk);
         }
         if bytes.is_empty() {
-            return Err(ApiError::IncompatibleResponse);
+            return Err(ApiError::IncompatibleResponse(
+                "the camera picture is empty".into(),
+            ));
         }
         Ok(bytes)
     }

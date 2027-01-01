@@ -364,7 +364,7 @@ pub async fn pass(
                 now_unix_ms,
             ),
             Ok(_) => continue,
-            Err(ApiError::NotFound) => record(
+            Err(ApiError::NotFound(_)) => record(
                 &print,
                 None,
                 "unknown",

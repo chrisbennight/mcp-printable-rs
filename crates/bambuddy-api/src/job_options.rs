@@ -80,7 +80,7 @@ impl Client {
             .json(&body)
             .send()
             .await
-            .map_err(|_| ApiError::AmbiguousOutcome)?;
+            .map_err(|error| ApiError::AmbiguousOutcome(crate::connection(error)))?;
         self.decode_response(response, true).await
     }
     pub async fn start_with_options(

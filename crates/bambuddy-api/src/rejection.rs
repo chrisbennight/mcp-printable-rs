@@ -29,11 +29,13 @@ impl std::fmt::Display for Rejection {
     }
 }
 impl Rejection {
+    /// Keep Bambuddy's own reason as the message and add a code for the
+    /// refusals a caller can act on.
     pub(crate) fn decode(status: u16, bytes: &[u8]) -> Self {
         let mut result = Self {
             status,
             code: "upstream_rejected".into(),
-            message: "Bambuddy rejected the request; inspect the selected job and options".into(),
+            message: reason(bytes),
             deficit: vec![],
             missing: vec![],
             fields: vec![],
@@ -43,99 +45,48 @@ impl Rejection {
         };
         let detail = &value["detail"];
         if status == 409 && detail["code"] == "insufficient_filament" {
-            if let Ok(mut deficit) =
-                serde_json::from_value::<Vec<FilamentDeficit>>(detail["deficit"].clone())
-                && deficit.len() <= 64
-                && deficit.iter().all(|d| {
-                    d.required_grams.is_finite()
-                        && d.required_grams >= 0.0
-                        && d.remaining_grams.is_none_or(|g| g.is_finite() && g >= 0.0)
-                })
-            {
-                for d in &mut deficit {
-                    d.filament_type = d.filament_type.chars().take(64).collect();
-                }
+            if let Ok(deficit) = serde_json::from_value(detail["deficit"].clone()) {
                 result.code = "insufficient_filament".into();
-                result.message = "Assigned filament is insufficient for the print".into();
                 result.deficit = deficit;
             }
         } else if status == 409 && detail["code"] == "unmatched_filament" {
-            if let Ok(missing) = serde_json::from_value::<Vec<String>>(detail["missing"].clone())
-                && missing.len() <= 64
-            {
+            if let Ok(missing) = serde_json::from_value(detail["missing"].clone()) {
                 result.code = "unmatched_filament".into();
-                result.message =
-                    "No loaded filament matches one or more filaments the print needs".into();
-                result.missing = missing
-                    .into_iter()
-                    .map(|m| m.chars().take(64).collect())
-                    .collect();
+                result.missing = missing;
             }
         } else if status == 422 {
             result.code = "invalid_options".into();
-            result.message = "Bambuddy rejected one or more option fields".into();
-            if let Some(errors) = detail.as_array() {
-                result.fields = errors
-                    .iter()
-                    .take(32)
-                    .filter_map(|e| e["loc"].as_array())
-                    .flatten()
-                    .filter_map(|v| v.as_str())
-                    .filter(|s| {
-                        s.len() <= 64 && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-                    })
-                    .map(str::to_owned)
-                    .collect();
-            }
+            result.fields = detail
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|error| error["loc"].as_array())
+                .flatten()
+                .filter_map(|part| part.as_str().map(str::to_owned))
+                .collect();
         } else if let Some(message) = detail.as_str() {
-            if let Some(state) = message
-                .strip_prefix("Can only start pending items, current status: '")
-                .and_then(|s| s.strip_suffix('\''))
-                .filter(|s| {
-                    matches!(
-                        *s,
-                        "printing" | "completed" | "failed" | "skipped" | "cancelled"
-                    )
-                })
-            {
+            if message.starts_with("Can only start pending items") {
                 result.code = "queue_item_not_pending".into();
-                result.message =
-                    format!("Queue item is {state}; only pending items can be started");
-            } else if let Some(state) = message
-                .strip_prefix("Printer is not awaiting plate-clear acknowledgment (state=")
-                .and_then(|s| s.strip_suffix(')'))
-            {
+            } else if message.starts_with("Printer is not awaiting plate-clear") {
                 result.code = "plate_clear_not_pending".into();
-                // The state is the printer's own report; repeat only states we recognise.
-                result.message = if matches!(
-                    state,
-                    "IDLE"
-                        | "FINISH"
-                        | "FAILED"
-                        | "RUNNING"
-                        | "PAUSE"
-                        | "PREPARE"
-                        | "SLICING"
-                        | "unknown"
-                ) {
-                    format!("Printer is not awaiting plate-clear acknowledgement (state={state})")
-                } else {
-                    "Printer is not awaiting plate-clear acknowledgement".into()
-                };
-            }
-            match message {
-                "Printer not connected" => {
-                    result.code = "printer_not_connected".into();
-                    result.message = message.into();
-                }
-                "Can only update pending items"
-                | "Cannot specify both printer_id and target_model"
-                | "Printer not found"
-                | "Queue item not found" => result.message = message.into(),
-                _ => {}
+            } else if message == "Printer not connected" {
+                result.code = "printer_not_connected".into();
             }
         }
         result
+    }
+}
+
+/// The reason in an error body: FastAPI's `detail`, or else the body itself.
+pub(crate) fn reason(bytes: &[u8]) -> String {
+    let detail = serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()
+        .and_then(|value| value.get("detail").cloned());
+    match detail {
+        Some(serde_json::Value::String(text)) => text,
+        Some(detail) => detail.to_string(),
+        None if bytes.is_empty() => "no reason given".into(),
+        None => String::from_utf8_lossy(bytes).into_owned(),
     }
 }
 
@@ -143,13 +94,9 @@ impl Rejection {
 mod tests {
     use super::*;
     #[test]
-    fn recovery_rejections_preserve_only_supported_reasons() {
+    fn rejections_keep_the_printer_service_reason() {
         for (message, expected) in [
             ("Printer not connected", "printer_not_connected"),
-            (
-                "Can only start pending items, current status: 'printing'",
-                "queue_item_not_pending",
-            ),
             (
                 "Can only start pending items, current status: 'skipped'",
                 "queue_item_not_pending",
@@ -158,62 +105,31 @@ mod tests {
                 "Printer is not awaiting plate-clear acknowledgment (state=RUNNING)",
                 "plate_clear_not_pending",
             ),
-            (
-                "Printer is not awaiting plate-clear acknowledgment (state=private-value)",
-                "plate_clear_not_pending",
-            ),
-            (
-                "Can only start pending items, current status: 'private-value'",
-                "upstream_rejected",
-            ),
-            ("private-value", "upstream_rejected"),
+            ("Nozzle too cold", "upstream_rejected"),
         ] {
             let bytes = serde_json::to_vec(&serde_json::json!({"detail":message})).unwrap();
             let rejection = Rejection::decode(400, &bytes);
             assert_eq!(rejection.code, expected);
-            assert!(!rejection.message.contains("private-value"));
+            assert_eq!(rejection.message, message);
         }
+        assert_eq!(Rejection::decode(409, b"not JSON").message, "not JSON");
     }
     #[test]
-    fn deficit_is_actionable_and_validation_does_not_echo_inputs() {
-        let rejection=Rejection::decode(409,br#"{"detail":{"code":"insufficient_filament","deficit":[{"slot_id":1,"ams_id":0,"tray_id":2,"filament_type":"PLA","required_grams":25,"remaining_grams":10}],"unrelated":"discard"}}"#);
+    fn filament_and_validation_refusals_are_structured() {
+        let rejection=Rejection::decode(409,br#"{"detail":{"code":"insufficient_filament","deficit":[{"slot_id":1,"ams_id":0,"tray_id":2,"filament_type":"PLA","required_grams":25,"remaining_grams":null}]}}"#);
         assert_eq!(rejection.code, "insufficient_filament");
         assert_eq!(rejection.deficit[0].required_grams, 25.0);
-        let unknown = Rejection::decode(409, br#"{"detail":{"code":"insufficient_filament","deficit":[{"slot_id":1,"filament_type":"PLA","required_grams":25,"remaining_grams":null}]}}"#);
-        assert_eq!(unknown.code, "insufficient_filament");
-        assert_eq!(unknown.deficit[0].remaining_grams, None);
-        assert_eq!(
-            Rejection::decode(409, b"not JSON").code,
-            "upstream_rejected"
-        );
         let unmatched = Rejection::decode(
             409,
             br#"{"detail":{"code":"unmatched_filament","missing":["PETG #000000 (left nozzle)"]}}"#,
         );
         assert_eq!(unmatched.code, "unmatched_filament");
         assert_eq!(unmatched.missing, vec!["PETG #000000 (left nozzle)"]);
-        let long = "x".repeat(200);
-        let bounded = Rejection::decode(
-            409,
-            &serde_json::to_vec(
-                &serde_json::json!({"detail":{"code":"unmatched_filament","missing":[long]}}),
-            )
-            .unwrap(),
+        let validation = Rejection::decode(
+            422,
+            br#"{"detail":[{"loc":["body","ams_mapping"],"msg":"wrong length"}]}"#,
         );
-        assert_eq!(bounded.missing[0].chars().count(), 64);
-        let excessive = Rejection::decode(
-            409,
-            &serde_json::to_vec(&serde_json::json!({"detail":{"code":"unmatched_filament","missing":vec!["PLA"; 65]}}))
-                .unwrap(),
-        );
-        assert_eq!(excessive.code, "upstream_rejected");
-        assert!(excessive.missing.is_empty());
-        let validation=Rejection::decode(422,br#"{"detail":[{"loc":["body","ams_mapping"],"input":"private-input","msg":"private-message"}]}"#);
         assert_eq!(validation.fields, vec!["body", "ams_mapping"]);
-        assert!(
-            !serde_json::to_string(&validation)
-                .unwrap()
-                .contains("private")
-        );
+        assert!(validation.message.contains("wrong length"));
     }
 }

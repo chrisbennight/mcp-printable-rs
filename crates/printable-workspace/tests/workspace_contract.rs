@@ -101,8 +101,8 @@ fn error_strings_are_stable() {
         ),
         (
             WsError::UnsupportedArtifactType,
-            "unsupported artifact type; allowed: .3mf, .blend, .bmp, .cadmodel, .dxf, .gcode, .glb, .gltf, \
-             .jpeg, .jpg, .json, .mp4, .obj, .off, .ply, .png, .py, .scad, .step, .stl, .stp, .svg, .tif, .tiff, .webp, .zip",
+            "unsupported artifact type; allowed: .3mf, .amf, .bin, .blend, .bmp, .cadmodel, .csv, .dxf, .exr, .fbx, .gcode, .glb, .gltf, .hdr, \
+             .jpeg, .jpg, .json, .mp4, .mtl, .obj, .off, .otf, .pdf, .ply, .png, .py, .scad, .step, .stl, .stp, .svg, .tif, .tiff, .ttf, .txt, .webp, .zip",
         ),
         (
             WsError::NotRegularFile,
@@ -314,19 +314,28 @@ fn media_type_is_exact_for_every_allowed_suffix() {
     // not merely a non-empty string.
     let expected: &[(&str, &str)] = &[
         (".3mf", "application/octet-stream"),
+        (".amf", "application/octet-stream"),
+        (".bin", "application/octet-stream"),
         (".blend", "application/octet-stream"),
         (".bmp", "image/bmp"),
         (".cadmodel", "application/zip"),
+        (".csv", "text/csv"),
         (".dxf", "image/vnd.dxf"),
+        (".exr", "application/octet-stream"),
+        (".fbx", "application/octet-stream"),
         (".gcode", "text/plain"),
         (".glb", "model/gltf-binary"),
         (".gltf", "model/gltf+json"),
+        (".hdr", "application/octet-stream"),
         (".jpeg", "image/jpeg"),
         (".jpg", "image/jpeg"),
         (".json", "application/json"),
         (".mp4", "video/mp4"),
+        (".mtl", "text/plain"),
         (".obj", "application/x-tgif"),
         (".off", "application/octet-stream"),
+        (".otf", "font/otf"),
+        (".pdf", "application/pdf"),
         (".ply", "application/octet-stream"),
         (".png", "image/png"),
         (".py", "text/x-python"),
@@ -337,6 +346,8 @@ fn media_type_is_exact_for_every_allowed_suffix() {
         (".svg", "image/svg+xml"),
         (".tif", "image/tiff"),
         (".tiff", "image/tiff"),
+        (".ttf", "font/ttf"),
+        (".txt", "text/plain"),
         (".webp", "image/webp"),
         (".zip", "application/zip"),
     ];
@@ -507,7 +518,7 @@ fn list_filters_sorts_and_limits() {
     ws.write_artifact("b.stl", b"x", false).unwrap();
     ws.write_artifact("a/c.stl", b"x", false).unwrap();
     ws.write_artifact("a.png", b"x", false).unwrap();
-    std::fs::write(dir.path().join("notallowed.txt"), b"x").unwrap();
+    std::fs::write(dir.path().join("notallowed.log"), b"x").unwrap();
 
     let paths: Vec<String> = ws
         .list_artifacts("", 100)

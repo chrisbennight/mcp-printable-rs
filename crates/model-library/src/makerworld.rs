@@ -134,7 +134,7 @@ pub(crate) async fn search(
         .append_pair("offset", &offset.to_string())
         .append_pair("orderBy", order);
     let result: SearchResult = client
-        .json(SITE, client.api_get(url), false, "model search")
+        .json(SITE, client.api_get(url), None, "model search")
         .await?;
     let models: Vec<_> = result
         .hits
@@ -172,7 +172,7 @@ pub(crate) async fn search(
 pub(crate) async fn model(client: &Client, id: &str) -> Result<ModelDetail, LibraryError> {
     let url = api(client, &["v1", "design-service", "design", id]);
     let design: Design = client
-        .json(SITE, client.api_get(url), false, "model lookup")
+        .json(SITE, client.api_get(url), None, "model lookup")
         .await?;
     let files = design
         .instances
@@ -244,7 +244,7 @@ pub(crate) async fn file_url(client: &Client, file: &RemoteFile) -> Result<Url, 
     url.query_pairs_mut().append_pair("type", "download");
     let request = client.api_get(url).bearer_auth(token.expose());
     let download: ProfileDownload = client
-        .json(SITE, request, true, "profile download link request")
+        .json(SITE, request, Some(&token), "profile download link request")
         .await?;
     let url = download
         .url
