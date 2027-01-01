@@ -17,6 +17,7 @@ const DEFAULT_BLENDER_HOST: &str = "127.0.0.1";
 const DEFAULT_BLENDER_PORT: u16 = 9876;
 const DEFAULT_SCAD_CONCURRENCY: usize = 2;
 const DEFAULT_MAX_CONCURRENT_CALLS: usize = 32;
+const DEFAULT_REQUEST_MEMORY_MIB: usize = 128;
 const DEFAULT_RENDER_JOB_QUEUE_DEPTH: usize = 16;
 const MAX_RENDER_JOB_QUEUE_DEPTH: usize = 1000;
 const DEFAULT_GEOMETRY_WORKER_MEMORY_MIB: u64 = 1024;
@@ -107,6 +108,8 @@ pub struct Settings {
     pub agw_signed_token: Option<crate::identity::SignedTokenSettings>,
     /// Tool calls running or waiting at once.
     pub max_concurrent_calls: usize,
+    /// Memory for all larger request bodies together.
+    pub request_memory_mib: usize,
     /// Hostnames accepted in the `Host` header for `/mcp` (the transport's
     /// DNS-rebinding guard). The default covers loopback only; a container
     /// deployment must add its service DNS name.
@@ -279,6 +282,11 @@ impl Settings {
                 &get,
                 "PRINTABLE_MAX_CONCURRENT_CALLS",
                 DEFAULT_MAX_CONCURRENT_CALLS,
+            )?,
+            request_memory_mib: positive(
+                &get,
+                "PRINTABLE_REQUEST_MEMORY_MIB",
+                DEFAULT_REQUEST_MEMORY_MIB,
             )?,
             allowed_hosts: allowed_hosts(nonempty(&get, "PRINTABLE_ALLOWED_HOSTS")),
             allowed_origins: allowed_origins(nonempty(&get, "PRINTABLE_ALLOWED_ORIGINS"))?,

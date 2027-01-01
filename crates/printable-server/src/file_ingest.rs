@@ -554,7 +554,7 @@ impl IncomingFiles {
         let received = receive(
             body,
             Some(size),
-            Some(digest),
+            None,
             &CancellationToken::new(),
             max_bytes,
             Arc::clone(&workspace),
@@ -564,9 +564,12 @@ impl IncomingFiles {
             StatusCode::INSUFFICIENT_STORAGE => {
                 ToolError::Workspace(WsError::StorageBudgetExceeded)
             }
-            StatusCode::PAYLOAD_TOO_LARGE | StatusCode::UNPROCESSABLE_ENTITY => {
-                ToolError::Validation("file size or SHA-256 mismatch".into())
-            }
+            StatusCode::PAYLOAD_TOO_LARGE => ToolError::Validation(format!(
+                "the file is larger than its declared {size} bytes or than PRINTABLE_FILE_UPLOAD_MAX_MIB"
+            )),
+            StatusCode::UNPROCESSABLE_ENTITY => ToolError::Validation(format!(
+                "the file is incomplete: fewer than its declared {size} bytes arrived"
+            )),
             _ => ToolError::FileUpload {
                 code: "file_transfer_failed",
                 message: "could not stage the file".into(),
@@ -574,6 +577,11 @@ impl IncomingFiles {
         })?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
+            if received.sha256 != URL_SAFE_NO_PAD.encode(digest) {
+                return Err(ToolError::Validation(
+                    "the file has its declared size but not its declared SHA-256".into(),
+                ));
+            }
             Self::commit(&workspace, received, &path, overwrite, max_bytes)
         })
         .await

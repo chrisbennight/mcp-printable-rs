@@ -75,6 +75,7 @@ fn test_settings(blender_port: u16) -> Settings {
         agw_bearer: None,
         agw_signed_token: None,
         max_concurrent_calls: 32,
+        request_memory_mib: 128,
         file_upload_max_staged: 20,
         mcp_bearer: BearerSecret::parse(TEST_MCP_BEARER.to_string()).expect("test bearer is valid"),
         allowed_hosts: vec!["127.0.0.1".to_string(), "localhost".to_string()],
@@ -815,8 +816,18 @@ async fn gateway_artifacts_use_private_references_and_relay_metadata() {
             .error_for_status()
             .unwrap();
     };
-    put(&upload["structuredContent"]["upload"], "solid").await;
     let ingest = json!({"path":"part.stl","file":upload["structuredContent"]["file"]});
+    let mismatches = [
+        ("sol", "is incomplete"),
+        ("wrong", "not its declared SHA-256"),
+    ];
+    for (body, reason) in mismatches {
+        put(&upload["structuredContent"]["upload"], body).await;
+        let refused = call("a", "ingest_s3", ingest.clone()).await;
+        assert_eq!(refused["isError"], true);
+        assert!(refused.to_string().contains(reason), "{refused}");
+    }
+    put(&upload["structuredContent"]["upload"], "solid").await;
     assert_eq!(
         call("b", "ingest_s3", ingest.clone()).await["isError"],
         true
@@ -882,11 +893,13 @@ async fn gateway_artifacts_use_private_references_and_relay_metadata() {
     );
     let missing = negotiated("a", "prepare_upload", args.clone(), state.clone(), "upload").await;
     assert_eq!(missing["result"]["isError"], true);
-    put(target, "wrong").await;
-    assert_eq!(
-        negotiated("a", "prepare_upload", args.clone(), state.clone(), "upload").await["result"]["isError"],
-        true
-    );
+    for (body, reason) in mismatches {
+        put(target, body).await;
+        let refused =
+            negotiated("a", "prepare_upload", args.clone(), state.clone(), "upload").await;
+        assert_eq!(refused["result"]["isError"], true);
+        assert!(refused.to_string().contains(reason), "{refused}");
+    }
     put(target, "solid").await;
     let mut reordered = args;
     reordered.sort_all_objects();

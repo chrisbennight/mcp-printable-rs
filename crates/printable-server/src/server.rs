@@ -9,7 +9,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use axum::{
     Json, Router,
-    body::{Body, to_bytes},
+    body::Body,
     extract::{Request, State},
     http::{Method, StatusCode, header},
     middleware::{self, Next},
@@ -126,7 +126,11 @@ pub fn build_routers(settings: &Settings, cancel: CancellationToken) -> anyhow::
         Arc::clone(recon).watch(cancel.child_token());
     }
 
-    let admission = Admission::new(cancel.child_token(), settings.max_concurrent_calls);
+    let admission = Admission::new(
+        cancel.child_token(),
+        settings.max_concurrent_calls,
+        settings.request_memory_mib,
+    );
     let transport = |server: PrintableServer, auth: CallerAuth, agw: bool| {
         let server = server.with_gateway(agw);
         let mcp_service = StreamableHttpService::new(
@@ -264,15 +268,17 @@ async fn validate_json_request(
     }
 
     let (mut parts, body) = request.into_parts();
-    let bytes = match to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "request body exceeds the MCP limit",
-            )
-                .into_response();
-        }
+    let declared = parts
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok()?.parse().ok());
+    // Held until the call has answered, because its arguments stay in memory.
+    let (bytes, _memory) = match admission
+        .read_body(body, declared, MAX_REQUEST_BODY_BYTES)
+        .await
+    {
+        Ok(read) => read,
+        Err(refusal) => return refusal.into_response(),
     };
     let may_contain_definitions = bytes
         .windows(b"\"defines\"".len())

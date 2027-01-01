@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 
 use tokio::sync::Semaphore;
 
-use crate::{config::SettingsError, error::ToolError};
+use crate::{config::SettingsError, error::ToolError, upload::StagedFile};
 
 const SITES_SETTING: &str = "PRINTABLE_LIBRARY_SITES";
 const THINGIVERSE_TOKEN_SETTING: &str = "PRINTABLE_THINGIVERSE_TOKEN";
@@ -399,6 +399,11 @@ impl LibraryService {
         // Receive every file before committing any, so a failed transfer
         // leaves the project unchanged.
         let mut staged = Vec::with_capacity(plan.len());
+        let owner = Arc::clone(workspace);
+        let scratch = tokio::task::spawn_blocking(move || owner.scratch(0, "library_download"))
+            .await
+            .map_err(|error| ToolError::Io(std::io::Error::other(error)))??;
+        let scratch = Arc::new(scratch);
         for (file, path) in plan {
             let stream = match self
                 .client
@@ -457,11 +462,7 @@ impl LibraryService {
                 }
                 result => result?,
             };
-            staged.push((
-                file,
-                path,
-                receive(workspace, stream, max_file_bytes).await?,
-            ));
+            staged.push((file, path, receive(&scratch, stream, max_file_bytes).await?));
         }
 
         let mut saved = Vec::with_capacity(staged.len());
@@ -473,7 +474,7 @@ impl LibraryService {
                 workspace_for_commit
                     .commit_generated_artifact_bounded(
                         &path,
-                        &received.path,
+                        &received.staged.path(),
                         overwrite,
                         max_file_bytes,
                     )
@@ -569,35 +570,34 @@ fn incomplete(
 }
 
 struct Received {
-    path: std::path::PathBuf,
-    sha256: String,
     /// Keeps the received bytes, and their storage charge, until commit.
-    _scratch: Arc<ManagedScratch>,
+    staged: StagedFile,
+    sha256: String,
 }
 
 /// Bytes written to scratch space per storage admission.
 const WRITE_BLOCK_BYTES: usize = 1024 * 1024;
 
-/// Stream one file into managed scratch space and hash it. A declared size is
-/// reserved up front; otherwise each block is admitted against the workspace
-/// budget as it is written, so the charge follows what actually arrives.
+/// Stream one file into the download's staging directory and hash it. A
+/// declared size that does not fit the workspace budget is refused up front.
+/// Each block is admitted against the budget as it is written, so the charge
+/// follows what actually arrives.
 async fn receive(
-    workspace: &Arc<Workspace>,
+    scratch: &Arc<ManagedScratch>,
     mut stream: FileStream,
     max_file_bytes: u64,
 ) -> Result<Received, ToolError> {
     let declared = stream
         .declared_size()
         .filter(|size| *size <= max_file_bytes);
-    let staging = Arc::clone(workspace);
-    let (scratch, file) = tokio::task::spawn_blocking(move || {
-        let scratch = staging.scratch(declared.unwrap_or(0), "library_download")?;
-        let file = tempfile::NamedTempFile::new_in(scratch.path())?;
-        Ok::<_, ToolError>((Arc::new(scratch), file))
+    let owner = Arc::clone(scratch);
+    let (staged, file) = tokio::task::spawn_blocking(move || {
+        drop(owner.admit_growth(declared.unwrap_or(0))?);
+        StagedFile::create(owner)
     })
     .await
     .map_err(|error| ToolError::Io(std::io::Error::other(error)))??;
-    let mut writer = Some(file.reopen()?);
+    let mut writer = Some(file);
     let mut digest = Sha256::new();
     let mut block = Vec::with_capacity(WRITE_BLOCK_BYTES);
     let mut finished = false;
@@ -612,13 +612,12 @@ async fn receive(
             }
             None => finished = true,
         }
-        let owner = Arc::clone(&scratch);
+        let owner = Arc::clone(scratch);
         let mut file = writer.take().expect("writer returned after each block");
         let pending = std::mem::replace(&mut block, Vec::with_capacity(WRITE_BLOCK_BYTES));
-        let admit = declared.is_none();
         writer = Some(
             tokio::task::spawn_blocking(move || {
-                let _admission = if admit && !pending.is_empty() {
+                let _admission = if !pending.is_empty() {
                     owner.admit_growth(pending.len() as u64)?
                 } else {
                     None
@@ -641,15 +640,7 @@ async fn receive(
             let _ = write!(hex, "{byte:02x}");
             hex
         });
-    let path = file
-        .into_temp_path()
-        .keep()
-        .map_err(|error| ToolError::Io(error.error))?;
-    Ok(Received {
-        path,
-        sha256,
-        _scratch: scratch,
-    })
+    Ok(Received { staged, sha256 })
 }
 
 /// A safe local file name for a site's file name: the final path component,

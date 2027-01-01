@@ -62,24 +62,35 @@ struct UploadState {
 /// the job, the guard — and the append and `written` update it protects —
 /// release only when the job itself finishes.
 struct Upload {
-    scratch: Arc<ManagedScratch>,
-    /// The staging file's name in `scratch`.
-    name: String,
+    staged: StagedFile,
     target: String,
     overwrite: bool,
     state: Arc<AsyncMutex<UploadState>>,
 }
 
-impl Upload {
-    fn staging(&self) -> PathBuf {
+/// One file in a staging directory that several files share, so that a file
+/// holds no descriptor of its own. Dropping it removes the file.
+pub(crate) struct StagedFile {
+    scratch: Arc<ManagedScratch>,
+    name: String,
+}
+
+impl StagedFile {
+    pub(crate) fn create(scratch: Arc<ManagedScratch>) -> Result<(Self, std::fs::File), ToolError> {
+        let name = random_hex_id()?;
+        let file = scratch.create_file(&name)?;
+        Ok((Self { scratch, name }, file))
+    }
+
+    pub(crate) fn path(&self) -> PathBuf {
         self.scratch.path().join(&self.name)
     }
 }
 
-impl Drop for Upload {
+impl Drop for StagedFile {
     fn drop(&mut self) {
         if let Err(error) = self.scratch.remove_file(&self.name) {
-            tracing::warn!(%error, "an upload's staging file could not be removed");
+            tracing::warn!(%error, "a staging file could not be removed");
         }
     }
 }
@@ -114,7 +125,6 @@ impl UploadRegistry {
         // Validate every destination invariant before allocating staging or a
         // registry entry; commit repeats the checks against the final path.
         workspace.validate_public_mutation_path(&target)?;
-        let name = random_hex_id()?;
         let workspace = Arc::clone(workspace);
         let mut shared = Arc::clone(&self.scratch).lock_owned().await;
         // Create the staging file off the async workers. The upload owns it
@@ -128,10 +138,9 @@ impl UploadRegistry {
                     scratch
                 }
             };
-            scratch.create_file(&name)?;
+            let (staged, _) = StagedFile::create(scratch)?;
             Ok::<_, ToolError>(Arc::new(Upload {
-                scratch,
-                name,
+                staged,
                 target,
                 overwrite,
                 state: Arc::new(AsyncMutex::new(UploadState {
@@ -198,9 +207,9 @@ impl UploadRegistry {
             // fully-appended chunks, then append this one.
             // A refused chunk can be retried, so it restarts the idle time too.
             state.last_activity = Instant::now();
-            truncate(&upload.staging(), state.written)?;
-            let _storage = upload.scratch.admit_growth(decoded.len() as u64)?;
-            append(&upload.staging(), &decoded)?;
+            truncate(&upload.staged.path(), state.written)?;
+            let _storage = upload.staged.scratch.admit_growth(decoded.len() as u64)?;
+            append(&upload.staged.path(), &decoded)?;
             state.written = new_total;
             state.last_activity = Instant::now();
             Ok(new_total)
@@ -239,9 +248,12 @@ impl UploadRegistry {
             }
             // Discard any bytes a prior append left after erroring mid-write, so
             // the committed artifact contains only complete chunks.
-            truncate(&upload.staging(), state.written)?;
-            let committed =
-                ws.commit_generated_artifact(&upload.target, &upload.staging(), upload.overwrite);
+            truncate(&upload.staged.path(), state.written)?;
+            let committed = ws.commit_generated_artifact(
+                &upload.target,
+                &upload.staged.path(),
+                upload.overwrite,
+            );
             // A failed commit can be retried for the full idle time.
             state.last_activity = Instant::now();
             let meta = committed?;
@@ -603,7 +615,7 @@ mod tests {
         // bytes are in the staging file but not reflected in `written`.
         let staging = {
             let map = reg.uploads.lock().expect("map");
-            map.get(&id).expect("upload present").staging()
+            map.get(&id).expect("upload present").staged.path()
         };
         append(&staging, b"XX").expect("inject stray bytes");
 

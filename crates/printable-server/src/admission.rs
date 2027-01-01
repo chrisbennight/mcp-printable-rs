@@ -2,11 +2,19 @@
 
 use std::sync::Arc;
 
-use axum::{body::Body, response::Response};
+use axum::{
+    body::{Body, Bytes},
+    http::StatusCode,
+    response::Response,
+};
 use futures_util::StreamExt;
 use serde_json::Value;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
+
+/// Request memory is counted in these units. A body that fits in one is not
+/// counted, so stop and status calls never wait for memory.
+const MEMORY_UNIT: usize = 64 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct WorkPermit(Arc<OwnedSemaphorePermit>);
@@ -16,15 +24,23 @@ pub(crate) struct Admission {
     cancel: CancellationToken,
     capacity: usize,
     work: Arc<Semaphore>,
+    memory_units: usize,
+    memory: Arc<Semaphore>,
 }
 
 impl Admission {
-    /// `capacity` is the number of tool calls running or waiting at once.
-    pub(crate) fn new(cancel: CancellationToken, capacity: usize) -> Self {
+    /// `capacity` is the number of tool calls running or waiting at once, and
+    /// `memory_mib` the memory all larger request bodies may use together.
+    pub(crate) fn new(cancel: CancellationToken, capacity: usize, memory_mib: usize) -> Self {
+        let memory_units = memory_mib
+            .saturating_mul(1024 * 1024 / MEMORY_UNIT)
+            .min(Semaphore::MAX_PERMITS);
         Self {
             cancel,
             capacity,
             work: Arc::new(Semaphore::new(capacity)),
+            memory_units,
+            memory: Arc::new(Semaphore::new(memory_units)),
         }
     }
 
@@ -34,6 +50,49 @@ impl Admission {
         }
         let permit = self.work.clone().try_acquire_owned().ok()?;
         Some(WorkPermit(Arc::new(permit)))
+    }
+
+    /// Read a request body of at most `max` bytes. A larger than small body
+    /// waits for free request memory, which it uses until the permit drops.
+    pub(crate) async fn read_body(
+        &self,
+        body: Body,
+        declared: Option<usize>,
+        max: usize,
+    ) -> Result<(Bytes, Option<OwnedSemaphorePermit>), (StatusCode, String)> {
+        let mut stream = body.into_data_stream();
+        let mut bytes = Vec::new();
+        let mut room = MEMORY_UNIT;
+        let mut permit = None;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|error| {
+                let reason = format!("the request body could not be read: {error}");
+                (StatusCode::BAD_REQUEST, reason)
+            })?;
+            let size = bytes.len().saturating_add(chunk.len());
+            if size > max {
+                let reason = format!("request body exceeds the MCP limit of {max} bytes");
+                return Err((StatusCode::PAYLOAD_TOO_LARGE, reason));
+            }
+            if size > room && permit.is_none() {
+                let units = declared
+                    .map_or(max, |declared| declared.clamp(size, max))
+                    .div_ceil(MEMORY_UNIT)
+                    .min(self.memory_units);
+                room = units * MEMORY_UNIT;
+                let units = u32::try_from(units).unwrap_or(u32::MAX);
+                // The semaphore is never closed.
+                permit = self.memory.clone().acquire_many_owned(units).await.ok();
+            }
+            if size > room {
+                let reason = format!(
+                    "this request body alone is larger than all request memory ({room} bytes); raise PRINTABLE_REQUEST_MEMORY_MIB"
+                );
+                return Err((StatusCode::PAYLOAD_TOO_LARGE, reason));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok((bytes.into(), permit))
     }
 
     /// Why [`Self::work`] refused.
@@ -94,10 +153,38 @@ mod tests {
         json!({"method": "tools/call", "params": {"name": name, "arguments": {"action": action}}})
     }
 
+    #[tokio::test]
+    async fn large_bodies_wait_for_request_memory_and_small_ones_do_not() {
+        const MIB: usize = 1024 * 1024;
+        let admission = Admission::new(CancellationToken::new(), 1, 1);
+        let read = |size: usize, declared| {
+            admission.read_body(Body::from(vec![b'x'; size]), declared, 2 * MIB)
+        };
+        let (_, held) = read(MIB, Some(MIB)).await.unwrap();
+        assert!(held.is_some());
+        let (small, none) = read(MEMORY_UNIT, None).await.unwrap();
+        assert_eq!(small.len(), MEMORY_UNIT);
+        assert!(none.is_none());
+        let mut waiting = Box::pin(read(MIB / 2, None));
+        let wait = std::time::Duration::from_millis(50);
+        assert!(tokio::time::timeout(wait, &mut waiting).await.is_err());
+        drop(held);
+        assert_eq!(waiting.await.unwrap().0.len(), MIB / 2);
+        for declared in [None, Some(MIB + 1)] {
+            let (status, reason) = read(MIB + 1, declared).await.unwrap_err();
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+            assert!(reason.contains("PRINTABLE_REQUEST_MEMORY_MIB"), "{reason}");
+        }
+        let (_, reason) = read(2 * MIB + 1, None).await.unwrap_err();
+        assert!(reason.contains("the MCP limit"), "{reason}");
+        // Refused bodies give their memory back.
+        assert!(read(MIB, None).await.is_ok());
+    }
+
     #[test]
     fn only_tool_work_is_counted_and_a_refusal_says_why() {
         let cancel = CancellationToken::new();
-        let admission = Admission::new(cancel.clone(), 1);
+        let admission = Admission::new(cancel.clone(), 1, 1);
         let held = admission.work().unwrap();
         assert!(admission.work().is_none());
         assert!(

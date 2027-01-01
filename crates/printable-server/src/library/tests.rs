@@ -352,6 +352,58 @@ async fn download_saves_hashed_files_and_a_source_record() {
 }
 
 #[tokio::test]
+async fn a_download_of_many_files_keeps_one_staging_directory_and_removes_it() {
+    let fixture = fixture(&[Site::Printables]).await;
+    let ids: Vec<String> = (1..=60).map(|id| id.to_string()).collect();
+    let stls: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({"id": id, "name": format!("Part {id}.stl"), "fileSize": 6}))
+        .collect();
+    let graphql = |operation: &str, answer: Value| {
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"operationName": operation})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": answer})))
+    };
+    graphql(
+        "ModelFiles",
+        json!({"print": {"id": "553277", "name": "Parts", "stls": stls}}),
+    )
+    .mount(&fixture.site)
+    .await;
+    let link = format!("{}/file.stl", fixture.files.uri());
+    graphql(
+        "GetDownloadLink",
+        json!({"getDownloadLink": {"ok": true, "output": {"link": link}}}),
+    )
+    .mount(&fixture.site)
+    .await;
+    let scratch = fixture._workspace.path().join(".printable/storage/scratch");
+    let most = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (seen, staging) = (Arc::clone(&most), scratch.clone());
+    Mock::given(method("GET"))
+        .respond_with(move |_: &wiremock::Request| {
+            let open = std::fs::read_dir(&staging).unwrap().count();
+            seen.fetch_max(open, std::sync::atomic::Ordering::Relaxed);
+            ResponseTemplate::new(200).set_body_bytes(b"solid\n".to_vec())
+        })
+        .mount(&fixture.files)
+        .await;
+    let files: Vec<String> = ids.iter().map(|id| format!("stl-{id}")).collect();
+    let result = call(
+        &fixture.server,
+        "library",
+        json!({"action": "download", "params": {
+            "site": "printables", "model": "553277", "files": files, "project_id": "bowls"
+        }}),
+    )
+    .await;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    assert_eq!(structured(&result)["files"].as_array().unwrap().len(), 60);
+    assert_eq!(most.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+}
+
+#[tokio::test]
 async fn a_failed_transfer_leaves_the_project_unchanged() {
     let fixture = fixture(&[Site::Printables]).await;
     mount_printables_model(&fixture, 503).await;

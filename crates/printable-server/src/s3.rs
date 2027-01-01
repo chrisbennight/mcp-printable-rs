@@ -286,16 +286,16 @@ impl Storage {
                 .ok_or_else(|| invalid("the uploaded file is larger than its declared size"))?;
             hash.update(&chunk);
         }
-        if remaining != 0
-            || hash
-                .finalize()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-                != file.metadata.sha256
-        {
+        if remaining != 0 {
+            return Err(invalid(&format!(
+                "the file is incomplete: {remaining} of {} declared bytes are missing",
+                file.metadata.size
+            )));
+        }
+        let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        if digest != file.metadata.sha256 {
             return Err(invalid(
-                "the uploaded bytes do not match the declared size and SHA-256",
+                "the file has its declared size but not its declared SHA-256",
             ));
         }
         Ok(())
