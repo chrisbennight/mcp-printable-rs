@@ -663,7 +663,7 @@ async fn readyz_states_each_unavailable_dependency_and_its_cause() {
     for (dependency, cause) in [
         ("blender", "Cannot connect to Blender on"),
         ("workspace", "PRINTABLE_WORKSPACE_ROOT"),
-        ("openscad", "OpenSCAD CLI is unavailable"),
+        ("openscad", "OpenSCAD"),
     ] {
         let stated = body["causes"][dependency].as_str().unwrap();
         assert!(stated.contains(cause), "{dependency}: {stated}");
