@@ -49,7 +49,7 @@ def matches(name: str, material: str, entries: list[dict], color: str = "") -> l
     the exact name, a partial match in the sliced line wins: White is Jade White.
     """
     asked = words(name)
-    entries = [e for e in entries if material.lower() in words(e["line"])]
+    entries = [e for e in entries if e["line"].startswith(material)]
     agreeing = [e for e in entries if not color or color in listed_colours(e)]
     hits = [e for e in agreeing if e.get("code") in asked]
     if asked and not hits:
@@ -79,7 +79,7 @@ def find(name: str, material: str, entries: list[dict]) -> dict:
     if hits:
         raise ValueError(f"{name!r} matches {len(hits)} {material} filaments. Use one of these codes or full names, "
                          "or give a color: " + "; ".join(title(e) for e in hits))
-    names = [title(e) for e in entries if material.lower() in words(e["line"])]
+    names = [title(e) for e in entries if e["line"].startswith(material)]
     close = difflib.get_close_matches(f"Bambu Lab {SLICED_LINE[material]} {name}", names, n=5, cutoff=0)
     raise ValueError(f"{name!r} matches no {material} filament in the table. Give a color, or use a code or name "
                      "from the table. The closest are: " + "; ".join(close))
@@ -118,6 +118,9 @@ def resolve(filaments: list[dict], material: str, color_model: str) -> tuple[lis
                                 or words(name) == words(f"{e['brand']} {e['line']} {e['color']}")]
             entry = same[0] if len(same) == 1 else None
             similar = entry or (hits[0] if len(hits) == 1 else None)
+            if len(same) > 1 and "td" not in given:
+                notes.append(f"{name}: no td is used from the table, because the name and color match "
+                             + "; ".join(title(e) for e in same) + ". Use one of these codes or give a td.")
         elif "measured" in given:
             hits = matches(name, material, entries)
             entry = similar = hits[0] if len(hits) == 1 else None
@@ -146,7 +149,7 @@ def resolve(filaments: list[dict], material: str, color_model: str) -> tuple[lis
             td, td_source = median(v["td"] for v in tds), "table: " + "; ".join(
                 f"{v['td']:g} mm ({cite(v)})" for v in tds)
         else:
-            td, td_source = None, "typical value, none listed"
+            td, td_source = None, "typical value"
 
         estimated = False
         if "measured" in given:
