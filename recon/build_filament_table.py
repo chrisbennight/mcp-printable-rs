@@ -62,9 +62,11 @@ def sources(listing: dict) -> dict:
 
 def merge(listing: list[dict], orca: list[dict], swatches: list[dict]) -> list[dict]:
     """One entry per filament, each holding every source's value."""
+    # Clear filaments are listed as fully transparent black, which is no colour.
     entries = [{"brand": "Bambu Lab", "line": o["fila_type"], "color": o["fila_color_name"]["en"],
                 "code": o["fila_color_code"],
-                "values": [{"source": "orca", "colors": [c[:7].upper() for c in o["fila_color"]]}]} for o in orca]
+                "values": [{"source": "orca", "colors": [c[:7].upper() for c in o["fila_color"]]}]
+                if o["fila_color"] != ["#00000000"] else []} for o in orca]
 
     def add(line, color, code, value, same):
         entry = next((e for e in entries if same(e)), None)

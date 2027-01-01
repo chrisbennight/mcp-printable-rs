@@ -114,7 +114,8 @@ def resolve(filaments: list[dict], material: str, color_model: str) -> tuple[lis
             # A label may belong to any brand. It is a table entry only if the
             # colour agrees, or the label is its code or full name.
             hits = matches(name, material, entries)
-            same = agreeing or [e for e in hits if e.get("code") in words(name)
+            coded = any(e.get("code") in words(name) for e in entries)
+            same = agreeing or [e for e in hits if coded
                                 or words(name) == words(f"{e['brand']} {e['line']} {e['color']}")]
             entry = same[0] if len(same) == 1 else None
             similar = entry or (hits[0] if len(hits) == 1 else None)
@@ -184,7 +185,8 @@ def resolve(filaments: list[dict], material: str, color_model: str) -> tuple[lis
             notes.append(f"The entered td had no effect for {', '.join(unused)}, which use measured values. "
                          "Set color_model to td to use it.")
     elif unused := [f["name"] for f in filaments if "measured" in f]:
-        notes.append(f"Under color_model td, the entered measured values for {', '.join(unused)} only set a missing color.")
+        notes.append(f"Under color_model td, the entered measured values for {', '.join(unused)} are not used, "
+                     "except for a color that neither the request nor the table gives.")
     return spools, {"color_model": "blended_layers" if blend else "td",
                     "filaments": [row for row, *_ in rows], "color_notes": notes}
 
