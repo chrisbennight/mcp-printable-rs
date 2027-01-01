@@ -112,10 +112,11 @@ def resolve(filaments: list[dict], material: str, color_model: str) -> tuple[lis
         agreeing = matches(name, material, entries, color) if color else []
         if color:
             # A label may belong to any brand. It is a table entry only if the
-            # colour agrees, or the label is its code or full name.
+            # colour agrees, or the label is its code or full name. A filament
+            # with several colours may be planned with any colour between them.
             hits = matches(name, material, entries)
             coded = any(e.get("code") in words(name) for e in entries)
-            same = agreeing or [e for e in hits if coded
+            same = agreeing or [e for e in hits if coded or any(len(v.get("colors", [])) > 1 for v in e["values"])
                                 or words(name) == words(f"{e['brand']} {e['line']} {e['color']}")]
             entry = same[0] if len(same) == 1 else None
             similar = entry or (hits[0] if len(hits) == 1 else None)
