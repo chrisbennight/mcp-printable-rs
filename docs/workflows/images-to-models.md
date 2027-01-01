@@ -45,14 +45,13 @@ preview and report.
     "nozzle_diameter": 0.4,
     "size_mm": 160,
     "build_plate": "Textured PEI Plate",
-    "material": "PETG",
     "max_colors": 5,
     "filaments": [
-      {"name": "Black", "color": "#161616", "td": 0.6, "mapping_id": 7},
-      {"name": "White", "color": "#ECEADE", "td": 5.6, "mapping_id": 0},
-      {"name": "Red", "color": "#D12A24", "td": 2.2, "mapping_id": 1},
-      {"name": "Yellow", "color": "#FFCB34", "td": 3.4, "mapping_id": 2},
-      {"name": "Blue", "color": "#1558BA", "td": 1.8, "mapping_id": 3}
+      {"name": "Black", "mapping_id": 7},
+      {"name": "White", "mapping_id": 0},
+      {"name": "Red", "mapping_id": 1},
+      {"name": "Yellow", "mapping_id": 2},
+      {"name": "Blue", "mapping_id": 3}
     ]
   }
 }
@@ -60,7 +59,7 @@ preview and report.
 
 Choose one material for all candidate spools, `PLA` (Bambu PLA Basic, the
 default) or `PETG` (Bambu PETG HF). A Bambu Lab filament needs only its name or
-five-digit code, for example `{"name": "PLA Basic Cyan"}` or `{"name": "10603"}`.
+five-digit code, for example `Cyan`, `PLA Matte Ice Blue` or `10603`.
 Missing values come from the [filament table](../../recon/image_to_3d/filaments.json),
 which records the source of every value. A name without a product line means PLA
 Basic or PETG HF if they have that colour. If a name is unclear, the error lists

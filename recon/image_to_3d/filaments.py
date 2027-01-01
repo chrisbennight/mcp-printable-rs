@@ -14,7 +14,7 @@ from statistics import median
 
 import numpy as np
 
-from .picker import Spool, StackModel, to_linear
+from .picker import Spool, StackModel, to_linear, to_srgb
 
 TABLE = Path(__file__).with_name("filaments.json")
 # The product line whose slicer profile each material uses.
@@ -36,27 +36,34 @@ def listed_colours(entry: dict) -> set[str]:
     return {c for v in entry["values"] for c in v.get("colors", [])}
 
 
-def matches(name: str, material: str, entries: list[dict]) -> list[dict]:
-    """Entries the name can mean: by code, then the line being sliced before
-    other lines, and within each the fullest exact colour name before a partial one."""
+def colour_words(entry: dict) -> frozenset[str]:
+    """Bambu Green is listed both with and without the brand."""
+    return words(entry["color"]) - words(entry["brand"])
+
+
+def matches(name: str, material: str, entries: list[dict], color: str = "") -> list[dict]:
+    """Entries the name can mean, and that list the colour if one is given: by
+    code, then the line being sliced before other lines, and within each an
+    exact colour name before a partial one."""
     asked = words(name)
     entries = [e for e in entries if material.lower() in words(e["line"])]
-    hits = [e for e in entries if e.get("code") in asked]
+    agreeing = [e for e in entries if not color or color in listed_colours(e)]
+    hits = [e for e in agreeing if e.get("code") in asked]
     if not hits:
         sliced = words(SLICED_LINE[material])
         ranked: dict[tuple, list[dict]] = {}
-        for entry in entries:
-            line, colour = words(entry["line"]), words(entry["color"])
+        for entry in agreeing:
+            line, colour = words(entry["line"]), colour_words(entry)
             if asked <= line | colour | words(entry["brand"]):
-                exact = len(colour) if colour <= asked else 0
-                ranked.setdefault((line != sliced, -exact), []).append(entry)
+                ranked.setdefault((line != sliced, not colour <= asked), []).append(entry)
         hits = ranked[min(ranked)] if ranked else []
     # One filament can be listed under two codes. Keep the one with more values.
     best: dict[tuple, dict] = {}
     for hit in hits:
+        key = hit["brand"], hit["line"], colour_words(hit)
         for entry in entries:
-            key = entry["brand"], entry["line"], entry["color"]
-            if (key == (hit["brand"], hit["line"], hit["color"]) and listed_colours(entry) & listed_colours(hit)
+            if (key == (entry["brand"], entry["line"], colour_words(entry))
+                    and listed_colours(entry) & listed_colours(hit)
                     and (key not in best or len(entry["values"]) > len(best[key]["values"]))):
                 best[key] = entry
     return list(best.values())
@@ -100,14 +107,18 @@ def resolve(filaments: list[dict], material: str, color_model: str) -> tuple[lis
     any_measured = replaced = False
     for given in filaments:
         name, color = given["name"], given.get("color", "").upper()
+        agreeing = matches(name, material, entries, color) if color else []
         if color:
             # A label may belong to any brand. It is a table entry only if the
             # colour agrees, or the label is its code or full name.
             hits = matches(name, material, entries)
-            same = [e for e in hits if color in listed_colours(e) or e.get("code") in words(name)
-                    or words(name) == words(f"{e['brand']} {e['line']} {e['color']}")]
+            same = agreeing or [e for e in hits if e.get("code") in words(name)
+                                or words(name) == words(f"{e['brand']} {e['line']} {e['color']}")]
             entry = same[0] if len(same) == 1 else None
             similar = entry or (hits[0] if len(hits) == 1 else None)
+        elif "measured" in given:
+            hits = matches(name, material, entries)
+            entry = similar = hits[0] if len(hits) == 1 else None
         else:
             entry = similar = find(name, material, entries)
         values = entry["values"] if entry else []
@@ -115,11 +126,15 @@ def resolve(filaments: list[dict], material: str, color_model: str) -> tuple[lis
 
         row = {"name": name, "filament": title(entry) if entry else None, "color_source": "entered"}
         if not color:
-            value = next(v for v in values if "colors" in v)
-            if len(value["colors"]) > 1:
+            value = next((v for v in values if "colors" in v), None)
+            if value and len(value["colors"]) == 1:
+                color, row["color_source"] = value["colors"][0], cite(value)
+            elif "measured" in given:
+                srgb = np.rint(to_srgb(np.array(given["measured"]["solid"])) * 255).astype(np.uint8)
+                color, row["color_source"] = f"#{srgb.tobytes().hex().upper()}", "entered solid colour"
+            else:
                 raise ValueError(f"{title(entry)} has several colours ({', '.join(value['colors'])}). "
                                  "Give the color to plan with.")
-            color, row["color_source"] = value["colors"][0], cite(value)
         row["color"] = color
 
         tds = [v for v in values if "td" in v]
@@ -134,7 +149,7 @@ def resolve(filaments: list[dict], material: str, color_model: str) -> tuple[lis
         estimated = False
         if "measured" in given:
             pair, source = given["measured"], "entered"
-        elif measured and ("color" not in given or entry and color in listed_colours(entry)):
+        elif measured and ("color" not in given or len(agreeing) == 1):
             pair, source = measured, cite(measured)
         else:
             estimated = True

@@ -35,7 +35,7 @@ class Filaments(unittest.TestCase):
     def test_names_and_codes_find_one_filament(self):
         for material, name, code in (
                 ("PLA", "PLA Basic Red", "10200"), ("PLA", "Red", "10200"), ("PLA", "White", "10100"),
-                ("PLA", "Bambu Green", "10501"), ("PLA", "10600", "10601"), ("PLA", "Palette Cyan", "18600"),
+                ("PLA", "Bambu Green", "10501"), ("PLA", "Green", "10501"), ("PLA", "10600", "10601"), ("PLA", "Palette Cyan", "18600"),
                 ("PETG", "Black", "33102")):
             with self.subTest(name=name):
                 spool, row, _ = self.one(material, name=name)
@@ -54,6 +54,8 @@ class Filaments(unittest.TestCase):
         pair = {"solid": [0.1, 0.2, 0.3], "absorption": [1, 2, 3]}
         spool, row, _ = self.one(name="Cyan", measured=pair)
         self.assertEqual((spool.solid, row["source"]), ((0.1, 0.2, 0.3), "entered"))
+        # The solid colour is also the display colour of a filament the table lacks.
+        self.assertEqual(self.one(name="Mine", measured=pair)[0].hex_color, "#597C95")
         # A different colour is the caller's own value, here for the only measured filament.
         spool, row, report = self.one(name="Cyan", color="#0099EE", td=8)
         self.assertEqual((report["color_model"], row["filament"], spool.solid), ("td", None, None))
