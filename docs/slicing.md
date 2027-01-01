@@ -59,6 +59,9 @@ The native smoke checks A1/X1C slices and package re-slicing, including decodabl
 nonblank thumbnail relationships, retained geometry, G-code, and build-plate settings.
 It also slices for the two-nozzle H2D with two filaments loaded, and checks
 process and filament overrides, slot colours and vendor subfolder profiles.
+For all three models the smoke test checks that preflight examines printing
+paths after the packaged startup script. The dual-nozzle fixture also checks
+that the analysis reaches the prime tower and uses both nozzles.
 
 The `slice` tool prepares, reviews, captures, inspects, compares and cancels.
 The read-only `slice_read` tool holds `profiles`, `settings`, `status` and `inspect_paint`.
@@ -273,11 +276,14 @@ honors `PRINTABLE_GEOMETRY_WORKER_BIN` and
 expanded instances, pairs and time. A timed-out child is killed. Generated
 deposition, toolhead sweeps and bed exclusions remain separate final-G-code
 checks with their own coverage and assumptions.
-Inline preflight state is bounded to 32 plates and 32 findings, footprints and
-separations per plate. Counts and `*_inline_truncated` identify omitted inline
+Inline preflight state is bounded to 32 plates and 32 entries each for
+findings, potential findings, footprints and separations per plate.
+Counts and `*_inline_truncated` identify omitted inline
 evidence; read the complete report artifact and verify its SHA-256. These flags
 are separate from `findings_truncated`, which means analysis itself stopped at
-its finding budget and coverage remains incomplete.
+its finding budget and coverage remains incomplete. If
+`potential_findings_truncated` is true, additional possible overlaps were
+omitted while the analysis continued checking for established conflicts.
 
 Terminal states record `finished_unix_ms`. When a slice completes, the worker
 also writes `summary.json` next to the outputs, and `status` returns it as
@@ -356,14 +362,126 @@ the native files exist, but the checks found modeled interference.
 
 The report checks generated line envelopes against the final package's bed
 boundary and exclusion polygon, detects tower/part and tower/support interference,
-and checks explicit linear machine motion against geometry already deposited at
+and checks explicit motion against geometry already deposited at
 that point in the job. Execution order matters for sequential printing and descent
 to a lower tower. An intermediate obstruction is detected even when the travel's
 endpoints are clear. Generated width and height annotations supply the deposited
 envelopes; missing dimensions do not become zero-width geometry.
 This includes supported startup deposition before the first layer marker.
-Unclassified priming, stationary extrusion and unsupported startup firmware motion
-remain unresolved rather than disappearing from the coverage report.
+Unclassified priming and unsupported startup firmware motion remain unresolved.
+Stationary extrusion beyond retraction recovery counts as a possible deposit.
+During a print layer it leaves planned deposition coverage incomplete
+because the check cannot determine the shape of material deposited in place.
+
+The plate's `deposited_footprints` describe the generated plan
+(`scope: "generated_plan"`). They include modeled paths after a tool
+change even when the printer's internal motion is unknown. Each item's
+`paths` count includes individual straight segments of supported arcs.
+If the full plan is invalid, only the validated prefix is available.
+Check `complete` and `separations_complete` before interpreting distances.
+Missing motion can make the reported footprints incomplete.
+
+### How much of the plate was checked?
+
+An empty `findings` list can mean that no relevant paths were checked. Read
+the plate's `coverage`, `planned_geometry` and `checks` together.
+
+- `coverage.deposition` counts possible extrusion moves. `planned` counts moves
+  reconstructed from slicer commands. `definite` counts the subset whose state
+  remains known after accounting for firmware commands. `skipped` counts moves
+  outside that subset. Inspect `first_skip` and `first_planned_skip` for the
+  first affected line and reason. `coverage.deposition_features` breaks this
+  down by feature. `coverage.linear` also includes linear travel.
+- `planned_geometry.checked_paths` counts the paths actually examined by the
+  geometry checks. For a tower, inspect `prime_tower` and `part_or_support`.
+  A zero in either prevents a planned tower pass. A finding with
+  `evidence: "planned_geometry_only"` identifies a conflict in the slicer's
+  plan and blocks the result even if firmware motion remains unknown.
+- The plate's top-level `checks` and `checked_paths` cover movements whose state
+  is known. A completed analysis can have incomplete coverage. The report
+  describes G-code without observing the printer.
+
+### Arc coverage
+
+`coverage.arcs` counts source arc commands, including travel. The
+`coverage.arc_features` counts include both accepted and skipped commands
+by feature. Look at `coverage.arc_analysis` for the number of commands
+reconstructed (`planned`), rejected for inconsistent geometry (`invalid`),
+outside the supported syntax (`unsupported`) or missing reliable state
+(`uncertain`). Each category of skipped commands identifies its first
+affected line when available.
+
+The plan supports clockwise and counterclockwise XY arcs (`G2`, `G3`,
+`G02`, `G03`), including helical moves with a linear change in Z. Specify
+centre offsets relative to the start with I and J, or a signed radius R
+(negative for the longer arc). Full circles require offsets. The turn count
+P can be absent or 1. Absolute centre coordinates, other planes and multiple
+turns are outside this check.
+
+If start and end radii differ by more than 0.005 mm, the check skips the
+arc and reports the discrepancy. This tolerance matches the
+[Bambu Studio desktop checker](https://github.com/bambulab/BambuStudio/blob/613ba466542f049150998e17ebfb76cb03311863/bbs_test_tools/bbs_gcode_checker/GCodeChecker.cpp#L843-L847).
+It does not establish how a printer handles inconsistent radii. Preflight
+leaves the emitted G-code unchanged.
+
+For plate 1, inspect `preflight.plates["plate_1.gcode"].coverage.arc_analysis`.
+Use the corresponding G-code filename for other plates. In `preflight.json`,
+start at `plates`. The `radius_mismatches` count covers the whole plate.
+`prime_tower_radius_mismatches` counts the subset on the tower. Inspect
+`first_radius_mismatch` or `first_prime_tower_radius_mismatch` for the
+source line, layer, command and difference in millimetres (`radius_mismatch_mm`).
+
+If a tower arc has inconsistent radii, the plate's
+`prime_tower_recommendation` suggests two alternatives. In `process.overrides`,
+set `"wipe_tower_rotation_angle": "0"` for a 0° tower or set
+`"enable_arc_fitting": "disabled"` to keep the rotation. Re-slice and
+check the new plate report. Verify that `prime_tower_radius_mismatches`
+is zero, then review tower placement, planned path coverage and collision
+findings. Changing the angle can change the tower footprint.
+
+Valid arcs contribute short straight segments to `planned_geometry`.
+To limit memory use, preflight generates at most 1,000,000 arc segments
+per plate, including travel. A detailed plate can reach this limit because
+a full circle with a 100 mm radius takes about 320 segments. When the
+estimated upper bound for an arc exceeds the remaining budget, preflight
+skips the entire arc, counts it under `coverage.arc_analysis.uncertain`
+and records `arc_segment_budget_exhausted`. This leaves the slice and
+earlier findings intact. Preflight continues checking linear moves.
+`coverage.arc_analysis.segments` counts generated segments and
+`planned_geometry.checked_paths.arc_segments` counts segments actually
+checked for deposition or machine clearance. The geometry check expands
+each segment's XY bounds by up to 0.01 mm (`arc_error_limit_mm`) to account
+for rounding and the gap between the segment and the curve. Inspect
+`planned_geometry.potential_findings` for possible overlaps involving
+these bounds. They leave the affected check unmeasured unless a separate
+finding establishes a conflict.
+
+### Nozzle reach
+
+`nozzle_reach` checks the centre of the active nozzle along planned
+printing paths, including the tower. Coordinates are millimetres from the
+lower-left bed corner in the final G-code frame. The supported limits come
+from the [packaged OrcaSlicer profiles](https://github.com/chrisbennight/OrcaSlicer/tree/local-2.5.4-79d61e4/resources/profiles/BBL/machine).
+
+| Model and nozzle | X (mm) | Y (mm) | Z (mm) |
+| --- | --- | --- | --- |
+| A1 | 0–256 | 0–256 | 0–256 |
+| X1 Carbon | 0–256 | 0–256 | 0–250 |
+| H2D left | 0–325 | 0–320 | 0–320 |
+| H2D right | 25–350 | 0–320 | 0–325 |
+
+The H2D check looks up each material in the plate's G-code `filament_map`
+(`1` left, `2` right). Check `nozzles` for per-nozzle bounds and counts.
+Missing assignments, changed print limits or incomplete path coverage prevent
+a pass. The check counts each arc once and includes its extreme X and Y
+positions. If the arc's error margin straddles a limit, reach remains
+unmeasured. A point outside the limit beyond that margin produces a
+`nozzle_reach` finding and blocks the result. Other models report
+`unsupported` for this check.
+Service travel, nozzle switching and the inactive nozzle's physical clearance
+are outside these limits. The bed check separately considers extrusion width.
+
+### Machine clearance
 
 `prepare.clearance.machine_envelopes` accepts occupied component boxes relative
 to the active nozzle's G-code reference point. Supply each component's name,
@@ -398,11 +516,14 @@ recheck after a layout, material, settings, machine-envelope or output change.
 
 These checks use conservative rectangular line envelopes and translating
 component boxes. Intended support/brim contact and material interfaces are not
-tower collisions. Source-object solid intersections, rounded bead shape, arc
-clearance and firmware macro motion are outside this implementation's established
-coverage. Firmware conditionals leave subsequent motion/tool/extrusion state
-unverified: later explicit XYZ alone does not restore that history. Preflight
-retains earlier findings and marks the affected remainder unsupported.
+tower collisions. Source-object solid intersections, rounded bead shape and
+internal firmware motion are outside this implementation's established
+coverage. For the supported Bambu profiles, preflight recognizes conditional
+blocks (`M622` through `M623`) and filament changes (`M620` and `M621`).
+It can resume checking explicit planned paths when the needed coordinates,
+tool and extrusion state are known. It does not guess which conditional
+branch ran. Later XYZ coordinates alone cannot restore physical extrusion
+history. The report keeps earlier findings and identifies gaps in coverage.
 An absolute extrusion move without a known E origin also leaves that material's
 retraction debt uncertain. Later numerical E resets do not establish physical
 extrusion; those moves cannot create definite deposited obstacles. Each analysis

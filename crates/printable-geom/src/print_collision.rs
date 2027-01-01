@@ -13,6 +13,8 @@ use crate::GeometryError;
 
 const CONTACT_TOLERANCE_MM: f64 = 1e-6;
 pub const MAX_COLLISION_FINDINGS: usize = 512;
+/// Maximum XY deviation between the generated curve and a chord in the plan.
+pub const MAX_ARC_ERROR_MM: f64 = 0.01;
 /// Shared with G-code review; keeps orientation predicates and swept bounds in
 /// the supported numeric coordinate range.
 pub const MAX_PRINT_COORDINATE_MM: f64 = 1e7;
@@ -31,11 +33,14 @@ pub enum PathRole {
 pub struct PlannedMove {
     pub from_mm: [f64; 3],
     pub to_mm: [f64; 3],
+    /// Present for a chord of a circular path. Linear moves have no arc error.
+    pub arc_error_mm: Option<f64>,
     pub source_line: u64,
     pub layer: u32,
     pub object: Option<String>,
     pub role: PathRole,
-    pub material: usize,
+    /// An unknown material cannot establish which physical nozzle was active.
+    pub material: Option<usize>,
     pub travel: bool,
     pub width_mm: Option<f64>,
     pub height_mm: Option<f64>,
@@ -80,7 +85,7 @@ pub struct CollisionFinding {
     pub layer: u32,
     pub object: Option<String>,
     pub role: PathRole,
-    pub material: usize,
+    pub material: Option<usize>,
     pub position_mm: [f64; 3],
     pub other_source_line: Option<u64>,
     pub other_object: Option<String>,
@@ -89,8 +94,20 @@ pub struct CollisionFinding {
     pub evidence: &'static str,
 }
 
+/// Counts advance only after the corresponding check has finished for a path.
+#[derive(Debug, Default, Serialize)]
+pub struct CheckedPaths {
+    pub arc_segments: usize,
+    pub bed: usize,
+    pub part_or_support: usize,
+    pub prime_tower: usize,
+    pub toolhead: usize,
+    pub toolhead_travel: usize,
+}
+
 #[derive(Debug, Serialize)]
 pub struct CollisionReport {
+    pub checked_paths: CheckedPaths,
     pub bed: CheckState,
     pub tower_interference: CheckState,
     pub toolhead: CheckState,
@@ -100,13 +117,15 @@ pub struct CollisionReport {
     /// One finding per kind/object pair/component. Unlabeled moves retain their
     /// source-line identity so different obstacles are not silently combined.
     pub findings: Vec<CollisionFinding>,
+    pub potential_findings: Vec<CollisionFinding>,
+    pub potential_findings_truncated: bool,
 }
 
 #[derive(Debug, Serialize)]
 pub struct DepositedFootprint {
     pub object: Option<String>,
     pub role: PathRole,
-    pub material: usize,
+    pub material: Option<usize>,
     pub minimum_mm: [f64; 3],
     pub maximum_mm: [f64; 3],
     pub paths: usize,
@@ -123,7 +142,7 @@ pub fn deposited_footprints(
     if !validate(paths, None, &[], &mut continue_work)? {
         return Ok((Vec::new(), false));
     }
-    let mut groups = BTreeMap::<(Option<String>, PathRole, usize), DepositedFootprint>::new();
+    let mut groups = BTreeMap::new();
     let mut complete = true;
     for path in paths {
         if !continue_work() {
@@ -186,7 +205,8 @@ impl Prism {
             return None;
         }
         let (width, height) = (path.width_mm?, path.height_mm?);
-        if (path.from_mm[2] - path.to_mm[2]).abs() > CONTACT_TOLERANCE_MM {
+        let rise = (path.to_mm[2] - path.from_mm[2]).abs();
+        if path.arc_error_mm.is_none() && rise > CONTACT_TOLERANCE_MM {
             return None;
         }
         let dx = path.to_mm[0] - path.from_mm[0];
@@ -195,28 +215,35 @@ impl Prism {
         if length <= CONTACT_TOLERANCE_MM {
             return None;
         }
+        // The true centreline lies inside this distance of the chord. Inflate
+        // both XY axes, including the end margins, to contain the curved bead.
+        let radius = width / 2. + path.arc_error_mm.unwrap_or_default();
         Some(Self {
             center: [
                 (path.from_mm[0] + path.to_mm[0]) / 2.,
                 (path.from_mm[1] + path.to_mm[1]) / 2.,
-                path.to_mm[2] - height / 2.,
+                (path.from_mm[2] + path.to_mm[2] - height) / 2.,
             ],
             axes: [
                 [dx / length, dy / length, 0.],
                 [-dy / length, dx / length, 0.],
                 [0., 0., 1.],
             ],
-            half: [(length + width) / 2., width / 2., height / 2.],
+            // For a helix, include the full Z interval swept by this chord.
+            half: [length / 2. + radius, radius, (height + rise) / 2.],
         })
     }
 
-    fn machine(envelope: &ClearanceBox, nozzle: [f64; 3]) -> Self {
+    fn machine(envelope: &ClearanceBox, nozzle: [f64; 3], arc_error_mm: f64) -> Self {
         Self {
             center: std::array::from_fn(|i| {
                 nozzle[i] + (envelope.minimum_mm[i] + envelope.maximum_mm[i]) / 2.
             }),
             axes: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
-            half: std::array::from_fn(|i| (envelope.maximum_mm[i] - envelope.minimum_mm[i]) / 2.),
+            half: std::array::from_fn(|i| {
+                (envelope.maximum_mm[i] - envelope.minimum_mm[i]) / 2.
+                    + if i < 2 { arc_error_mm } else { 0. }
+            }),
         }
     }
 
@@ -287,6 +314,12 @@ fn validate(
             return Ok(false);
         }
         if path
+            .arc_error_mm
+            .is_some_and(|error| !(0.0..=MAX_ARC_ERROR_MM).contains(&error))
+        {
+            return Err(invalid("arc requires a bounded XY error"));
+        }
+        if path
             .from_mm
             .iter()
             .chain(&path.to_mm)
@@ -351,11 +384,14 @@ fn validate(
 
 fn interrupted_report() -> CollisionReport {
     CollisionReport {
+        checked_paths: CheckedPaths::default(),
         bed: CheckState::Unmeasured,
         tower_interference: CheckState::Unmeasured,
         toolhead: CheckState::Unmeasured,
         complete: false,
         findings_truncated: false,
+        potential_findings: Vec::new(),
+        potential_findings_truncated: false,
         missing_deposition_dimensions: false,
         findings: Vec::new(),
     }
@@ -376,6 +412,7 @@ pub fn check_print_paths(
     let mut deposits: Vec<Option<Prism>> = Vec::new();
     let mut tree = Bvh::new();
     let mut report = CollisionReport {
+        checked_paths: CheckedPaths::default(),
         bed: if plate.is_some() {
             CheckState::Passed
         } else {
@@ -389,6 +426,8 @@ pub fn check_print_paths(
         },
         complete: true,
         findings_truncated: false,
+        potential_findings: Vec::new(),
+        potential_findings_truncated: false,
         missing_deposition_dimensions: false,
         findings: Vec::new(),
     };
@@ -430,6 +469,7 @@ pub fn check_print_paths(
                     [point[0], point[1], path.to_mm[2]],
                 );
             }
+            report.checked_paths.bed += 1;
         }
         if let Some(current) = &current {
             for candidate in tree.intersect_aabb(&current.bounds()) {
@@ -479,14 +519,20 @@ pub fn check_print_paths(
                     );
                 }
             }
+            match path.role {
+                PathRole::PrimeTower => report.checked_paths.prime_tower += 1,
+                PathRole::Part | PathRole::Support => report.checked_paths.part_or_support += 1,
+                _ => {}
+            }
         }
         for envelope in boxes {
             if report.findings_truncated || !continue_work() {
                 report.complete = false;
                 break 'paths;
             }
-            let machine = Prism::machine(envelope, path.from_mm);
-            let end = Prism::machine(envelope, path.to_mm);
+            let error = path.arc_error_mm.unwrap_or_default();
+            let machine = Prism::machine(envelope, path.from_mm, error);
+            let end = Prism::machine(envelope, path.to_mm, error);
             let first = machine.bounds();
             let last = end.bounds();
             let swept = Aabb::new(first.mins.min(last.mins), first.maxs.max(last.maxs));
@@ -495,10 +541,15 @@ pub fn check_print_paths(
             // prefix grows monotonically backwards. Its final occupancy therefore
             // detects every self-interference during this move without treating
             // future material as an obstacle earlier in the sweep.
-            if current
-                .as_ref()
-                .is_some_and(|current| first_interference(&end, [0.; 3], current).is_some())
-            {
+            // A helical chord can also intersect its vertical envelope before
+            // the final position. This wider test can only yield a possible hit.
+            if let Some(fraction) = current.as_ref().and_then(|current| {
+                if path.arc_error_mm.is_some() {
+                    first_interference(&machine, velocity, current)
+                } else {
+                    first_interference(&end, [0.; 3], current).map(|_| 1.)
+                }
+            }) {
                 add_finding(
                     &mut report,
                     &mut seen,
@@ -506,7 +557,7 @@ pub fn check_print_paths(
                     Some(path),
                     Some(&envelope.component),
                     CollisionKind::ToolheadInterference,
-                    path.to_mm,
+                    std::array::from_fn(|i| path.from_mm[i] + velocity[i] * fraction),
                 );
             }
             for candidate in tree.intersect_aabb(&swept) {
@@ -533,6 +584,13 @@ pub fn check_print_paths(
                     );
                 }
             }
+        }
+        if !boxes.is_empty() {
+            report.checked_paths.toolhead += 1;
+            report.checked_paths.toolhead_travel += usize::from(path.travel);
+        }
+        if path.arc_error_mm.is_some() && (current.is_some() || !boxes.is_empty()) {
+            report.checked_paths.arc_segments += 1;
         }
         if report.findings_truncated || !continue_work() {
             report.complete = false;
@@ -588,6 +646,7 @@ fn state(previous: CheckState, incomplete: bool, failed: bool) -> CheckState {
 }
 
 type FindingKey = (
+    bool,
     CollisionKind,
     Option<String>,
     Option<u64>,
@@ -607,13 +666,29 @@ fn add_finding(
     kind: CollisionKind,
     position: [f64; 3],
 ) {
-    if report.findings.len() >= MAX_COLLISION_FINDINGS {
+    let potential = path.arc_error_mm.is_some() || other.is_some_and(|p| p.arc_error_mm.is_some());
+    if potential {
+        // An overlap with an expanded chord may be outside the actual arc.
+        // Keep checking later paths even when the potential list is full.
+        match kind {
+            CollisionKind::OutsideBed | CollisionKind::BedExclusion => {
+                report.bed = CheckState::Unmeasured
+            }
+            CollisionKind::TowerInterference => report.tower_interference = CheckState::Unmeasured,
+            CollisionKind::ToolheadInterference => report.toolhead = CheckState::Unmeasured,
+        }
+        if report.potential_findings.len() >= MAX_COLLISION_FINDINGS {
+            report.potential_findings_truncated = true;
+            return;
+        }
+    } else if report.findings.len() >= MAX_COLLISION_FINDINGS {
         report.findings_truncated = true;
         report.complete = false;
         return;
     }
     let other_object = other.and_then(|p| p.object.clone());
     let key = (
+        potential,
         kind,
         path.object.clone(),
         path.object.is_none().then_some(path.source_line),
@@ -628,7 +703,12 @@ fn add_finding(
     if !seen.insert(key) {
         return;
     }
-    report.findings.push(CollisionFinding {
+    let (findings, evidence) = if potential {
+        (&mut report.potential_findings, "possible_arc_overlap")
+    } else {
+        (&mut report.findings, "planned_rectangular_line_envelopes")
+    };
+    findings.push(CollisionFinding {
         kind,
         source_line: path.source_line,
         layer: path.layer,
@@ -640,7 +720,7 @@ fn add_finding(
         other_object,
         other_role: other.map(|p| p.role),
         component: component.map(str::to_owned),
-        evidence: "planned_rectangular_line_envelopes",
+        evidence,
     });
 }
 
@@ -777,11 +857,12 @@ mod tests {
         PlannedMove {
             from_mm: from,
             to_mm: to,
+            arc_error_mm: None,
             source_line: index,
             layer: 1,
             object: None,
             role,
-            material: 0,
+            material: Some(0),
             travel: false,
             width_mm: Some(0.4),
             height_mm: Some(0.2),
@@ -793,6 +874,105 @@ mod tests {
             minimum_mm: [-1., -1., 1.],
             maximum_mm: [1., 1., 4.],
         }
+    }
+
+    #[test]
+    fn potential_arc_contact_does_not_hide_exact_interference_with_the_same_object() {
+        let mut part = line([2., 5., 0.2], [8., 5., 0.2], PathRole::Part, 1);
+        part.object = Some("wall".into());
+        let mut arc = line([3., 5.405, 0.2], [5., 5.405, 0.2], PathRole::PrimeTower, 2);
+        arc.object = Some("tower".into());
+        arc.arc_error_mm = Some(MAX_ARC_ERROR_MM);
+        let mut exact = line([5., 5.405, 0.2], [5., 3., 0.2], PathRole::PrimeTower, 3);
+        exact.object = arc.object.clone();
+        let paths = [part, arc, exact];
+        let report = check_print_paths(&paths[..2], None, &[], || true).unwrap();
+        assert_eq!(report.tower_interference, CheckState::Unmeasured);
+        assert!(report.findings.is_empty());
+        assert_eq!(report.potential_findings.len(), 1);
+        assert_eq!(report.potential_findings[0].source_line, 2);
+        assert_eq!(report.checked_paths.arc_segments, 1);
+        let report = check_print_paths(&paths, None, &[], || true).unwrap();
+        assert_eq!(report.tower_interference, CheckState::Failed);
+        assert_eq!(report.findings.len(), 1);
+        assert_eq!(report.findings[0].source_line, 3);
+    }
+
+    #[test]
+    fn saturating_potential_evidence_does_not_stop_later_exact_checks() {
+        let plate = PlateGeometry {
+            boundary_mm: vec![[0., 0.], [30., 0.], [30., 30.], [0., 30.]],
+            exclusions_mm: Vec::new(),
+        };
+        let mut paths = (0..=MAX_COLLISION_FINDINGS)
+            .map(|i| {
+                let x = 40. + i as f64;
+                let mut arc = line([x, 2., 0.2], [x, 3., 0.2], PathRole::Part, i as u64 + 1);
+                arc.arc_error_mm = Some(MAX_ARC_ERROR_MM);
+                arc
+            })
+            .collect::<Vec<_>>();
+        let last = paths.len() as u64 + 1;
+        paths.push(line([40., 6., 0.2], [40., 7., 0.2], PathRole::Part, last));
+        let report = check_print_paths(&paths, Some(&plate), &[], || true).unwrap();
+        assert!(report.complete && report.potential_findings_truncated);
+        assert_eq!(report.potential_findings.len(), MAX_COLLISION_FINDINGS);
+        assert_eq!(report.findings.len(), 1);
+        assert_eq!(report.findings[0].source_line, last);
+        assert_eq!(report.bed, CheckState::Failed);
+    }
+
+    #[test]
+    fn bounded_arc_sweeps_include_vertical_extent_and_xy_uncertainty() {
+        let mut arc = line([2., 5., 0.2], [8., 5., 1.2], PathRole::Part, 1);
+        arc.arc_error_mm = Some(MAX_ARC_ERROR_MM);
+        let tower = line([5., 2., 0.6], [5., 8., 0.6], PathRole::PrimeTower, 2);
+        let report = check_print_paths(&[arc.clone(), tower], None, &[], || true).unwrap();
+        assert_eq!(report.tower_interference, CheckState::Unmeasured);
+        assert_eq!(report.potential_findings[0].other_source_line, Some(1));
+
+        let obstacle = line([2., 5., 1.4], [8., 5., 1.4], PathRole::Part, 1);
+        let mut travel = line([3., 6.205, 0.2], [6., 6.205, 0.2], PathRole::Part, 2);
+        travel.travel = true;
+        travel.arc_error_mm = Some(MAX_ARC_ERROR_MM);
+        let report = check_print_paths(&[obstacle, travel], None, &[head()], || true).unwrap();
+        assert_eq!(report.toolhead, CheckState::Unmeasured);
+        assert_eq!(
+            report.potential_findings[0].kind,
+            CollisionKind::ToolheadInterference
+        );
+        assert!(report.findings.is_empty());
+
+        arc.arc_error_mm = Some(f64::NAN);
+        assert!(check_print_paths(&[arc], None, &[], || true).is_err());
+    }
+
+    #[test]
+    fn path_counts_distinguish_deposition_and_explicit_toolhead_travel() {
+        let plate = PlateGeometry {
+            boundary_mm: vec![[0., 0.], [30., 0.], [30., 30.], [0., 30.]],
+            exclusions_mm: Vec::new(),
+        };
+        let part = line([2., 5., 0.2], [8., 5., 0.2], PathRole::Part, 1);
+        let mut travel = line(part.to_mm, [5., 2., 0.2], PathRole::PrimeTower, 2);
+        travel.travel = true;
+        let tower = line(travel.to_mm, [5., 8., 0.2], PathRole::PrimeTower, 3);
+        let mut missing = tower.clone();
+        missing.width_mm = None;
+        let paths = [part, travel, tower, missing];
+        let report = check_print_paths(&paths, Some(&plate), &[head()], || true).unwrap();
+        assert_eq!(report.checked_paths.bed, 2);
+        assert_eq!(report.checked_paths.part_or_support, 1);
+        assert_eq!(report.checked_paths.prime_tower, 1);
+        assert_eq!(report.checked_paths.toolhead, 4);
+        assert_eq!(report.checked_paths.toolhead_travel, 1);
+        assert_eq!(report.tower_interference, CheckState::Failed);
+        assert_eq!(report.bed, CheckState::Unmeasured);
+
+        let report = check_print_paths(&paths, None, &[], || true).unwrap();
+        assert_eq!(report.checked_paths.bed, 0);
+        assert_eq!(report.checked_paths.toolhead, 0);
+        assert_eq!(report.checked_paths.prime_tower, 1);
     }
 
     #[test]

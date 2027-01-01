@@ -187,7 +187,7 @@ pub fn facts(path: &Path) -> Result<PackageFacts, ToolError> {
     Ok(facts)
 }
 
-/// Only the effective native bed fields needed by collision analysis. Other
+/// Only the effective native bed and nozzle fields needed by collision analysis. Other
 /// imported configuration, including printer connection data, stays internal.
 pub(super) fn collision_settings(archive: &mut ZipArchive<File>) -> Result<Value, ToolError> {
     let bytes = read_entry(archive, SETTINGS_ENTRY, MAX_SETTINGS_BYTES)?;
@@ -208,6 +208,11 @@ pub(super) fn collision_settings(archive: &mut ZipArchive<File>) -> Result<Value
         _ => shared || per_extruder,
     };
     Ok(serde_json::json!({
+        "printer_model":settings["printer_model"].as_str().filter(|s| s.len() <= 128),
+        "printable_height":settings["printable_height"],
+        "extruder_printable_area":settings["extruder_printable_area"],
+        "extruder_printable_height":settings["extruder_printable_height"],
+        "nozzle_count":settings["nozzle_diameter"].as_array().map(Vec::len),
         "printable_area":settings["printable_area"],
         "bed_exclude_area":settings["bed_exclude_area"],
         "bed_exclusion_volumes_configured":volumes_configured,
