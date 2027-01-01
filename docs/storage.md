@@ -28,7 +28,7 @@ request disappears.
 
 Open chunked uploads share one temporary directory and its lock, so their number
 does not use up file descriptors. Each one is removed after five minutes without
-a new chunk; the directory goes with the last of them.
+a chunk or commit request; the directory goes with the last of them.
 
 Native CAD, slicer, OpenSCAD, and video-encoding processes inherit their staging
 leases. If a Rust worker exits while its native child survives, that child keeps

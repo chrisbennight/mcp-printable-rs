@@ -37,7 +37,7 @@ use crate::tools::blocking;
 /// dispatch; larger artifacts are streamed as a sequence of these chunks.
 pub const CHUNK_MAX_DECODED: usize = 1024 * 1024;
 
-/// An upload with no `begin`/`chunk` activity for this long is removed.
+/// An upload with no `begin`, `chunk` or `commit` for this long is removed.
 const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// One upload's mutable state. Guarded by an async mutex so a client's chunks
@@ -196,6 +196,8 @@ impl UploadRegistry {
             // (write_all can write some bytes then fail), leaving the file longer
             // than `written`. Roll it back to the tracked length so it holds only
             // fully-appended chunks, then append this one.
+            // A refused chunk can be retried, so it restarts the idle time too.
+            state.last_activity = Instant::now();
             truncate(&upload.staging(), state.written)?;
             let _storage = upload.scratch.admit_growth(decoded.len() as u64)?;
             append(&upload.staging(), &decoded)?;
@@ -238,8 +240,11 @@ impl UploadRegistry {
             // Discard any bytes a prior append left after erroring mid-write, so
             // the committed artifact contains only complete chunks.
             truncate(&upload.staging(), state.written)?;
-            let meta =
-                ws.commit_generated_artifact(&upload.target, &upload.staging(), upload.overwrite)?;
+            let committed =
+                ws.commit_generated_artifact(&upload.target, &upload.staging(), upload.overwrite);
+            // A failed commit can be retried for the full idle time.
+            state.last_activity = Instant::now();
+            let meta = committed?;
             // On success only: fence any racing chunk and drop the registry entry,
             // atomically with the commit in this detached job. On failure the entry
             // is kept so the caller can retry.
@@ -433,6 +438,25 @@ mod tests {
             Err(ToolError::UploadNotFound)
         ));
         assert!(ws.cleanup_preview().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_commit_near_the_deadline_can_still_be_retried() {
+        let root = TempDir::new().unwrap();
+        let ws = Arc::new(Workspace::open(Some(root.path()), None).unwrap());
+        ws.write_artifact("taken.stl", b"existing", false).unwrap();
+        let registry = UploadRegistry::new();
+        let id = registry
+            .begin(&ws, "taken.stl".into(), false)
+            .await
+            .unwrap();
+        registry.chunk(&id, b"model".to_vec()).await.unwrap();
+        tokio::time::sleep(UPLOAD_IDLE_TIMEOUT - Duration::from_secs(10)).await;
+        assert!(registry.commit(&id, &ws).await.is_err());
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        std::fs::remove_file(root.path().join("taken.stl")).unwrap();
+        registry.commit(&id, &ws).await.unwrap();
+        assert_eq!(ws.read_artifact("taken.stl").unwrap().1, b"model");
     }
 
     #[tokio::test(start_paused = true)]
