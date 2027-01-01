@@ -1223,7 +1223,9 @@ impl SliceWorker {
         {
             return Err(slice_error("cannot create native progress pipe"));
         }
-        let progress_pipe = pipe::OpenOptions::new().open_receiver(&progress_path)?;
+        let progress_pipe = pipe::OpenOptions::new()
+            .read_write(true)
+            .open_receiver(&progress_path)?;
         let profile_paths = (0..params.filaments.len())
             .map(|i| {
                 staging
