@@ -26,6 +26,10 @@ inputs), CAD and slicer staging, OpenSCAD staging, chunked and native uploads,
 and video encoding. Upload copying retains ownership even when its awaiting
 request disappears.
 
+Open chunked uploads share one temporary directory and its lock, so their number
+does not use up file descriptors. Each one is removed after five minutes without
+a new chunk; the directory goes with the last of them.
+
 Native CAD, slicer, OpenSCAD, and video-encoding processes inherit their staging
 leases. If a Rust worker exits while its native child survives, that child keeps
 the reservation and cleanup protection until it exits. Native programs must not

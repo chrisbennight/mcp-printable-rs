@@ -74,6 +74,15 @@ impl ManagedScratch {
         )
     }
 
+    /// Remove one file, without disturbing a storage scan that is running.
+    pub fn remove_file(&self, name: &str) -> Result<(), WsError> {
+        if Path::new(name).file_name() != Some(name.as_ref()) {
+            return Err(WsError::PathEscapes);
+        }
+        let _lock = self.workspace.storage_lock()?;
+        rustix::fs::unlinkat(&self.directory, name, AtFlags::empty()).map_err(errno_io)
+    }
+
     fn open_payload(
         &self,
         name: &str,
