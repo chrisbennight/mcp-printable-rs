@@ -86,7 +86,10 @@ fn connection(error: reqwest::Error) -> ToolError {
 /// The storage provider's own status and answer.
 async fn refused(operation: &str, response: reqwest::Response) -> ToolError {
     let status = response.status();
-    let answer = response.text().await.unwrap_or_default();
+    let answer = response.text().await.unwrap_or_else(|error| {
+        let cause = anyhow::Error::from(error.without_url());
+        format!("the answer could not be read: {cause:#}")
+    });
     tracing::warn!(%status, answer, "S3 {operation} failed");
     unavailable(format!("{operation} returned HTTP {status}: {answer}"))
 }
