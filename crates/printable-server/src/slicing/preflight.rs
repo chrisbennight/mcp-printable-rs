@@ -855,7 +855,8 @@ mod tests {
         let options = known_start();
         for (command, expected) in [
             ("G3 X16 Y10 I2 J0 E1", false),
-            ("G3 X16 Y10 I0 J0 E1", false),
+            ("G3 I0 J0 E1", false),
+            ("G3 X16 Y10 I0 J0 E1", true),
             ("G3 X17 Y10 I2 J0 E1", true),
         ] {
             let gcode = source(&format!("{program}{command}\n"));

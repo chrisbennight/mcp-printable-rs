@@ -501,10 +501,53 @@ mod tests {
     }
 
     #[test]
+    fn stationary_deposition_leaves_a_gap_without_creating_a_path() {
+        for stationary in ["G1 E1", "G1 X0 Y0 Z0 E1"] {
+            let paths = parse(
+                &format!("{LAYER}G1 E-1\nG1 E1\n{stationary}\nG1 X10 E1\n"),
+                "Bambu Lab A1",
+            );
+            assert!(!paths.planned_complete);
+            assert_eq!(paths.definite_moves().len(), 1);
+            assert_eq!(paths.coverage["linear"]["candidates"], 1);
+            let counts = &paths.coverage["deposition"];
+            assert_eq!(counts, &paths.coverage["deposition_features"]["part"]);
+            assert_eq!(counts["candidates"], 2);
+            assert_eq!(counts["planned"], 1);
+            assert_eq!(counts["skipped"], 1);
+            assert_eq!(
+                counts["first_planned_skip"],
+                serde_json::json!({"source_line":9, "layer":1, "reason":"stationary_extrusion_not_checked"})
+            );
+        }
+    }
+
+    #[test]
+    fn a_zero_radius_at_either_endpoint_still_reports_the_mismatch() {
+        for offset in [0, 2] {
+            let paths = parse(
+                &format!("{LAYER}G1 X10 Y10\n; FEATURE: Prime tower\nG2 X12 Y10 I{offset} J0 E1\n"),
+                "Bambu Lab H2D",
+            );
+            let arcs = &paths.coverage["arc_analysis"];
+            assert_eq!(arcs["invalid"], 1);
+            assert_eq!(arcs["segments"], 0);
+            assert_eq!(arcs["radius_mismatches"], 1);
+            assert_eq!(arcs["prime_tower_radius_mismatches"], 1);
+            assert_eq!(
+                arcs["first_prime_tower_radius_mismatch"],
+                serde_json::json!({"source_line":9,"layer":1,"command":"G2",
+                    "reason":"invalid_arc_radius_mismatch","radius_mismatch_mm":2.0})
+            );
+            assert!(!paths.planned_complete);
+        }
+    }
+
+    #[test]
     fn reports_only_the_first_radius_mismatch_per_scope() {
         let paths = parse(
             &format!(
-                "{LAYER}G2 X1 I0 E1\nG02 X4 I1 E1\n; FEATURE: Prime tower\n\
+                "{LAYER}G2 X0 I0 E1\nG02 X4 I1 E1\n; FEATURE: Prime tower\n\
                  G03 X9 I1 E1 ; private comment\nG2 X15 I2 E1\n"
             ),
             "Bambu Lab H2D",

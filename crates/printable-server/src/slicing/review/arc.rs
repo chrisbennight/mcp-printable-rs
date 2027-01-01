@@ -13,6 +13,10 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 const RADIUS_TOLERANCE_MM: f64 = 0.005;
 const SAGITTA_MM: f64 = MAX_ARC_ERROR_MM - RADIUS_TOLERANCE_MM - 0.0001;
 
+// A compact command may generate thousands of moves. Reserve space in the
+// slicer worker for the input paths, collision index and temporary geometry.
+pub(super) const MAX_ARC_SEGMENTS: u64 = 1_000_000;
+
 #[derive(Debug)]
 pub(super) struct Arc {
     centre: [f64; 2],
@@ -125,12 +129,15 @@ impl Arc {
         let end_y = to[1] - centre[1];
         let radius = x.hypot(y);
         let end_radius = end_x.hypot(end_y);
-        if !radius.is_finite() || radius == 0. || end_radius == 0. {
+        if !radius.is_finite() || !end_radius.is_finite() {
             return Err(Gap::Invalid("invalid_arc_radius", None));
         }
         let mismatch = (radius - end_radius).abs();
         if mismatch > RADIUS_TOLERANCE_MM {
             return Err(Gap::Invalid("invalid_arc_radius_mismatch", Some(mismatch)));
+        }
+        if radius == 0. || end_radius == 0. {
+            return Err(Gap::Invalid("invalid_arc_radius", None));
         }
         let start = y.atan2(x);
         let sweep = if full {
@@ -169,15 +176,26 @@ impl Arc {
             })
     }
 
+    fn step(&self) -> f64 {
+        // The maximum gap between circle and chord is r*(1-cos(angle/2)),
+        // bounded above by r*angle²/8. A helix has linear Z over that angle.
+        (8. * SAGITTA_MM / self.radius).sqrt().min(FRAC_PI_2)
+    }
+
+    pub fn fits_budget(&self, used: u64) -> bool {
+        // Splitting at each of the four cardinal extrema can round up by
+        // one extra segment. Check the entire arc before allocating any.
+        let bound = (self.sweep.abs() / self.step()).ceil() as u64 + 4;
+        bound <= MAX_ARC_SEGMENTS.saturating_sub(used)
+    }
+
     pub fn append(
         &self,
         source: &PlannedMove,
         moves: &mut Vec<PlannedMove>,
         limit: &ProcessingLimit,
     ) -> Result<(), ToolError> {
-        // The maximum gap between circle and chord is r*(1-cos(angle/2)),
-        // bounded above by r*angle²/8. A helix has linear Z over that angle.
-        let step = (8. * SAGITTA_MM / self.radius).sqrt().min(FRAC_PI_2);
+        let step = self.step();
         let mut stops = self.extrema().collect::<Vec<_>>();
         stops.sort_by(|a, b| a.0.total_cmp(&b.0));
         let [x, y, z] = source.to_mm;

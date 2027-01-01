@@ -179,11 +179,17 @@ def verify_print_paths(plate, expected_nozzles, tower_angle=None):
         tower = coverage["deposition_features"]["prime_tower"]
         assert coverage["arc_features"]["prime_tower"] > 0, coverage
         if tower_angle == 0:
-            assert tower["planned"] == tower["candidates"], tower
-        elif tower["planned"] < tower["candidates"]:
+            assert arcs["prime_tower_radius_mismatches"] == 0, arcs
+            assert "prime_tower_recommendation" not in plate
+            if tower["planned"] < tower["candidates"]:
+                assert tower["first_planned_skip"]["reason"] == "stationary_extrusion_not_checked", tower
+                assert plan["checks"]["tower_interference"] != "passed", plan
+        else:
             # The pinned slicer can rotate endpoints without rotating centre offsets.
-            assert tower["first_planned_skip"]["reason"] == "invalid_arc_radius_mismatch", tower
-            assert arcs["first_invalid"]["radius_mismatch_mm"] > 0.005, arcs
+            assert tower["planned"] < tower["candidates"], tower
+            assert arcs["prime_tower_radius_mismatches"] > 0, arcs
+            assert arcs["first_prime_tower_radius_mismatch"]["radius_mismatch_mm"] > 0.005, arcs
+            assert plate["prime_tower_recommendation"]
             assert plan["checks"]["tower_interference"] != "passed", plan
     assert plate["checks"]["toolhead"] == "unmeasured", plate["checks"]
     assert not plate["coverage_complete"] and plate["status"] != "modeled_checks_passed"

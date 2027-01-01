@@ -368,8 +368,10 @@ to a lower tower. An intermediate obstruction is detected even when the travel's
 endpoints are clear. Generated width and height annotations supply the deposited
 envelopes; missing dimensions do not become zero-width geometry.
 This includes supported startup deposition before the first layer marker.
-Unclassified priming, stationary extrusion and unsupported startup firmware motion
-remain unresolved.
+Unclassified priming and unsupported startup firmware motion remain unresolved.
+Stationary extrusion beyond retraction recovery counts as a possible deposit.
+During a print layer it leaves planned deposition coverage incomplete
+because the check cannot determine the shape of material deposited in place.
 
 ### How much of the plate was checked?
 
@@ -430,6 +432,13 @@ is zero, then review tower placement, planned path coverage and collision
 findings. Changing the angle can change the tower footprint.
 
 Valid arcs contribute short straight segments to `planned_geometry`.
+To limit memory use, preflight generates at most 1,000,000 arc segments
+per plate, including travel. A detailed plate can reach this limit because
+a full circle with a 100 mm radius takes about 320 segments. When the
+estimated upper bound for an arc exceeds the remaining budget, preflight
+skips the entire arc, counts it under `coverage.arc_analysis.uncertain`
+and records `arc_segment_budget_exhausted`. This leaves the slice and
+earlier findings intact. Preflight continues checking linear moves.
 `coverage.arc_analysis.segments` counts generated segments and
 `planned_geometry.checked_paths.arc_segments` counts segments actually
 checked for deposition or machine clearance. The geometry check expands

@@ -502,11 +502,18 @@ impl Parser {
                         ));
                         return self.segment(from, to, travel, request);
                     }
-                    if !values.keys().any(|axis| b"XYZ".contains(axis)) {
+                    if !values.keys().any(|axis| b"XYZ".contains(axis))
+                        || (capture.segment_known && from == to)
+                    {
                         if capture.possible_deposition {
-                            capture
-                                .unresolved
-                                .insert("stationary_extrusion_not_checked".into());
+                            let reason = "stationary_extrusion_not_checked";
+                            capture.unresolved.insert(reason.into());
+                            capture.record_deposition(
+                                self.layer,
+                                Self::path_role(&self.feature),
+                                Some(reason),
+                                false,
+                            );
                         }
                         return Ok(());
                     }
@@ -678,6 +685,26 @@ impl Parser {
             && (request.features.is_empty() || request.features.contains(&self.feature))
     }
 
+    fn path_role(feature: &str) -> PathRole {
+        match feature {
+            "Prime tower" | "Wipe tower" => PathRole::PrimeTower,
+            "Support" | "Support interface" | "Support transition" => PathRole::Support,
+            "Skirt" | "Skirt/Brim" | "Brim" => PathRole::Brim,
+            "Inner wall"
+            | "Outer wall"
+            | "Overhang wall"
+            | "Sparse infill"
+            | "Internal solid infill"
+            | "Top surface"
+            | "Bottom surface"
+            | "Ironing"
+            | "Bridge"
+            | "Internal Bridge"
+            | "Gap infill" => PathRole::Part,
+            _ => PathRole::Other,
+        }
+    }
+
     fn segment(
         &mut self,
         from: [f64; 3],
@@ -690,31 +717,7 @@ impl Parser {
         }
         if let Some(capture) = &mut self.preflight {
             let arc = capture.arc.take();
-            if arc.is_none() && capture.segment_known && from == to {
-                if !travel {
-                    capture
-                        .unresolved
-                        .insert("stationary_extrusion_not_checked".into());
-                }
-                return Ok(());
-            }
-            let role = match self.feature.as_str() {
-                "Prime tower" | "Wipe tower" => PathRole::PrimeTower,
-                "Support" | "Support interface" | "Support transition" => PathRole::Support,
-                "Skirt" | "Skirt/Brim" | "Brim" => PathRole::Brim,
-                "Inner wall"
-                | "Outer wall"
-                | "Overhang wall"
-                | "Sparse infill"
-                | "Internal solid infill"
-                | "Top surface"
-                | "Bottom surface"
-                | "Ironing"
-                | "Bridge"
-                | "Internal Bridge"
-                | "Gap infill" => PathRole::Part,
-                _ => PathRole::Other,
-            };
+            let role = Self::path_role(&self.feature);
             let mut gap = if capture.firmware.conditional() {
                 Some("unsupported_conditional_firmware_motion")
             } else if !capture.segment_known {
@@ -751,6 +754,9 @@ impl Parser {
                 let result = match (curve, gap) {
                     (Err(reason), _) => Err(reason),
                     (_, Some(reason)) => Err(arc::Gap::Uncertain(reason)),
+                    (Ok(curve), None) if !curve.fits_budget(analysis.segments) => {
+                        Err(arc::Gap::Uncertain("arc_segment_budget_exhausted"))
+                    }
                     (Ok(curve), None) => Ok(curve),
                 };
                 match result {
@@ -1380,6 +1386,40 @@ mod tests {
             let file = dir.open_file("segments.json").unwrap();
             assert_eq!(file.metadata().unwrap().len(), 0);
         }
+    }
+
+    #[test]
+    fn arc_budget_skips_whole_curves_and_keeps_later_straight_paths() {
+        let request = review_request();
+        let mut parser = Parser::new();
+        parser.limit = Some(processing_limit(&request).unwrap());
+        let mut capture = PreflightCapture::default();
+        let used = arc::MAX_ARC_SEGMENTS - 100;
+        capture.coverage.arc_analysis.segments = used;
+        parser.preflight = Some(capture);
+        for line in [
+            "G90",
+            "M83",
+            "; CHANGE_LAYER",
+            "; LAYER_HEIGHT: 0.2",
+            "; LINE_WIDTH: 0.4",
+            "; FEATURE: Outer wall",
+            "G1 X0 Y0 Z0.2",
+            "G2 I100 J0",
+            "G3 I100 J0 E1",
+            "G1 X10 E1",
+        ] {
+            parser.line(line, &request).unwrap();
+        }
+        let capture = parser.preflight.unwrap();
+        assert_eq!(capture.coverage.arc_analysis.segments, used);
+        assert_eq!(capture.coverage.arc_analysis.planned, 0);
+        assert!(capture.unresolved.contains("arc_segment_budget_exhausted"));
+        assert!(capture.planned_incomplete);
+        assert!(!capture.coverage.motion_complete());
+        assert_eq!(capture.moves.len(), 1);
+        assert_eq!(capture.moves[0].to_mm, [10., 0., 0.2]);
+        assert!(capture.moves[0].arc_error_mm.is_none());
     }
 
     #[test]
