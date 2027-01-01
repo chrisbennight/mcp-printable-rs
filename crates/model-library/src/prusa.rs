@@ -321,16 +321,16 @@ impl Client {
             .append_pair("language", "en");
 
         // Follow redirects on the Prusa Account origin to reach the login page.
-        let (login_url, login_exchange) = self
+        let (login_url, login_exchange, submitted) = self
             .follow_prusa_redirects(authorize_url, &mut cookies)
             .await?;
         if login_exchange.challenged() {
-            return Err(challenged(&login_exchange, &sent("", &cookies)));
+            return Err(challenged(&login_exchange, &sent("", &submitted)));
         }
         if !login_exchange.status.is_success() {
             return Err(prusa_refusal(
                 &login_exchange,
-                &sent("", &cookies),
+                &sent("", &submitted),
                 "Prusa Account login page",
             ));
         }
@@ -484,11 +484,12 @@ impl Client {
         )
     }
 
+    /// Returns the last answer with its address and the cookies sent for it.
     async fn follow_prusa_redirects(
         &self,
         mut url: Url,
         cookies: &mut BTreeMap<String, String>,
-    ) -> Result<(Url, Exchange), LibraryError> {
+    ) -> Result<(Url, Exchange, BTreeMap<String, String>), LibraryError> {
         let allowed_origin = self.endpoints.prusa_account.origin();
         for _ in 0..=MAXIMUM_REDIRECTS {
             if url.origin() != allowed_origin {
@@ -499,6 +500,7 @@ impl Client {
                 req = req.header(header::COOKIE, cookie_header);
             }
             let exchange = self.exchange(SITE, req).await?;
+            let submitted = cookies.clone();
             collect_cookies(&exchange, cookies);
             if exchange.status.is_redirection() {
                 let location = exchange
@@ -520,7 +522,7 @@ impl Client {
                     })?;
                 continue;
             }
-            return Ok((url, exchange));
+            return Ok((url, exchange, submitted));
         }
         Err(LibraryError::UnexpectedReply {
             site: SITE,
