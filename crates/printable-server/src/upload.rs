@@ -83,8 +83,7 @@ impl UploadRegistry {
     }
 
     /// Open a new upload for `target`, returning its opaque id. Rejects on an
-    /// unconfined server, reserved internal destinations, and a full
-    /// concurrent-upload registry (after reclaiming timed-out uploads).
+    /// unconfined server and reserved internal destinations.
     pub async fn begin(
         &self,
         workspace: &Arc<Workspace>,

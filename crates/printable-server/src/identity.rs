@@ -149,6 +149,8 @@ struct TokenVerifier {
 struct CachedKeys {
     /// The last successfully fetched key set, used until the next one.
     keys: Option<JwkSet>,
+    /// Why the last refresh failed.
+    error: String,
     /// The key service is not contacted again before this time.
     next_refresh: Instant,
 }
@@ -173,10 +175,7 @@ impl TokenVerifier {
         let header = decode_header(token)?;
         ensure!(header.alg == Algorithm::RS256, "the algorithm is not RS256");
         let kid = header.kid.context("the token names no key")?;
-        let keys = self
-            .keys()
-            .await
-            .context("signing keys could not be fetched")?;
+        let keys = self.keys().await?;
         let key = DecodingKey::from_jwk(keys.find(&kid).context("unknown signing key")?)?;
         ensure!(
             key.family() == AlgorithmFamily::Rsa,
@@ -194,7 +193,7 @@ impl TokenVerifier {
         Ok(claims)
     }
 
-    async fn keys(&self) -> Option<JwkSet> {
+    async fn keys(&self) -> anyhow::Result<JwkSet> {
         // Serialize refreshes and space out failed ones too. Unknown key IDs
         // and an unavailable key service cannot force unbounded requests to it.
         let mut cache = self.cache.lock().await;
@@ -208,6 +207,7 @@ impl TokenVerifier {
             let previous = cache.take().and_then(|cached| cached.keys);
             let cached = cache.insert(CachedKeys {
                 keys: previous,
+                error: "the last fetch did not finish".into(),
                 next_refresh: Instant::now() + RETRY_AFTER_FAILURE,
             });
             let fetched = self.fetch_keys().await;
@@ -219,13 +219,17 @@ impl TokenVerifier {
                 }
                 // A slow failure waits the full delay from when it ended.
                 Err(error) => {
-                    let error = anyhow::Error::from(error);
-                    tracing::warn!("signing keys could not be fetched: {error:#}");
+                    cached.error = format!("{:#}", anyhow::Error::from(error));
+                    tracing::warn!("signing keys could not be fetched: {}", cached.error);
                     cached.next_refresh = now + RETRY_AFTER_FAILURE;
                 }
             }
         }
-        cache.as_ref()?.keys.clone()
+        let cached = cache.as_ref().context("no signing keys")?;
+        cached
+            .keys
+            .clone()
+            .with_context(|| format!("signing keys could not be fetched: {}", cached.error))
     }
 
     async fn fetch_keys(&self) -> reqwest::Result<JwkSet> {

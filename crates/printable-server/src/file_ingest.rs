@@ -221,12 +221,16 @@ impl IncomingFiles {
         if params
             .name
             .as_ref()
-            .is_some_and(|name| name.len() > 1024 || name.chars().any(char::is_control))
-            || params.mime_type.as_ref().is_some_and(|mime| {
-                mime.len() > 256 || mime.parse::<axum::http::HeaderValue>().is_err()
-            })
+            .is_some_and(|name| name.chars().any(char::is_control))
+            || params
+                .mime_type
+                .as_ref()
+                .is_some_and(|mime| mime.parse::<axum::http::HeaderValue>().is_err())
         {
-            return Err(ToolError::Validation("invalid file metadata".into()));
+            return Err(ToolError::Validation(
+                "name must have no control characters, and mimeType must be a valid header value"
+                    .into(),
+            ));
         }
         if params.name.as_ref().is_some_and(|name| {
             let name = name.to_ascii_lowercase();

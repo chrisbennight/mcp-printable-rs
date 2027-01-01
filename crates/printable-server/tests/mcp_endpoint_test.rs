@@ -2744,4 +2744,19 @@ async fn gateway_endpoint_accepts_its_bearer_or_a_signed_token() {
         assert_eq!(refused, Err((401, body)));
     }
     server.shutdown().await;
+
+    // Without any fetched key, the caller sees why the fetch failed.
+    let mut settings = config(Some("gateway")).unwrap();
+    settings.agw_signed_token.as_mut().unwrap().jwks_url =
+        format!("{}/gone", issuer.uri()).parse().unwrap();
+    let server = start_with_settings(settings).await;
+    let response = http
+        .post(format!("{}/agw/mcp", server.base))
+        .bearer_auth(signed_token(json!({})))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 401);
+    assert!(response.text().await.unwrap().contains("404 Not Found"));
+    server.shutdown().await;
 }
