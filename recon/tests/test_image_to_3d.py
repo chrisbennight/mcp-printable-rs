@@ -36,7 +36,7 @@ class Filaments(unittest.TestCase):
         for material, name, code in (
                 ("PLA", "PLA Basic Red", "10200"), ("PLA", "Red", "10200"), ("PLA", "White", "10100"),
                 ("PLA", "Bambu Green", "10501"), ("PLA", "Green", "10501"), ("PLA", "10600", "10601"), ("PLA", "Palette Cyan", "18600"),
-                ("PETG", "Black", "33102")):
+                ("PETG", "Black", "33102"), ("PETG", "30400", "30400")):
             with self.subTest(name=name):
                 spool, row, _ = self.one(material, name=name)
                 self.assertIn(f"({code})", row["filament"])

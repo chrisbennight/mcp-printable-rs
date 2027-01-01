@@ -48,7 +48,7 @@ def matches(name: str, material: str, entries: list[dict], color: str = "") -> l
     asked = words(name)
     entries = [e for e in entries if material.lower() in words(e["line"])]
     agreeing = [e for e in entries if not color or color in listed_colours(e)]
-    hits = [e for e in agreeing if e.get("code") in asked]
+    hits = coded = [e for e in agreeing if e.get("code") in asked]
     if not hits:
         sliced = words(SLICED_LINE[material])
         ranked: dict[tuple, list[dict]] = {}
@@ -57,12 +57,17 @@ def matches(name: str, material: str, entries: list[dict], color: str = "") -> l
             if asked <= line | colour | words(entry["brand"]):
                 ranked.setdefault((line != sliced, not colour <= asked), []).append(entry)
         hits = ranked[min(ranked)] if ranked else []
-    # One filament can be listed under two codes. Keep the one with more values.
+    # One filament can be listed under two codes. Prefer measured values, then
+    # the td of a code that was asked for, then the entry with more values.
     def same(a: dict, b: dict) -> bool:
         return (a["brand"], a["line"], colour_words(a)) == (b["brand"], b["line"], colour_words(b)) and bool(
             listed_colours(a) & listed_colours(b))
 
-    best = [max((e for e in entries if same(e, hit)), key=lambda e: len(e["values"])) for hit in hits]
+    def worth(e: dict) -> tuple:
+        keys = {key for v in e["values"] for key in v}
+        return "solid" in keys, e in coded and "td" in keys, len(e["values"])
+
+    best = [max((e for e in entries if same(e, hit)), key=worth) for hit in hits]
     return [e for i, e in enumerate(best) if e not in best[:i]]
 
 
@@ -184,8 +189,9 @@ def resolve(filaments: list[dict], material: str, color_model: str) -> tuple[lis
 def outside_measured_conditions(runs, library: list[Spool], thickness: np.ndarray, nozzle: float) -> list[str]:
     """How a plan that uses the table's measured values differs from the plates they came from."""
     table = json.loads(TABLE.read_text(encoding="utf-8"))
-    measured = {tuple(v["solid"]) for e in table["filaments"] for v in e["values"] if "solid" in v}
-    if not any(library[s].solid in measured for s, _ in runs):
+    measured = [(tuple(v["solid"]), tuple(v["absorption"])) for e in table["filaments"] for v in e["values"]
+                if "solid" in v]
+    if not any((library[s].solid, library[s].absorption) in measured for s, _ in runs):
         return []
     plates = table["sources"]["plates"]["conditions"]
     first, count = runs[0]
