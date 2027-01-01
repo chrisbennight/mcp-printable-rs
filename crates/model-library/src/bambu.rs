@@ -352,6 +352,7 @@ impl Client {
             Credential::NotApplicable,
             exchange.challenged(),
             &[],
+            None,
         ))
     }
 
@@ -501,7 +502,14 @@ fn sign_in_refusal(exchange: &Exchange, default: &str) -> LibraryError {
                 exchange.status
             ),
         },
-        _ => classify(SITE, exchange.status, Credential::NotApplicable, false, &[]),
+        _ => classify(
+            SITE,
+            exchange.status,
+            Credential::NotApplicable,
+            false,
+            &[],
+            None,
+        ),
     }
 }
 

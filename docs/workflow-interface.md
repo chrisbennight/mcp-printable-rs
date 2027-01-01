@@ -450,7 +450,9 @@ To add a stateless `/agw/mcp` endpoint, set `PRINTABLE_AGW_BEARER` to a
 64-character lowercase hexadecimal secret alongside the S3 settings.
 Only the trusted gateway should hold that bearer. It must replace
 `x-forwarded-user` with the verified subject on every request and remove
-`x-mcp-identity`. Keep a separate storage prefix per installation.
+`x-mcp-identity`. Keep a separate storage prefix per installation. If you set
+this bearer to the same value as `PRINTABLE_MCP_BEARER`, any holder of that
+key can name any user on `/agw/mcp`.
 
 To also accept a signed RS256 token instead of that bearer, set
 `PRINTABLE_AUTHENTIK_ISSUER`, `PRINTABLE_AUTHENTIK_JWKS_URL`,

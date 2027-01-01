@@ -482,7 +482,7 @@ async fn makerworld_refusals_are_classified() {
         LibraryError::Forbidden {
             site: Site::MakerWorld,
             reason:
-                "profile download link request returned HTTP 403 Forbidden: no reason was given"
+                "profile download link request returned HTTP 403 Forbidden: the site's message is left out because it repeats the access token"
                     .into()
         }
     );
@@ -843,7 +843,9 @@ async fn printables_field_errors_are_refusals_and_rejected_requests_give_the_sit
         client.model(Site::Printables, "3").await.unwrap_err(),
         LibraryError::RequestRejected {
             site: Site::Printables,
-            reason: "Unknown type \"DownloadFileInput\"".into()
+            reason:
+                "GraphQL request returned HTTP 400 Bad Request: Unknown type \"DownloadFileInput\""
+                    .into()
         }
     );
     assert_eq!(
@@ -974,6 +976,70 @@ async fn printables_turnstile_errors_classify_as_credentials_required_or_authent
         !err.to_string().contains("SECRET_PRINTABLES_TOKEN"),
         "{err}"
     );
+}
+
+/// The error for a signed-in Printables download that the site refuses with
+/// `reply`, when another request replaces the stored token before the answer.
+async fn signed_in_refusal(reply: ResponseTemplate) -> LibraryError {
+    let site = MockServer::start().await;
+    Mock::given(body_partial_json(json!({"operationName": "ModelFiles"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"print": {"id": "1", "name": "Key", "stls": [{"id": "2", "name": "Key.stl"}]}}
+        })))
+        .mount(&site)
+        .await;
+    Mock::given(body_partial_json(
+        json!({"operationName": "GetDownloadLink"}),
+    ))
+    .respond_with(reply.set_delay(std::time::Duration::from_millis(300)))
+    .expect(1)
+    .mount(&site)
+    .await;
+    let client = client(
+        &site,
+        Credentials {
+            printables: token("SENT_TOKEN"),
+            ..Credentials::default()
+        },
+    );
+    let model = client.model(Site::Printables, "1").await.unwrap();
+    let (refused, ()) = tokio::join!(client.open_file(&model, "stl-2", 1024), async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        client.set_token(Site::Printables, token("NEXT_TOKEN"));
+    });
+    refused.unwrap_err()
+}
+
+#[tokio::test]
+async fn signed_in_refusals_give_the_site_reason_but_never_the_sent_token() {
+    for (status, answer) in [
+        (200, r#"{"errors":[{"message":"MESSAGE"}]}"#),
+        (
+            200,
+            r#"{"data":{"getDownloadLink":null},"errors":[{"message":"MESSAGE"}]}"#,
+        ),
+        (
+            200,
+            r#"{"data":{"getDownloadLink":{"ok":false,"errors":[{"messages":["MESSAGE"]}]}}}"#,
+        ),
+        (400, r#"{"errors":[{"message":"MESSAGE"}]}"#),
+        (403, r#"{"error":"MESSAGE"}"#),
+    ] {
+        let reply = |message: &str| {
+            ResponseTemplate::new(status)
+                .set_body_raw(answer.replace("MESSAGE", message), "application/json")
+        };
+        let error = signed_in_refusal(reply("Club members only"))
+            .await
+            .to_string();
+        assert!(error.contains("Club members only"), "{error}");
+        // The second form writes the first letter as a JSON escape.
+        for echo in ["bad SENT_TOKEN", r"bad \u0053ENT_TOKEN"] {
+            let error = signed_in_refusal(reply(echo)).await.to_string();
+            assert!(!error.contains("SENT_TOKEN"), "{error}");
+            assert!(error.contains("repeats the access token"), "{error}");
+        }
+    }
 }
 
 #[tokio::test]

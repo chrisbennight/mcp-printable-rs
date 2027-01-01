@@ -725,6 +725,7 @@ fn sign_in_refusal(exchange: &Exchange, default_reason: &str) -> LibraryError {
         Credential::NotApplicable,
         false,
         &exchange.body,
+        None,
     ) {
         LibraryError::Forbidden { reason, .. } | LibraryError::RequestRejected { reason, .. } => {
             LibraryError::SignInRejected { site: SITE, reason }

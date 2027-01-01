@@ -37,7 +37,7 @@ impl Client {
             .map_err(|error| ApiError::Unavailable(crate::connection(error)))?;
         let status = response.status();
         if !status.is_success() {
-            let body = response.bytes().await.unwrap_or_default();
+            let body = crate::refusal_body(response).await;
             return Err(crate::status_error(status, &body, false));
         }
         if response

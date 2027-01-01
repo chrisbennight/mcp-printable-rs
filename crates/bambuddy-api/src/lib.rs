@@ -225,33 +225,21 @@ impl Client {
         mutation: bool,
     ) -> Result<T, ApiError> {
         let status = response.status();
-        let mut response = response;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|error| uncertain(mutation, connection(error)))?
-        {
-            if bytes.len().saturating_add(chunk.len()) > MAXIMUM_RESPONSE_BYTES {
-                return Err(if mutation {
-                    ApiError::AmbiguousOutcome(format!(
-                        "HTTP {status} with more than {MAXIMUM_RESPONSE_BYTES} bytes"
-                    ))
-                } else {
-                    ApiError::ResponseTooLarge
-                });
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        if matches!(status.as_u16(), 400 | 409 | 422) {
-            return Err(ApiError::Rejected(Box::new(rejection::Rejection::decode(
-                status.as_u16(),
-                &bytes,
-            ))));
-        }
         if !status.is_success() {
-            return Err(status_error(status, &bytes, mutation));
+            let bytes = refusal_body(response).await;
+            return Err(if matches!(status.as_u16(), 400 | 409 | 422) {
+                ApiError::Rejected(Box::new(rejection::Rejection::decode(
+                    status.as_u16(),
+                    &bytes,
+                )))
+            } else {
+                status_error(status, &bytes, mutation)
+            });
         }
+        let bytes = read_body(response).await.map_err(|failure| match failure {
+            BodyFailure::TooLarge if !mutation => ApiError::ResponseTooLarge,
+            failure => uncertain(mutation, format!("HTTP {status}: {failure}")),
+        })?;
         serde_json::from_slice(&bytes).map_err(|error| {
             let reason = format!("HTTP {status}: {error}");
             if mutation {
@@ -261,6 +249,38 @@ impl Client {
             }
         })
     }
+}
+
+/// Why a response body could not be read.
+#[derive(Debug, Error)]
+enum BodyFailure {
+    #[error("the response is larger than {MAXIMUM_RESPONSE_BYTES} bytes")]
+    TooLarge,
+    #[error("the response was interrupted: {0}")]
+    Interrupted(String),
+}
+
+async fn read_body(mut response: reqwest::Response) -> Result<Vec<u8>, BodyFailure> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| BodyFailure::Interrupted(connection(error)))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAXIMUM_RESPONSE_BYTES {
+            return Err(BodyFailure::TooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// The body of an unsuccessful response. Its status already decides the
+/// outcome, so an unreadable body only replaces the reason.
+pub(crate) async fn refusal_body(response: reqwest::Response) -> Vec<u8> {
+    read_body(response)
+        .await
+        .unwrap_or_else(|failure| format!("no reason available: {failure}").into_bytes())
 }
 
 /// A failure that leaves a mutation's outcome unknown.
@@ -395,6 +415,37 @@ mod tests {
                 .expect_err("ambiguous mutation"),
             ApiError::AmbiguousOutcome(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_with_an_unreadable_body_is_still_a_refusal() {
+        for status in [401, 403, 404, 409] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(status).set_body_bytes(vec![
+                    b'x';
+                    MAXIMUM_RESPONSE_BYTES
+                        + 1
+                ]))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let error = client(&server)
+                .control(7, ControlAction::Stop)
+                .await
+                .expect_err("refused mutation");
+            assert!(
+                matches!(
+                    (status, &error),
+                    (401, ApiError::Authentication(_))
+                        | (403, ApiError::Forbidden(_))
+                        | (404, ApiError::NotFound(_))
+                        | (409, ApiError::Rejected(_))
+                ),
+                "{status}: {error:?}"
+            );
+            assert!(format!("{error:?}").contains("larger than"), "{error:?}");
+        }
     }
 
     #[tokio::test]
