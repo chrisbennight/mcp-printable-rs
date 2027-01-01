@@ -140,10 +140,14 @@ impl UploadRegistry {
                     scratch
                 }
             };
-            let _storage = scratch.admit_growth(target.len() as u64)?;
             let (target_file, mut file) = StagedFile::create(Arc::clone(&scratch))?;
-            file.write_all(target.as_bytes())?;
-            let (staged, _) = StagedFile::create(scratch)?;
+            let (staged, _) = StagedFile::create(Arc::clone(&scratch))?;
+            {
+                // Released before a failed write removes the files, which
+                // takes the same lock.
+                let _storage = scratch.admit_growth(target.len() as u64)?;
+                file.write_all(target.as_bytes())?;
+            }
             Ok::<_, ToolError>(Arc::new(Upload {
                 staged,
                 target: target_file,
