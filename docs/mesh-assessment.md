@@ -442,7 +442,7 @@ material. `comparison.volume` reports:
 The server runs geometry work one operation at a time. That covers mesh
 validation, the analysis of an OpenSCAD build, assembly analysis, bust
 preparation and mechanical clearance jobs. An operation may hold the
-geometry lane for 10 minutes; time spent waiting for the lane does not count.
+geometry lane for `PRINTABLE_GEOMETRY_TIMEOUT_SECONDS`, 10 minutes by default; time spent waiting for the lane does not count.
 
 A mesh of many overlapping triangles or nested shells can make the analysis
 visit every triangle many times. The shell check, wall thickness, comparison

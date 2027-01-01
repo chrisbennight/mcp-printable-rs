@@ -110,6 +110,7 @@ pub struct Settings {
     pub max_concurrent_calls: usize,
     /// Memory for all larger request bodies together.
     pub request_memory_mib: usize,
+    pub limits: crate::limits::Limits,
     /// Hostnames accepted in the `Host` header for `/mcp` (the transport's
     /// DNS-rebinding guard). The default covers loopback only; a container
     /// deployment must add its service DNS name.
@@ -288,6 +289,7 @@ impl Settings {
                 "PRINTABLE_REQUEST_MEMORY_MIB",
                 DEFAULT_REQUEST_MEMORY_MIB,
             )?,
+            limits: crate::limits::Limits::from_env(&get)?,
             allowed_hosts: allowed_hosts(nonempty(&get, "PRINTABLE_ALLOWED_HOSTS")),
             allowed_origins: allowed_origins(nonempty(&get, "PRINTABLE_ALLOWED_ORIGINS"))?,
             download_base_url: download_base_url(nonempty(&get, "PRINTABLE_DOWNLOAD_BASE_URL"))?,
@@ -403,7 +405,7 @@ fn is_integer_literal(s: &str) -> bool {
 }
 
 /// Absent uses the default; a configured value must be a positive integer.
-fn positive(
+pub(crate) fn positive(
     get: &impl Fn(&str) -> Option<String>,
     key: &'static str,
     default: usize,

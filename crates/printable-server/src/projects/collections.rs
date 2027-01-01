@@ -19,7 +19,6 @@ const INDEX_PATH: &str = ".printable/collections/index.json";
 const LOCK_PATH: &str = ".printable/collections/update.lock";
 const FORMAT_VERSION: u32 = 1;
 const MAX_COLLECTIONS: usize = 1000;
-const MAX_PROJECTS_PER_REQUEST: usize = 500;
 const MAX_ID_CHARS: usize = 128;
 const MAX_NAME_CHARS: usize = 256;
 const MAX_DESCRIPTION_CHARS: usize = 4096;
@@ -272,10 +271,8 @@ fn existing_projects(workspace: &Workspace, ids: Vec<String>) -> Result<Vec<Stri
 }
 
 fn distinct(ids: Vec<String>) -> Result<Vec<String>, ToolError> {
-    if ids.is_empty() || ids.len() > MAX_PROJECTS_PER_REQUEST {
-        return Err(invalid(format!(
-            "project_ids must name 1 to {MAX_PROJECTS_PER_REQUEST} projects"
-        )));
+    if ids.is_empty() {
+        return Err(invalid("project_ids must name at least one project"));
     }
     let mut seen = BTreeSet::new();
     Ok(ids

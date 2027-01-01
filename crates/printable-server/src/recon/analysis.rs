@@ -293,7 +293,7 @@ impl ReconWorker {
         let config = self.geometry_config()?;
         let snapshot = self
             .workspace
-            .snapshot_artifact_bounded(&request.image, MAX_IMAGE_BYTES)?;
+            .snapshot_artifact_bounded(&request.image, crate::limits::limits().photo_bytes)?;
         let image_sha256 = file_digest(snapshot.path())?;
         let settings = normalized(&request, &self.config.device)?;
         let key = self.analysis_key(config, &image_sha256, &settings)?;
@@ -325,7 +325,7 @@ impl ReconWorker {
         let config = self.geometry_config()?;
         let snapshot = self
             .workspace
-            .snapshot_artifact_bounded(&request.image, MAX_IMAGE_BYTES)?;
+            .snapshot_artifact_bounded(&request.image, crate::limits::limits().photo_bytes)?;
         control.verify_input(snapshot.path())?;
         let image_sha256 = file_digest(snapshot.path())?;
         let settings = normalized(&request, &self.config.device)?;

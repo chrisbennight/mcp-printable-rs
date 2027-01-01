@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::MAX_TRANSFER_BYTES;
 use crate::error::WsError;
-use crate::media::{allowed_suffix, media_type_for};
+use crate::media::media_type_of;
 
 mod storage;
 pub use storage::{ChildLease, CleanupEntry, ManagedScratch, StorageUsage};
@@ -180,8 +180,7 @@ impl Workspace {
         self.require_confined()?;
         let comps = normalize(path)?;
         require_mutation_scope(&comps, MutationScope::Public)?;
-        let name = comps.last().ok_or(WsError::UnsupportedArtifactType)?;
-        allowed_suffix(name).ok_or(WsError::UnsupportedArtifactType)?;
+        comps.last().ok_or(WsError::NotRegularFile)?;
         Ok(())
     }
 
@@ -286,11 +285,7 @@ impl Workspace {
         let comps = normalize(path)?;
         require_mutation_scope(&comps, scope)?;
         let rel = comps.join("/");
-        let name = comps
-            .last()
-            .ok_or(WsError::UnsupportedArtifactType)?
-            .clone();
-        let suffix = allowed_suffix(&name).ok_or(WsError::UnsupportedArtifactType)?;
+        let name = comps.last().ok_or(WsError::NotRegularFile)?.clone();
         if bytes.len() as u64 > max_bytes {
             return Err(WsError::WriteTooLarge);
         }
@@ -358,7 +353,7 @@ impl Workspace {
         })();
 
         match commit {
-            Ok(st) => Ok(meta_from(rel, suffix, &st)),
+            Ok(st) => Ok(meta_from(rel, &st)),
             Err(error) => Err(cleanup_temp(parent.as_fd(), &temp_name, error)),
         }
     }
@@ -477,11 +472,7 @@ impl Workspace {
         let comps = normalize(path)?;
         require_mutation_scope(&comps, scope)?;
         let rel = comps.join("/");
-        let name = comps
-            .last()
-            .ok_or(WsError::UnsupportedArtifactType)?
-            .clone();
-        let suffix = allowed_suffix(&name).ok_or(WsError::UnsupportedArtifactType)?;
+        let name = comps.last().ok_or(WsError::NotRegularFile)?.clone();
         let mut input = open_input()?;
         let before = input.metadata()?;
         if !before.file_type().is_file() {
@@ -553,7 +544,7 @@ impl Workspace {
         })();
 
         match commit {
-            Ok(st) => Ok(meta_from(rel, suffix, &st)),
+            Ok(st) => Ok(meta_from(rel, &st)),
             Err(error) => Err(cleanup_temp(parent.as_fd(), &temp_name, error)),
         }
     }
@@ -564,8 +555,7 @@ impl Workspace {
         self.require_confined()?;
         let comps = normalize(path)?;
         let rel = comps.join("/");
-        let name = comps.last().ok_or(WsError::UnsupportedArtifactType)?;
-        let suffix = allowed_suffix(name).ok_or(WsError::UnsupportedArtifactType)?;
+        let name = comps.last().ok_or(WsError::NotRegularFile)?;
         let parent = self.walk_to(&comps[..comps.len() - 1], &rel, Missing::Error)?;
         let fd = openat(
             parent.as_fd(),
@@ -578,7 +568,7 @@ impl Workspace {
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
             return Err(WsError::NotRegularFile);
         }
-        Ok(meta_from(rel, suffix, &stat))
+        Ok(meta_from(rel, &stat))
     }
 
     /// Read generated data from a confined descriptor without allocating disk
@@ -598,8 +588,7 @@ impl Workspace {
         self.require_confined()?;
         let comps = normalize(path)?;
         let rel = comps.join("/");
-        let name = comps.last().ok_or(WsError::UnsupportedArtifactType)?;
-        let suffix = allowed_suffix(name).ok_or(WsError::UnsupportedArtifactType)?;
+        let name = comps.last().ok_or(WsError::NotRegularFile)?;
         let parent = self.walk_to(&comps[..comps.len() - 1], &rel, Missing::Error)?;
         let fd = openat(
             parent.as_fd(),
@@ -618,7 +607,7 @@ impl Workspace {
         if !stat_unchanged(&before, &after) {
             return Err(WsError::ChangedWhileReading);
         }
-        Ok((meta_from(rel, suffix, &before), value))
+        Ok((meta_from(rel, &before), value))
     }
 
     pub fn read_artifact(&self, path: &str) -> Result<(ArtifactMeta, Vec<u8>), WsError> {
@@ -633,18 +622,14 @@ impl Workspace {
         self.require_confined()?;
         let comps = normalize(path)?;
         let rel = comps.join("/");
-        let name = comps
-            .last()
-            .ok_or(WsError::UnsupportedArtifactType)?
-            .clone();
-        let suffix = allowed_suffix(&name).ok_or(WsError::UnsupportedArtifactType)?;
-        if transfer_limit.is_some() && suffix == ".mp4" {
+        let name = comps.last().ok_or(WsError::NotRegularFile)?.clone();
+        if transfer_limit.is_some() && media_type_of(&name) == "video/mp4" {
             return Err(WsError::NonTransferableArtifact);
         }
         let parent = self.walk_to(&comps[..comps.len() - 1], &rel, Missing::Error)?;
 
         // O_NOFOLLOW: a symlinked final component is refused atomically by the
-        // kernel. O_NONBLOCK: opening an allowed-suffix FIFO returns immediately
+        // kernel. O_NONBLOCK: opening a FIFO returns immediately
         // instead of blocking for a writer, so the regular-file check below is
         // reached (O_NONBLOCK is a no-op for reads of a regular file).
         let fd = openat(
@@ -677,12 +662,12 @@ impl Workspace {
         if buf.len() as u64 != st.st_size as u64 || !stat_unchanged(&st, &after) {
             return Err(WsError::ChangedWhileReading);
         }
-        Ok((meta_from(rel, suffix, &st), buf))
+        Ok((meta_from(rel, &st), buf))
     }
 
-    /// List allowed-suffix artifacts under the workspace-relative directory
-    /// `path` (empty for the root), recursively, skipping symlinks. Results are
-    /// sorted by path and use the caller's positive result count.
+    /// List the files under the workspace-relative directory `path` (empty for
+    /// the root), recursively, skipping symlinks and the server's own state.
+    /// Results are sorted by path and use the caller's positive result count.
     pub fn list_artifacts(&self, path: &str, limit: usize) -> Result<Vec<ArtifactMeta>, WsError> {
         if limit == 0 {
             return Err(WsError::InvalidLimit);
@@ -734,16 +719,11 @@ impl Workspace {
                     format!("{prefix}/{name}")
                 };
                 match ftype {
+                    FileType::Directory if child_rel == RESERVED_WORKSPACE_ROOT => {}
                     FileType::Directory => stack.push(child_rel),
-                    FileType::RegularFile => {
-                        if let Some(suffix) = allowed_suffix(name) {
-                            found.push(ArtifactMeta {
-                                path: child_rel,
-                                size_bytes: st.st_size as u64,
-                                media_type: media_type_for(suffix),
-                                modified_ns: mtime_ns(&st),
-                            });
-                        }
+                    // A file that is still being written is internal.
+                    FileType::RegularFile if !is_temporary(name) => {
+                        found.push(meta_from(child_rel, &st));
                     }
                     _ => {}
                 }
@@ -797,14 +777,10 @@ impl Workspace {
         }
         let comps = normalize(path)?;
         let rel = comps.join("/");
-        let name = comps
-            .last()
-            .ok_or(WsError::UnsupportedArtifactType)?
-            .clone();
-        let suffix = allowed_suffix(&name).ok_or(WsError::UnsupportedArtifactType)?;
+        let name = comps.last().ok_or(WsError::NotRegularFile)?.clone();
         let parent = self.walk_to(&comps[..comps.len() - 1], &rel, Missing::Error)?;
 
-        // O_NONBLOCK so an allowed-suffix FIFO does not block the open (the
+        // O_NONBLOCK so a FIFO does not block the open (the
         // regular-file check below rejects it); no-op for a regular file.
         let fd = openat(
             parent.as_fd(),
@@ -850,7 +826,7 @@ impl Workspace {
         Ok(Snapshot {
             _tempdir: tempdir,
             path: dst,
-            meta: meta_from(rel, suffix, &before),
+            meta: meta_from(rel, &before),
             source_stat: before,
         })
     }
@@ -862,7 +838,7 @@ impl Workspace {
         self.require_confined()?;
         let path = &snapshot.meta.path;
         let comps = normalize(path)?;
-        let name = comps.last().ok_or(WsError::UnsupportedArtifactType)?;
+        let name = comps.last().ok_or(WsError::NotRegularFile)?;
         let parent = self.walk_to(&comps[..comps.len() - 1], path, Missing::Error)?;
         let fd = openat(
             parent.as_fd(),
@@ -1125,6 +1101,16 @@ fn require_mutation_scope(parts: &[String], scope: MutationScope) -> Result<(), 
     }
 }
 
+/// Whether this server or its Blender add-on gave a file this name while still
+/// writing it. The add-on writes `.<name>.tmp-<32 hexadecimal digits>`.
+fn is_temporary(name: &str) -> bool {
+    name.starts_with(TEMP_PREFIX)
+        || name.starts_with('.')
+            && name.rsplit_once(".tmp-").is_some_and(|(_, id)| {
+                id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+}
+
 fn snapshot_too_large(max_bytes: u64) -> WsError {
     if max_bytes == MAX_TRANSFER_BYTES {
         WsError::ReadTooLarge
@@ -1160,20 +1146,23 @@ fn mtime_ns(st: &Stat) -> i64 {
     (st.st_mtime as i64) * 1_000_000_000 + (st.st_mtime_nsec as i64)
 }
 
-fn meta_from(rel: String, suffix: &'static str, st: &Stat) -> ArtifactMeta {
+fn meta_from(rel: String, st: &Stat) -> ArtifactMeta {
     ArtifactMeta {
+        media_type: media_type_of(&rel),
         path: rel,
         size_bytes: st.st_size as u64,
-        media_type: media_type_for(suffix),
         modified_ns: mtime_ns(st),
     }
 }
+
+/// Starts the name of every file that the workspace is still writing.
+const TEMP_PREFIX: &str = ".printable-";
 
 fn temp_name() -> Result<String, WsError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|e| WsError::Io(std::io::Error::other(e.to_string())))?;
     let mut name = String::with_capacity(11 + 32);
-    name.push_str(".printable-");
+    name.push_str(TEMP_PREFIX);
     for b in bytes {
         use std::fmt::Write as _;
         let _ = write!(name, "{b:02x}");

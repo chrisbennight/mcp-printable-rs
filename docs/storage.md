@@ -27,8 +27,9 @@ and video encoding. Upload copying retains ownership even when its awaiting
 request disappears.
 
 Open chunked uploads share one temporary directory and its lock, so their number
-does not use up file descriptors. Each one is removed after five minutes without
-a chunk or commit request; the directory goes with the last of them.
+does not use up file descriptors. Each one is removed after
+`PRINTABLE_UPLOAD_IDLE_SECONDS` (five minutes by default) without a chunk or
+commit request; the directory goes with the last of them.
 The files of one library download share a temporary directory in the same way.
 
 Native CAD, slicer, OpenSCAD, and video-encoding processes inherit their staging

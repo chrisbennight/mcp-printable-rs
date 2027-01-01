@@ -44,8 +44,6 @@ use super::{
 pub const FLAG: &str = "--lithophane";
 const STL_FILE: &str = "lithophane.stl";
 const PREVIEW_FILE: &str = "preview.png";
-/// Largest image snapshotted for a lithophane.
-const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// Largest image side decoded, in pixels. The decoded image, its two-byte
 /// brightness and a turned copy of that stay well within the geometry
 /// worker's memory at this size.
@@ -392,7 +390,7 @@ fn build(
     outputs: Outputs,
 ) -> Result<Value, ToolError> {
     let snapshot = image
-        .map(|path| workspace.snapshot_artifact_bounded(path, MAX_IMAGE_BYTES))
+        .map(|path| workspace.snapshot_artifact_bounded(path, crate::limits::limits().photo_bytes))
         .transpose()?;
     let source = match (image, &snapshot) {
         (Some(path), Some(snapshot)) => {

@@ -128,7 +128,10 @@ async fn wrong_and_expired_email_codes_are_rejected_and_expiry_sends_a_new_code(
             .and(body_json(
                 json!({"account": "maker@example.com", "code": code}),
             ))
-            .respond_with(ResponseTemplate::new(400).set_body_json(json!({"code": refusal})))
+            .respond_with(
+                ResponseTemplate::new(400)
+                    .set_body_json(json!({"code": refusal, "error": "Code not valid"})),
+            )
             .mount(&server)
             .await;
     }
@@ -158,7 +161,8 @@ async fn wrong_and_expired_email_codes_are_rejected_and_expiry_sends_a_new_code(
             .unwrap_err(),
         LibraryError::SignInRejected {
             site: Site::MakerWorld,
-            reason: "Bambu Lab did not accept the code".into()
+            reason: "Bambu Lab did not accept the code (HTTP 400 Bad Request: Code not valid)"
+                .into()
         }
     );
     assert_eq!(
@@ -239,7 +243,7 @@ async fn an_authenticator_code_is_answered_on_the_website_with_its_csrf_cookie()
             .unwrap_err(),
         LibraryError::RequestRejected {
             site: Site::MakerWorld,
-            reason: "Bambu Lab refused the sign-in request (HTTP 422 Unprocessable Entity)".into(),
+            reason: "Bambu Lab refused the sign-in request (HTTP 422 Unprocessable Entity: the site's message is left out because it repeats the access token or another sign-in secret)".into(),
         }
     );
 }
@@ -292,7 +296,7 @@ async fn refused_passwords_and_captchas_are_reported() {
             .unwrap_err(),
         LibraryError::SignInRejected {
             site: Site::MakerWorld,
-            reason: "Bambu Lab refused the account email address or password".into()
+            reason: "Bambu Lab refused the account email address or password (HTTP 400 Bad Request: the site's message is left out because it repeats the access token or another sign-in secret)".into()
         }
     );
     let captcha = MockServer::start().await;
@@ -307,7 +311,8 @@ async fn refused_passwords_and_captchas_are_reported() {
             .await
             .unwrap_err(),
         LibraryError::Challenged {
-            site: Site::MakerWorld
+            site: Site::MakerWorld,
+            said: Some("HTTP 418 I'm a teapot".into()),
         }
     );
 }

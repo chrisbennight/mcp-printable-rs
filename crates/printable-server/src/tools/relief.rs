@@ -40,8 +40,6 @@ use super::{
 pub const FLAG: &str = "--relief";
 const STL_FILE: &str = "relief.stl";
 const HEIGHTMAP_FILE: &str = "height.png";
-/// Largest analysis map snapshotted for a relief, as the analysis caches it.
-const MAX_MAP_BYTES: u64 = 64 * 1024 * 1024;
 /// The layer height the narrow-detail check counts losses in.
 const LAYER_MM: f64 = 0.2;
 const WIDTH_MM: std::ops::RangeInclusive<f64> = 5.0..=1000.0;
@@ -509,7 +507,7 @@ pub(crate) fn snapshot_map(
                 .is_some_and(|file| !file.contains('/'))
         })
         .ok_or_else(changed_analysis)?;
-    let snapshot = workspace.snapshot_artifact_bounded(path, MAX_MAP_BYTES)?;
+    let snapshot = workspace.snapshot_artifact_bounded(path, crate::limits::limits().map_bytes)?;
     if description["sha256"].as_str() != Some(file_digest(snapshot.path())?.as_str()) {
         return Err(changed_analysis());
     }

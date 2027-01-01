@@ -18,6 +18,15 @@ pub enum Unavailable {
     ChangedDuringRead,
 }
 
+/// Why one source is missing from a result.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct SourceProblem {
+    pub unavailable: Unavailable,
+    /// Bambuddy's status and reason, or the connection failure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Observation<T> {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -29,6 +38,12 @@ pub struct Observation<T> {
     pub reason: Option<String>,
 }
 impl<T> Observation<T> {
+    pub(super) fn problem(&self) -> Option<SourceProblem> {
+        self.unavailable.clone().map(|unavailable| SourceProblem {
+            unavailable,
+            reason: self.reason.clone(),
+        })
+    }
     pub(super) fn from_result(result: Result<T, ApiError>) -> Self {
         match result {
             Ok(data) => Self {
@@ -88,7 +103,7 @@ pub struct MaterialDetail {
 pub(super) struct LoadedMaterials {
     pub status: PrinterStatus,
     pub materials: Vec<Material>,
-    pub sources: BTreeMap<String, Option<Unavailable>>,
+    pub sources: BTreeMap<String, Option<SourceProblem>>,
 }
 
 fn nonempty(value: &Option<String>) -> Option<String> {
@@ -138,11 +153,11 @@ impl PrinterService {
         let remaining = Observation::from_result(remaining);
         let status = self.read.printer_status(id).await?;
         let mut sources = BTreeMap::from([
-            ("slot_presets".into(), presets.unavailable.clone()),
-            ("labels".into(), labels.unavailable.clone()),
-            ("inventory".into(), assignments.unavailable.clone()),
-            ("catalog".into(), names.unavailable.clone()),
-            ("remaining_grams".into(), remaining.unavailable.clone()),
+            ("slot_presets".into(), presets.problem()),
+            ("labels".into(), labels.problem()),
+            ("inventory".into(), assignments.problem()),
+            ("catalog".into(), names.problem()),
+            ("remaining_grams".into(), remaining.problem()),
         ]);
         let previous = trays(&before);
         let materials = trays(&status)
@@ -231,7 +246,13 @@ impl PrinterService {
                     None
                 };
                 if !unchanged {
-                    sources.insert("enrichment".into(), Some(Unavailable::ChangedDuringRead));
+                    sources.insert(
+                        "enrichment".into(),
+                        Some(SourceProblem {
+                            unavailable: Unavailable::ChangedDuringRead,
+                            reason: None,
+                        }),
+                    );
                 }
                 let reported_name = nonempty(&tray.tray_sub_brands);
                 let preset_name = preset.as_ref().and_then(|p| nonempty(&p.preset_name));

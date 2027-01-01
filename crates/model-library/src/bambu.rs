@@ -273,6 +273,7 @@ impl Client {
         if !exchange.status.is_success() {
             return Err(sign_in_refusal(
                 &exchange,
+                &[account.password.0.as_str()],
                 "Bambu Lab refused the account email address or password",
             ));
         }
@@ -346,13 +347,10 @@ impl Client {
         if exchange.status.is_success() {
             return Ok(());
         }
-        Err(classify(
-            SITE,
-            exchange.status,
-            Credential::NotApplicable,
-            exchange.challenged(),
+        Err(sign_in_refusal(
+            &exchange,
             &[],
-            None,
+            "Bambu Lab did not email a code",
         ))
     }
 
@@ -371,13 +369,13 @@ impl Client {
                     self.request_email_code(account).await?;
                     LibraryError::SignInCodeExpired { site: SITE }
                 }
-                Some(2) => rejected("Bambu Lab did not accept the code"),
-                _ => sign_in_refusal(&exchange, "Bambu Lab did not accept the code"),
+                _ => sign_in_refusal(&exchange, &[code], "Bambu Lab did not accept the code"),
             });
         }
         if !exchange.status.is_success() {
             return Err(sign_in_refusal(
                 &exchange,
+                &[code],
                 "Bambu Lab did not accept the code",
             ));
         }
@@ -413,7 +411,7 @@ impl Client {
             .cookie("bbl_csrf_token")
             .filter(|_| csrf.status.is_success())
         else {
-            return self.fall_back_to_email(account, &csrf).await;
+            return self.fall_back_to_email(account, &csrf, &[]).await;
         };
         let request = self
             .api_post(
@@ -429,11 +427,14 @@ impl Client {
         if exchange.challenged()
             || String::from_utf8_lossy(&exchange.body).contains("missing_cookie")
         {
-            return self.fall_back_to_email(account, &exchange).await;
+            return self
+                .fall_back_to_email(account, &exchange, &[code, tfa_key, csrf_token.as_str()])
+                .await;
         }
         if !exchange.status.is_success() {
             return Err(sign_in_refusal(
                 &exchange,
+                &[code, tfa_key, csrf_token.as_str()],
                 "Bambu Lab did not accept the authenticator code",
             ));
         }
@@ -469,11 +470,12 @@ impl Client {
         &self,
         account: &BambuAccount,
         refused: &Exchange,
+        secrets: &[&str],
     ) -> Result<SignIn, LibraryError> {
         if refused.status.is_server_error() {
             return Err(LibraryError::Unavailable {
                 site: SITE,
-                reason: format!("sign-in returned HTTP {}", refused.status),
+                reason: format!("sign-in returned {}", refused.answer(secrets)),
             });
         }
         self.request_email_code(account).await?;
@@ -481,36 +483,37 @@ impl Client {
     }
 }
 
-fn rejected(reason: &str) -> LibraryError {
-    LibraryError::SignInRejected {
-        site: SITE,
-        reason: reason.into(),
+/// A refused sign-in step, with the site's own message unless it repeats one
+/// of the `secrets` sent in that step.
+fn sign_in_refusal(exchange: &Exchange, secrets: &[&str], summary: &str) -> LibraryError {
+    let status = exchange.status;
+    match status.as_u16() {
+        _ if exchange.challenged() || status.is_server_error() => {}
+        418 | 429 => {}
+        400 | 401 | 403 => {
+            return LibraryError::SignInRejected {
+                site: SITE,
+                reason: format!("{summary} ({})", exchange.answer(secrets)),
+            };
+        }
+        _ => {
+            return LibraryError::RequestRejected {
+                site: SITE,
+                reason: format!(
+                    "Bambu Lab refused the sign-in request ({})",
+                    exchange.answer(secrets)
+                ),
+            };
+        }
     }
-}
-
-/// Classify a refused sign-in step without returning upstream text that may contain credentials.
-fn sign_in_refusal(exchange: &Exchange, default: &str) -> LibraryError {
-    if exchange.challenged() {
-        return LibraryError::Challenged { site: SITE };
-    }
-    match exchange.status.as_u16() {
-        400 | 401 | 403 => rejected(default),
-        422 => LibraryError::RequestRejected {
-            site: SITE,
-            reason: format!(
-                "Bambu Lab refused the sign-in request (HTTP {})",
-                exchange.status
-            ),
-        },
-        _ => classify(
-            SITE,
-            exchange.status,
-            Credential::NotApplicable,
-            false,
-            &[],
-            None,
-        ),
-    }
+    classify(
+        SITE,
+        status,
+        Credential::NotApplicable,
+        exchange.challenged(),
+        &exchange.body,
+        secrets,
+    )
 }
 
 fn session(login: &Login) -> Option<Session> {

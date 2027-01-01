@@ -12,7 +12,7 @@ use model_library::{
     Client, Credentials, FileStream, LibraryError, ModelDetail, SearchQuery, SearchSort, Site,
     Token,
 };
-use printable_workspace::{ALLOWED_ARTIFACT_SUFFIXES, ArtifactMeta, ManagedScratch, Workspace};
+use printable_workspace::{ArtifactMeta, ManagedScratch, Workspace};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,10 +24,11 @@ use crate::{config::SettingsError, error::ToolError, upload::StagedFile};
 
 const SITES_SETTING: &str = "PRINTABLE_LIBRARY_SITES";
 const THINGIVERSE_TOKEN_SETTING: &str = "PRINTABLE_THINGIVERSE_TOKEN";
-/// Library requests served at once, so a busy agent cannot flood a site.
-const CONCURRENT_REQUESTS: usize = 2;
 pub(crate) const MANIFEST: &str = "source.json";
+/// Together with an added file ID, a name stays below the 255 bytes that
+/// Linux file systems accept.
 const MAXIMUM_STEM_CHARACTERS: usize = 100;
+const MAXIMUM_EXTENSION_CHARACTERS: usize = 16;
 /// The longest file or directory name Linux file systems accept.
 const MAXIMUM_COMPONENT_BYTES: usize = 255;
 
@@ -223,7 +224,7 @@ impl LibraryService {
         Self {
             client,
             sites,
-            gate: Semaphore::new(CONCURRENT_REQUESTS),
+            gate: Semaphore::new(crate::limits::limits().library_requests),
             makerworld,
             printables,
         }
@@ -357,7 +358,7 @@ impl LibraryService {
         // a file's full path is built only when it is needed.
         let folder = &manifest_path[..manifest_path.len() - MANIFEST.len()];
         if !self.downloads_available(site) {
-            return Err(LibraryError::CredentialsRequired { site }.into());
+            return Err(LibraryError::CredentialsRequired { site, said: None }.into());
         }
 
         let detail = self.client.model(site, &model_id).await?;
@@ -366,7 +367,7 @@ impl LibraryService {
         let mut plan = Vec::with_capacity(file_ids.len());
         for file_id in &file_ids {
             let file = detail.download_file(file_id)?;
-            let name = unique_name(local_name(&file.name)?, file_id, &mut names);
+            let name = unique_name(local_name(&file.name), file_id, &mut names);
             plan.push((file, name));
         }
         // Only an absent destination is free. Any other answer, such as a
@@ -416,9 +417,11 @@ impl LibraryService {
                 Err(
                     LibraryError::Authentication {
                         site: Site::MakerWorld,
+                        ..
                     }
                     | LibraryError::CredentialsRequired {
                         site: Site::MakerWorld,
+                        ..
                     },
                 ) if self.makerworld.can_sign_in() => {
                     self.makerworld.invalidate(&self.client, generation).await;
@@ -432,9 +435,11 @@ impl LibraryService {
                 Err(
                     error @ (LibraryError::Authentication {
                         site: Site::Printables,
+                        ..
                     }
                     | LibraryError::CredentialsRequired {
                         site: Site::Printables,
+                        ..
                     }),
                 ) => {
                     self.printables.invalidate(&self.client, generation).await;
@@ -450,9 +455,11 @@ impl LibraryService {
                         Err(
                             retry_error @ (LibraryError::Authentication {
                                 site: Site::Printables,
+                                ..
                             }
                             | LibraryError::CredentialsRequired {
                                 site: Site::Printables,
+                                ..
                             }),
                         ) => {
                             self.printables.invalidate(&self.client, generation).await;
@@ -646,20 +653,19 @@ async fn receive(
 }
 
 /// A safe local file name for a site's file name: the final path component,
-/// a lowercase allowed extension, and a stem of letters, digits, `-`, `_`
-/// and `.` that cannot start with a dot.
-fn local_name(name: &str) -> Result<String, ToolError> {
+/// a lowercase extension if it has one, and a stem of letters, digits, `-`,
+/// `_` and `.` that cannot start with a dot.
+fn local_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    let (stem, extension) = base.rsplit_once('.').ok_or_else(|| {
-        ToolError::Validation(format!("{name} has no file extension and cannot be saved"))
-    })?;
-    let suffix = format!(".{}", extension.to_ascii_lowercase());
-    if !ALLOWED_ARTIFACT_SUFFIXES.contains(&suffix.as_str()) {
-        return Err(ToolError::Validation(format!(
-            "{name} has unsupported type {suffix}; allowed: {}",
-            ALLOWED_ARTIFACT_SUFFIXES.join(", ")
-        )));
-    }
+    let (stem, suffix) = match base.rsplit_once('.') {
+        Some((stem, extension))
+            if (1..=MAXIMUM_EXTENSION_CHARACTERS).contains(&extension.len())
+                && extension.bytes().all(|byte| byte.is_ascii_alphanumeric()) =>
+        {
+            (stem, format!(".{}", extension.to_ascii_lowercase()))
+        }
+        _ => (base, String::new()),
+    };
     let mut clean = String::new();
     for character in stem.chars() {
         let character = if character.is_ascii_alphanumeric() || matches!(character, '-' | '.') {
@@ -678,7 +684,7 @@ fn local_name(name: &str) -> Result<String, ToolError> {
         .take(MAXIMUM_STEM_CHARACTERS)
         .collect();
     let stem = if clean.is_empty() { "file" } else { &clean };
-    Ok(format!("{stem}{suffix}"))
+    format!("{stem}{suffix}")
 }
 
 /// Keep names unique within one download by adding the file ID on collision.
@@ -686,7 +692,7 @@ fn unique_name(name: String, file_id: &str, taken: &mut BTreeSet<String>) -> Str
     if taken.insert(name.clone()) {
         return name;
     }
-    let (stem, suffix) = name.rsplit_once('.').unwrap_or((name.as_str(), ""));
+    let (stem, suffix) = name.split_at(name.rfind('.').unwrap_or(name.len()));
     let id: String = file_id
         .chars()
         .map(|character| {
@@ -698,10 +704,10 @@ fn unique_name(name: String, file_id: &str, taken: &mut BTreeSet<String>) -> Str
         })
         .take(40)
         .collect();
-    let mut candidate = format!("{stem}-{id}.{suffix}");
+    let mut candidate = format!("{stem}-{id}{suffix}");
     let mut counter = 2;
     while !taken.insert(candidate.clone()) {
-        candidate = format!("{stem}-{id}-{counter}.{suffix}");
+        candidate = format!("{stem}-{id}-{counter}{suffix}");
         counter += 1;
     }
     candidate

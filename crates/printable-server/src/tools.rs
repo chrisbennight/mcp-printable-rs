@@ -80,7 +80,9 @@ static VISUAL_OPS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphor
 static GEOMETRY_OPS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
 /// How long one operation may hold the geometry lane before it stops with
 /// `geometry_time_limit`.
-const GEOMETRY_TIME_LIMIT: Duration = Duration::from_secs(600);
+fn geometry_time_limit() -> Duration {
+    crate::limits::limits().geometry_time
+}
 // How often a geometry worker is checked for completion, its time limit and
 // cancellation.
 const GEOMETRY_WORKER_POLL: Duration = Duration::from_millis(10);
@@ -187,7 +189,7 @@ struct ReadParams {
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct StatParams {
-    /// Existing supported artifact. Workspace-relative unless project_id is supplied.
+    /// Existing artifact. Workspace-relative unless project_id is supplied.
     path: String,
     /// Resolve path relative to this existing project; no bytes are read or returned.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1887,13 +1889,13 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "printable_workspace_list",
-        description: "List supported image, model, video, and metadata artifacts under the confined workspace.",
+        description: "List the files under the confined workspace.",
         schema: schema_of::<ListParams>,
         annotations: read_only_idempotent,
     },
     ToolDef {
         name: "printable_workspace_read",
-        description: "Read a confined supported non-video artifact as base64, up to 25 MiB. MP4 video is path-addressable and discoverable through workspace/job tools at every size, but never returned as base64.",
+        description: "Read a confined non-video artifact as base64, up to 25 MiB. MP4 video is path-addressable and discoverable through workspace/job tools at every size, but never returned as base64.",
         schema: schema_of::<ReadParams>,
         annotations: read_only_idempotent,
     },
@@ -1905,7 +1907,7 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "printable_workspace_write",
-        description: "Atomically write a small supported artifact from text or base64 (up to 1 MiB decoded); stream larger artifacts with write_begin/write_chunk/write_commit. The .printable namespace is reserved for internal service state.",
+        description: "Atomically write a small artifact from text or base64 (up to 1 MiB decoded); stream larger artifacts with write_begin/write_chunk/write_commit. The .printable namespace is reserved for internal service state.",
         schema: schema_of::<WriteParams>,
         annotations: write_annotations,
     },
@@ -5199,7 +5201,7 @@ where
     T: Send + 'static,
     E: Into<ToolError> + Send + 'static,
 {
-    geometry_blocking_within(GEOMETRY_TIME_LIMIT, f).await
+    geometry_blocking_within(geometry_time_limit(), f).await
 }
 
 /// Run `f` in the geometry lane. Its sampling loops and any geometry worker

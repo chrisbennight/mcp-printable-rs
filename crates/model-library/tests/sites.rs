@@ -200,7 +200,7 @@ async fn printables_refused_links_report_the_site_reason() {
         client.open_file(&model, "stl-1", 1024).await.unwrap_err(),
         LibraryError::Forbidden {
             site: Site::Printables,
-            reason: "Purchase required".into()
+            reason: "HTTP 200 OK: Purchase required".into()
         }
     );
 
@@ -215,7 +215,8 @@ async fn printables_refused_links_report_the_site_reason() {
             .await
             .unwrap_err(),
         LibraryError::NotFound {
-            site: Site::Printables
+            site: Site::Printables,
+            said: Some("HTTP 200 OK".into()),
         }
     );
 }
@@ -294,7 +295,8 @@ async fn makerworld_search_and_profiles_need_no_token_but_downloads_do() {
             .await
             .unwrap_err(),
         LibraryError::CredentialsRequired {
-            site: Site::MakerWorld
+            site: Site::MakerWorld,
+            said: None,
         }
     );
     let rendered = serde_json::to_string(&model).unwrap();
@@ -473,7 +475,8 @@ async fn makerworld_refusals_are_classified() {
     assert_eq!(
         client.model(Site::MakerWorld, "1").await.unwrap_err(),
         LibraryError::Challenged {
-            site: Site::MakerWorld
+            site: Site::MakerWorld,
+            said: Some("HTTP 418 I'm a teapot: We need to confirm".into()),
         }
     );
     let model = client.model(Site::MakerWorld, "2").await.unwrap();
@@ -482,14 +485,15 @@ async fn makerworld_refusals_are_classified() {
         LibraryError::Forbidden {
             site: Site::MakerWorld,
             reason:
-                "profile download link request returned HTTP 403 Forbidden: the site's message is left out because it repeats the access token"
+                "profile download link request returned HTTP 403 Forbidden: the site's message is left out because it repeats the access token or another sign-in secret"
                     .into()
         }
     );
     assert_eq!(
         client.model(Site::MakerWorld, "4").await.unwrap_err(),
         LibraryError::RateLimited {
-            site: Site::MakerWorld
+            site: Site::MakerWorld,
+            said: Some("HTTP 429 Too Many Requests".into()),
         }
     );
 }
@@ -581,7 +585,8 @@ async fn thingiverse_sends_its_token_only_to_the_api_origin() {
     assert_eq!(
         anonymous.model(Site::Thingiverse, "1").await.unwrap_err(),
         LibraryError::CredentialsRequired {
-            site: Site::Thingiverse
+            site: Site::Thingiverse,
+            said: None,
         }
     );
 }
@@ -829,14 +834,14 @@ async fn printables_field_errors_are_refusals_and_rejected_requests_give_the_sit
         client.model(Site::Printables, "1").await.unwrap_err(),
         LibraryError::Forbidden {
             site: Site::Printables,
-            reason: "Club membership required".into()
+            reason: "HTTP 200 OK: Club membership required".into()
         }
     );
     assert_eq!(
         client.model(Site::Printables, "2").await.unwrap_err(),
         LibraryError::RequestRejected {
             site: Site::Printables,
-            reason: "Cannot query field \"summary\"".into()
+            reason: "HTTP 200 OK: Cannot query field \"summary\"".into()
         }
     );
     assert_eq!(
@@ -914,7 +919,8 @@ async fn printables_turnstile_errors_classify_as_credentials_required_or_authent
             .await
             .unwrap_err(),
         LibraryError::CredentialsRequired {
-            site: Site::Printables
+            site: Site::Printables,
+            said: Some("HTTP 200 OK: turnstile_verification_failed".into()),
         }
     );
 
@@ -931,7 +937,8 @@ async fn printables_turnstile_errors_classify_as_credentials_required_or_authent
             .await
             .unwrap_err(),
         LibraryError::Authentication {
-            site: Site::Printables
+            site: Site::Printables,
+            said: Some("HTTP 200 OK: turnstile_verification_failed".into()),
         }
     );
 
@@ -1012,7 +1019,7 @@ async fn signed_in_refusal(reply: ResponseTemplate) -> LibraryError {
 
 #[tokio::test]
 async fn a_refusal_whose_answer_cannot_be_read_says_why() {
-    for status in [400, 403, 503] {
+    for status in [400, 401, 403, 404, 409, 429, 503] {
         let reply = ResponseTemplate::new(status).set_body_string("x".repeat(9 * 1024 * 1024));
         let error = signed_in_refusal(reply).await.to_string();
         let cause = LibraryError::ResponseTooLarge {
@@ -1038,7 +1045,13 @@ async fn signed_in_refusals_give_the_site_reason_but_never_the_sent_token() {
             r#"{"data":{"getDownloadLink":{"ok":false,"errors":[{"messages":["MESSAGE"]}]}}}"#,
         ),
         (400, r#"{"errors":[{"message":"MESSAGE"}]}"#),
+        (401, r#"{"detail":"MESSAGE"}"#),
         (403, r#"{"error":"MESSAGE"}"#),
+        (404, r#"{"detail":"MESSAGE"}"#),
+        (409, r#"{"error":"conflict","error_description":"MESSAGE"}"#),
+        (418, r#"{"message":"MESSAGE"}"#),
+        (429, r#"{"message":"MESSAGE"}"#),
+        (503, "MESSAGE"),
     ] {
         let reply = |message: &str| {
             ResponseTemplate::new(status)
@@ -1048,8 +1061,12 @@ async fn signed_in_refusals_give_the_site_reason_but_never_the_sent_token() {
             .await
             .to_string();
         assert!(error.contains("Club members only"), "{error}");
+        assert!(error.contains(&format!("HTTP {status}")), "{error}");
         // The second form writes the first letter as a JSON escape.
         for echo in ["bad SENT_TOKEN", r"bad \u0053ENT_TOKEN"] {
+            if echo.contains('\\') && !answer.starts_with('{') {
+                continue;
+            }
             let error = signed_in_refusal(reply(echo)).await.to_string();
             assert!(!error.contains("SENT_TOKEN"), "{error}");
             assert!(error.contains("repeats the access token"), "{error}");
@@ -1182,4 +1199,45 @@ async fn prusa_passkey_sign_in_and_refresh_flow_works_against_loopback_server() 
         refreshed.refresh_token.as_ref().unwrap().expose_secret(),
         "prusa_refresh_2"
     );
+}
+
+#[tokio::test]
+async fn refused_printables_sign_ins_give_the_site_description_but_never_the_sent_token() {
+    for (status, body, expected) in [
+        (
+            400,
+            r#"{"error":"invalid_client","error_description":"Client is disabled"}"#,
+            "(HTTP 400 Bad Request: invalid_client: Client is disabled)",
+        ),
+        (
+            400,
+            r#"{"error":"invalid_grant","error_description":"Token was revoked"}"#,
+            "HTTP 400 Bad Request: invalid_grant: Token was revoked",
+        ),
+        (
+            400,
+            r#"{"error":"invalid_grant","error_description":"Bad SENT_REFRESH"}"#,
+            "HTTP 400 Bad Request: the site's message is left out",
+        ),
+        (429, "Slow down", "HTTP 429 Too Many Requests: Slow down"),
+        (
+            503,
+            "Down for maintenance",
+            "HTTP 503 Service Unavailable: Down for maintenance",
+        ),
+    ] {
+        let site = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/prusa-account/o/token/"))
+            .respond_with(ResponseTemplate::new(status).set_body_string(body))
+            .mount(&site)
+            .await;
+        let error = client(&site, Credentials::default())
+            .prusa_refresh(&token("SENT_REFRESH").unwrap())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(expected), "{error}");
+        assert!(!error.contains("SENT_REFRESH"), "{error}");
+    }
 }

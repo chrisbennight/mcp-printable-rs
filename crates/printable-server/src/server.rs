@@ -116,6 +116,7 @@ pub fn build_routers(settings: &Settings, cancel: CancellationToken) -> anyhow::
             Arc::clone(&settings.project_index),
         )
     });
+    settings.limits.apply();
     let server = PrintableServer::new(workspace, blender, Arc::new(settings.clone()));
     let readiness_server = server.clone();
     let incoming_files = server.incoming_files();

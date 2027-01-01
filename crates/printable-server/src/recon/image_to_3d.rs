@@ -255,7 +255,7 @@ impl ReconWorker {
         self.ensure_queue_space()?;
         let snapshot = self
             .workspace
-            .snapshot_artifact_bounded(&request.image, MAX_IMAGE_BYTES)?;
+            .snapshot_artifact_bounded(&request.image, crate::limits::limits().photo_bytes)?;
         self.admit(
             JobInput::ImageTo3d(request),
             snapshot.path(),
@@ -277,7 +277,7 @@ impl ReconWorker {
         }
         let snapshot = self
             .workspace
-            .snapshot_artifact_bounded(&request.image, MAX_IMAGE_BYTES)?;
+            .snapshot_artifact_bounded(&request.image, crate::limits::limits().photo_bytes)?;
         control.verify_input(snapshot.path())?;
         job["image"] = json!(snapshot.path());
         job["device"] = json!("cpu");

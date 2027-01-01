@@ -76,6 +76,7 @@ fn test_settings(blender_port: u16) -> Settings {
         agw_signed_token: None,
         max_concurrent_calls: 32,
         request_memory_mib: 128,
+        limits: Default::default(),
         file_upload_max_staged: 20,
         mcp_bearer: BearerSecret::parse(TEST_MCP_BEARER.to_string()).expect("test bearer is valid"),
         allowed_hosts: vec!["127.0.0.1".to_string(), "localhost".to_string()],

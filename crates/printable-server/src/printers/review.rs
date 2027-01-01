@@ -1,6 +1,6 @@
 use super::{
     PrinterService,
-    materials::{Material, Unavailable},
+    materials::{Material, SourceProblem},
     observations::{Activity, DIAGNOSTICS_NOTE, activity, now_ms, state_note},
 };
 use crate::{error::ToolError, nozzle::Nozzle};
@@ -86,7 +86,7 @@ pub struct PrintReview {
     pub diagnostics_note: Option<String>,
     pub effective_options: Option<EffectiveOptions>,
     pub fetched_at_unix_ms: u64,
-    pub unavailable_sources: BTreeMap<String, Option<Unavailable>>,
+    pub unavailable_sources: BTreeMap<String, Option<SourceProblem>>,
     pub starts_printing: bool,
     pub reservation: bool,
     pub dispatch_note: String,
@@ -450,10 +450,10 @@ impl PrinterService {
             ));
         }
         let mut sources = loaded.sources;
-        sources.insert("printer_models".into(), models.unavailable);
-        sources.insert("plates".into(), plates.unavailable);
+        sources.insert("printer_models".into(), models.problem());
+        sources.insert("plates".into(), plates.problem());
         let requirements = super::materials::Observation::from_result(requirements);
-        sources.insert("slice_requirements".into(), requirements.unavailable);
+        sources.insert("slice_requirements".into(), requirements.problem());
         let slice: Vec<_> = requirements
             .data
             .map(|r| r.filaments)

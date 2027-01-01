@@ -65,7 +65,7 @@ it does not describe the currently shipped runtime as GUI-backed.
   bearer credential. Each download consumes the snapshot and authority once.
   Retained and actively streamed snapshots share one process-wide capacity
   bound, have a per-file byte bound, and expire when a handoff is abandoned.
-- This transfer path covers every supported artifact type, including STL, PNG,
+- This transfer path covers every file type, including STL, PNG,
   BLEND, and MP4. The legacy bounded base64 read tool remains available for
   compatible small non-video workflows but is not part of gateway delivery.
 

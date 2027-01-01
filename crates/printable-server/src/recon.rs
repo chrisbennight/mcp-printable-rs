@@ -39,8 +39,6 @@ pub use trellis::{PreparationState, PreparationStatus, TrellisConfig};
 
 /// Photographs accepted in one request.
 pub const MAX_IMAGES: usize = 8;
-/// Largest photograph copied out of the workspace.
-pub(crate) const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// Largest JSON response read from the Python process. Each photograph's
 /// pixel labels travel in it as a small PNG.
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
@@ -956,7 +954,7 @@ impl ReconWorker {
         for image in &request.images {
             snapshots.push(
                 self.workspace
-                    .snapshot_artifact_bounded(image, MAX_IMAGE_BYTES)?,
+                    .snapshot_artifact_bounded(image, crate::limits::limits().photo_bytes)?,
             );
         }
         let staging = tempfile::Builder::new()
@@ -1013,7 +1011,7 @@ impl ReconWorker {
 
         let snapshot = self
             .workspace
-            .snapshot_artifact_bounded(&request.image, MAX_IMAGE_BYTES)?;
+            .snapshot_artifact_bounded(&request.image, crate::limits::limits().photo_bytes)?;
         let staging = tempfile::Builder::new()
             .prefix("printable-depth-")
             .tempdir()?;
@@ -1095,7 +1093,7 @@ impl ReconWorker {
         let _permit = self.job_permit(control).await?;
         let snapshot = self
             .workspace
-            .snapshot_artifact_bounded(&request.image, MAX_IMAGE_BYTES)?;
+            .snapshot_artifact_bounded(&request.image, crate::limits::limits().photo_bytes)?;
         if let Some(control) = control {
             control.verify_input(snapshot.path())?;
         }

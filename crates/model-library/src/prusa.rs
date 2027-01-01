@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     LibraryError, Site, Token,
-    client::{Client, Credential, Exchange, MAXIMUM_REDIRECTS, classify},
+    client::{Client, Exchange, MAXIMUM_REDIRECTS},
 };
 
 const SITE: Site = Site::Printables;
@@ -287,8 +287,6 @@ struct TokenResponse {
 struct OAuthErrorResponse {
     #[serde(default)]
     error: Option<String>,
-    #[serde(default)]
-    error_description: Option<String>,
 }
 
 impl Client {
@@ -327,10 +325,14 @@ impl Client {
             .follow_prusa_redirects(authorize_url, &mut cookies)
             .await?;
         if login_exchange.challenged() {
-            return Err(LibraryError::Challenged { site: SITE });
+            return Err(challenged(&login_exchange, &sent("", &cookies)));
         }
         if !login_exchange.status.is_success() {
-            return Err(prusa_refusal(&login_exchange, "Prusa Account login page"));
+            return Err(prusa_refusal(
+                &login_exchange,
+                &sent("", &cookies),
+                "Prusa Account login page",
+            ));
         }
 
         let login_html = String::from_utf8_lossy(&login_exchange.body);
@@ -362,11 +364,12 @@ impl Client {
         let options_exchange = self.exchange(SITE, options_req).await?;
         collect_cookies(&options_exchange, &mut cookies);
         if options_exchange.challenged() {
-            return Err(LibraryError::Challenged { site: SITE });
+            return Err(challenged(&options_exchange, &sent(&csrf_token, &cookies)));
         }
         if !options_exchange.status.is_success() {
             return Err(prusa_refusal(
                 &options_exchange,
+                &sent(&csrf_token, &cookies),
                 "Prusa Account passkey options",
             ));
         }
@@ -399,11 +402,12 @@ impl Client {
         let verify_exchange = self.exchange(SITE, verify_req).await?;
         collect_cookies(&verify_exchange, &mut cookies);
         if verify_exchange.challenged() {
-            return Err(LibraryError::Challenged { site: SITE });
+            return Err(challenged(&verify_exchange, &sent(&csrf_token, &cookies)));
         }
         if !verify_exchange.status.is_success() {
             return Err(sign_in_refusal(
                 &verify_exchange,
+                &sent(&csrf_token, &cookies),
                 "Prusa Account rejected the configured passkey",
             ));
         }
@@ -444,7 +448,7 @@ impl Client {
         let token_exchange = self
             .exchange(SITE, self.api_post_form(token_url, &form))
             .await?;
-        parse_token_exchange(&token_exchange, None)
+        parse_token_exchange(&token_exchange, &[code.as_str(), verifier.as_str()], None)
     }
 
     /// Renew a Printables Bearer access token using a Prusa Account OAuth
@@ -468,7 +472,11 @@ impl Client {
         let exchange = self
             .exchange(SITE, self.api_post_form(token_url, &form))
             .await?;
-        parse_token_exchange(&exchange, Some(refresh_token.clone()))
+        parse_token_exchange(
+            &exchange,
+            &[refresh_token.expose()],
+            Some(refresh_token.clone()),
+        )
     }
 
     async fn follow_prusa_redirects(
@@ -534,7 +542,7 @@ impl Client {
             let exchange = self.exchange(SITE, req).await?;
             collect_cookies(&exchange, cookies);
             if exchange.challenged() {
-                return Err(LibraryError::Challenged { site: SITE });
+                return Err(challenged(&exchange, &sent("", cookies)));
             }
             if !exchange.status.is_redirection() {
                 if exchange.status.is_server_error()
@@ -542,14 +550,15 @@ impl Client {
                 {
                     return Err(prusa_refusal(
                         &exchange,
+                        &sent("", cookies),
                         "Prusa Account OAuth authorization",
                     ));
                 }
                 return Err(LibraryError::UnexpectedReply {
                     site: SITE,
                     detail: format!(
-                        "Prusa Account OAuth authorization returned HTTP {} instead of a redirect",
-                        exchange.status
+                        "Prusa Account OAuth authorization returned {} instead of a redirect",
+                        exchange.answer(&sent("", cookies))
                     ),
                 });
             }
@@ -597,10 +606,11 @@ impl Client {
 
 fn parse_token_exchange(
     exchange: &Exchange,
+    secrets: &[&str],
     fallback_refresh: Option<Token>,
 ) -> Result<PrusaSession, LibraryError> {
     if exchange.challenged() {
-        return Err(LibraryError::Challenged { site: SITE });
+        return Err(challenged(exchange, secrets));
     }
     if !exchange.status.is_success() {
         let oauth_error = serde_json::from_slice::<OAuthErrorResponse>(&exchange.body)
@@ -613,12 +623,15 @@ fn parse_token_exchange(
                 None => exchange.status == StatusCode::UNAUTHORIZED,
             };
             if is_rejected_grant {
-                return Err(LibraryError::Authentication { site: SITE });
+                return Err(LibraryError::Authentication {
+                    site: SITE,
+                    said: Some(exchange.answer(secrets)),
+                });
             }
         }
-        return Err(token_endpoint_refusal(
+        return Err(sign_in_refusal(
             exchange,
-            oauth_error.as_deref(),
+            secrets,
             "Prusa Account token exchange failed",
         ));
     }
@@ -653,88 +666,53 @@ fn parse_token_exchange(
     })
 }
 
-fn prusa_refusal(exchange: &Exchange, operation: &str) -> LibraryError {
-    if exchange.status.is_server_error() {
-        return LibraryError::Unavailable {
-            site: SITE,
-            reason: format!("sign-in returned HTTP {}", exchange.status),
-        };
-    }
-    if exchange.status == StatusCode::TOO_MANY_REQUESTS {
-        return LibraryError::RateLimited { site: SITE };
-    }
-    LibraryError::UnexpectedReply {
+/// The secrets a sign-in step sent: its form token and its session cookies.
+/// Short cookies hold preferences such as the language.
+fn sent<'a>(csrf_token: &'a str, cookies: &'a BTreeMap<String, String>) -> Vec<&'a str> {
+    cookies
+        .values()
+        .map(String::as_str)
+        .filter(|value| value.len() >= 8)
+        .chain((!csrf_token.is_empty()).then_some(csrf_token))
+        .collect()
+}
+
+fn challenged(exchange: &Exchange, secrets: &[&str]) -> LibraryError {
+    LibraryError::Challenged {
         site: SITE,
-        detail: format!("{operation} returned HTTP {}", exchange.status),
+        said: Some(exchange.answer(secrets)),
     }
 }
 
-/// Classify a token-endpoint failure without forwarding arbitrary upstream
-/// `error_description` text that could echo a submitted code or refresh token.
-fn token_endpoint_refusal(
-    exchange: &Exchange,
-    oauth_error: Option<&str>,
-    default_reason: &str,
-) -> LibraryError {
+/// A refusal that says nothing about the account: an outage or a rate limit.
+fn temporary_refusal(exchange: &Exchange, secrets: &[&str]) -> Option<LibraryError> {
+    let answer = || exchange.answer(secrets);
     if exchange.status.is_server_error() {
-        return LibraryError::Unavailable {
+        return Some(LibraryError::Unavailable {
             site: SITE,
-            reason: format!("sign-in returned HTTP {}", exchange.status),
-        };
+            reason: format!("sign-in returned {}", answer()),
+        });
     }
-    if exchange.status == StatusCode::TOO_MANY_REQUESTS {
-        return LibraryError::RateLimited { site: SITE };
-    }
-    let reason = match oauth_error {
-        Some(code)
-            if !code.is_empty()
-                && code.len() <= 48
-                && code
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') =>
-        {
-            format!("{default_reason} ({code})")
-        }
-        _ => format!("{default_reason} (HTTP {})", exchange.status),
-    };
-    LibraryError::SignInRejected { site: SITE, reason }
+    (exchange.status == StatusCode::TOO_MANY_REQUESTS).then(|| LibraryError::RateLimited {
+        site: SITE,
+        said: Some(answer()),
+    })
 }
 
-fn sign_in_refusal(exchange: &Exchange, default_reason: &str) -> LibraryError {
-    if exchange.status.is_server_error() {
-        return LibraryError::Unavailable {
-            site: SITE,
-            reason: format!("sign-in returned HTTP {}", exchange.status),
-        };
-    }
-    if exchange.status == StatusCode::TOO_MANY_REQUESTS {
-        return LibraryError::RateLimited { site: SITE };
-    }
-    if let Ok(oauth) = serde_json::from_slice::<OAuthErrorResponse>(&exchange.body)
-        && let Some(reason) = oauth.error_description.or(oauth.error)
-        && !reason.trim().is_empty()
-    {
-        return LibraryError::SignInRejected {
-            site: SITE,
-            reason: crate::text::bounded(&reason, crate::text::REASON_TEXT),
-        };
-    }
-    match classify(
-        SITE,
-        exchange.status,
-        Credential::NotApplicable,
-        false,
-        &exchange.body,
-        None,
-    ) {
-        LibraryError::Forbidden { reason, .. } | LibraryError::RequestRejected { reason, .. } => {
-            LibraryError::SignInRejected { site: SITE, reason }
-        }
-        _ => LibraryError::SignInRejected {
-            site: SITE,
-            reason: default_reason.into(),
-        },
-    }
+fn prusa_refusal(exchange: &Exchange, secrets: &[&str], operation: &str) -> LibraryError {
+    temporary_refusal(exchange, secrets).unwrap_or_else(|| LibraryError::UnexpectedReply {
+        site: SITE,
+        detail: format!("{operation} returned {}", exchange.answer(secrets)),
+    })
+}
+
+/// A refused sign-in step, with the site's own message unless it repeats one
+/// of the `secrets` sent in that step.
+fn sign_in_refusal(exchange: &Exchange, secrets: &[&str], summary: &str) -> LibraryError {
+    temporary_refusal(exchange, secrets).unwrap_or_else(|| LibraryError::SignInRejected {
+        site: SITE,
+        reason: format!("{summary} ({})", exchange.answer(secrets)),
+    })
 }
 
 fn pkce_pair() -> Result<(Zeroizing<String>, String), LibraryError> {

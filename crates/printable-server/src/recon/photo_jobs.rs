@@ -580,7 +580,7 @@ impl ReconWorker {
         self.ensure_queue_space()?;
         let snapshot = self
             .workspace
-            .snapshot_artifact_bounded(&request.image, MAX_IMAGE_BYTES)?;
+            .snapshot_artifact_bounded(&request.image, crate::limits::limits().photo_bytes)?;
         let image_sha256 = file_digest(snapshot.path())?;
         let settings = match self
             .config
@@ -664,7 +664,7 @@ impl ReconWorker {
                     &input,
                     snapshot,
                     false,
-                    MAX_IMAGE_BYTES,
+                    crate::limits::limits().photo_bytes,
                 )?;
                 self.photo_jobs.persist(&record)?;
                 self.workspace.write_reserved_artifact(

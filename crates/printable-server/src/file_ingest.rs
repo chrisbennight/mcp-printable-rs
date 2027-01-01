@@ -12,7 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use printable_workspace::{ALLOWED_ARTIFACT_SUFFIXES, ArtifactMeta, Workspace, WsError};
+use printable_workspace::{ArtifactMeta, Workspace, WsError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Write as _;
@@ -50,10 +50,9 @@ pub struct ExpectedDigest {
 #[serde(deny_unknown_fields)]
 pub struct IngestParams {
     /// File URI returned by the native file upload handoff.
-    #[schemars(extend("x-mcp-file" = {"transferModes": ["upload"], "accept": ALLOWED_ARTIFACT_SUFFIXES}))]
+    #[schemars(extend("x-mcp-file" = {"transferModes": ["upload"]}))]
     pub file: String,
     /// Destination path relative to the confined workspace.
-    #[schemars(schema_with = "ingest_path_schema")]
     pub path: String,
     #[serde(default)]
     pub overwrite: bool,
@@ -72,20 +71,6 @@ pub struct LifecycleParams {
     pub uri: String,
     #[serde(rename = "_meta")]
     pub meta: Option<serde_json::Value>,
-}
-
-fn ingest_path_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    let mut schema = generator.subschema_for::<String>();
-    let alternatives = ALLOWED_ARTIFACT_SUFFIXES
-        .iter()
-        .map(|suffix| format!("\\{suffix}"))
-        .collect::<Vec<_>>()
-        .join("|");
-    schema.insert(
-        "pattern".into(),
-        serde_json::json!(format!("({alternatives})$")),
-    );
-    schema
 }
 
 #[derive(Clone, Serialize)]
@@ -232,14 +217,6 @@ impl IncomingFiles {
                     .into(),
             ));
         }
-        if params.name.as_ref().is_some_and(|name| {
-            let name = name.to_ascii_lowercase();
-            !ALLOWED_ARTIFACT_SUFFIXES
-                .iter()
-                .any(|suffix| name.ends_with(suffix))
-        }) {
-            return Err(printable_workspace::WsError::UnsupportedArtifactType.into());
-        }
         self.prune();
         let permit = Arc::clone(&self.capacity)
             .try_acquire_owned()
@@ -375,7 +352,6 @@ impl IncomingFiles {
             "grant_lifetime_seconds": GRANT_LIFETIME.as_secs(),
             "receive_idle_timeout_seconds": IDLE_TIMEOUT.as_secs(),
             "completed_uploads_retained": false,
-            "supported_suffixes": ALLOWED_ARTIFACT_SUFFIXES,
         })
     }
 
@@ -429,12 +405,6 @@ impl IncomingFiles {
                 "file_unavailable",
                 "upload_not_found",
                 "file upload is no longer available; inspect the known destination before retrying",
-                false,
-            ),
-            "unsupported_type" => (
-                "invalid_file_input",
-                "unsupported_type",
-                "file name has an unsupported artifact suffix; upload the original supported file without splitting it",
                 false,
             ),
             "file_too_large" => (
@@ -560,19 +530,16 @@ impl IncomingFiles {
             Arc::clone(&workspace),
         )
         .await
-        .map_err(|status| match status {
+        .map_err(|(status, cause)| match status {
             StatusCode::INSUFFICIENT_STORAGE => {
                 ToolError::Workspace(WsError::StorageBudgetExceeded)
             }
-            StatusCode::PAYLOAD_TOO_LARGE => ToolError::Validation(format!(
-                "the file is larger than its declared {size} bytes or than PRINTABLE_FILE_UPLOAD_MAX_MIB"
-            )),
-            StatusCode::UNPROCESSABLE_ENTITY => ToolError::Validation(format!(
-                "the file is incomplete: fewer than its declared {size} bytes arrived"
-            )),
+            StatusCode::PAYLOAD_TOO_LARGE | StatusCode::UNPROCESSABLE_ENTITY => {
+                ToolError::Validation(cause)
+            }
             _ => ToolError::FileUpload {
                 code: "file_transfer_failed",
-                message: "could not stage the file".into(),
+                message: cause,
             },
         })?;
         tokio::task::spawn_blocking(move || {
@@ -607,7 +574,6 @@ impl IncomingFiles {
                         | WsError::ReservedPath
                         | WsError::SymlinkRefused
                         | WsError::RefusingSymlinkReplace
-                        | WsError::UnsupportedArtifactType
                         | WsError::NotRegularFile
                         | WsError::AlreadyExists(_)
                         | WsError::NotFound(_)
@@ -773,16 +739,56 @@ pub async fn upload(
                     let _completion = WorkCompletion {
                         transfers: Arc::clone(&files.transfers), transfer,
                     };
-                    let result = result;
-                    let status = if cancelled { StatusCode::GONE } else {
-                        match &result { Err(status) => *status, Ok(_) => unreachable!() }
+                    let rejected = match result {
+                        Err(rejected) if !cancelled => rejected,
+                        result => {
+                            drop(result);
+                            (StatusCode::GONE, "the upload was cancelled".into())
+                        }
                     };
-                    drop(result);
-                    status.into_response()
+                    rejected.into_response()
                 }
             }
         }).await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
     }).await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// Why a file was not received: the status for the upload route, and the cause.
+type Rejected = (StatusCode, String);
+
+fn unwritable(error: impl std::fmt::Display) -> Rejected {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("could not write the file on this server: {error}"),
+    )
+}
+
+fn too_large(max_bytes: u64, expected_size: Option<u64>) -> Rejected {
+    let limit = format!("PRINTABLE_FILE_UPLOAD_MAX_MIB ({max_bytes} bytes)");
+    let message = match expected_size {
+        Some(size) => format!("the file is larger than its declared {size} bytes or than {limit}"),
+        None => format!("the file is larger than {limit}"),
+    };
+    (StatusCode::PAYLOAD_TOO_LARGE, message)
+}
+
+/// Why a transfer broke, without the address, which can be a signed link.
+pub(crate) fn lost_connection(error: axum::Error) -> String {
+    let mut error = error.into_inner();
+    // A body made from a stream wraps the stream's error more than once.
+    loop {
+        match error.downcast::<axum::Error>() {
+            Ok(inner) => error = inner.into_inner(),
+            Err(other) => {
+                error = other;
+                break;
+            }
+        }
+    }
+    match error.downcast::<reqwest::Error>() {
+        Ok(error) => format!("{:#}", anyhow::Error::from(error.without_url())),
+        Err(error) => format!("{:#}", anyhow::anyhow!(error)),
+    }
 }
 
 async fn receive(
@@ -792,24 +798,25 @@ async fn receive(
     cancellation: &CancellationToken,
     max_bytes: u64,
     workspace: Arc<Workspace>,
-) -> Result<Received, StatusCode> {
+) -> Result<Received, Rejected> {
     let reservation = expected_size.unwrap_or(max_bytes);
     let (staged, mut writer) = tokio::task::spawn_blocking(move || {
         let scratch = workspace
             .scratch(reservation, "native_upload")
             .map_err(|error| {
-                if matches!(error, printable_workspace::WsError::StorageBudgetExceeded) {
+                let status = if matches!(error, WsError::StorageBudgetExceeded) {
                     StatusCode::INSUFFICIENT_STORAGE
                 } else {
                     StatusCode::INTERNAL_SERVER_ERROR
-                }
+                };
+                (
+                    status,
+                    format!("could not prepare storage for the file: {error}"),
+                )
             })?;
-        let file = tempfile::NamedTempFile::new_in(scratch.path())
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let writer = file
-            .reopen()
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        Ok::<_, StatusCode>((
+        let file = tempfile::NamedTempFile::new_in(scratch.path()).map_err(unwritable)?;
+        let writer = file.reopen().map_err(unwritable)?;
+        Ok::<_, Rejected>((
             Arc::new(StagedUpload {
                 file,
                 _scratch: scratch,
@@ -818,26 +825,32 @@ async fn receive(
         ))
     })
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
+    .map_err(unwritable)??;
     let result = async {
         let mut size = 0_u64;
         let mut digest = Sha256::new();
         loop {
             let frame = tokio::select! {
-                _ = cancellation.cancelled() => return Err(StatusCode::GONE),
+                _ = cancellation.cancelled() => return Err((StatusCode::GONE, "the upload was cancelled".into())),
                 frame = tokio::time::timeout(
                     IDLE_TIMEOUT,
                     std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)),
-                ) => frame.map_err(|_| StatusCode::REQUEST_TIMEOUT)?,
+                ) => frame.map_err(|_| {
+                    let seconds = IDLE_TIMEOUT.as_secs();
+                    (StatusCode::REQUEST_TIMEOUT, format!("no part of the file arrived for {seconds} seconds; {size} bytes had arrived"))
+                })?,
             };
             let Some(frame) = frame else { break };
-            let frame = frame.map_err(|_| StatusCode::BAD_REQUEST)?;
+            let frame = frame.map_err(|error| {
+                let cause = lost_connection(error);
+                (StatusCode::BAD_REQUEST, format!("the connection was lost after {size} bytes: {cause}"))
+            })?;
             if let Ok(bytes) = frame.into_data() {
                 size = size
                     .checked_add(bytes.len() as u64)
-                    .ok_or(StatusCode::PAYLOAD_TOO_LARGE)?;
+                    .ok_or_else(|| too_large(max_bytes, expected_size))?;
                 if size > max_bytes || expected_size.is_some_and(|expected| size > expected) {
-                    return Err(StatusCode::PAYLOAD_TOO_LARGE);
+                    return Err(too_large(max_bytes, expected_size));
                 }
                 digest.update(&bytes);
                 let owner = Arc::clone(&staged);
@@ -847,15 +860,22 @@ async fn receive(
                     Ok::<_, std::io::Error>(writer)
                 })
                 .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                .map_err(unwritable)?
+                .map_err(unwritable)?;
             }
         }
         let hash: [u8; 32] = digest.finalize().into();
-        if expected_size.is_some_and(|expected| size != expected)
-            || expected_digest.is_some_and(|expected| expected != hash)
-        {
-            return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        if let Some(expected) = expected_size.filter(|expected| size != *expected) {
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("the file is incomplete: {size} of its declared {expected} bytes arrived"),
+            ));
+        }
+        if expected_digest.is_some_and(|expected| expected != hash) {
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "the file has its declared size but not its declared SHA-256".into(),
+            ));
         }
         let owner = Arc::clone(&staged);
         tokio::task::spawn_blocking(move || {
@@ -863,8 +883,8 @@ async fn receive(
             writer.sync_all()
         })
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(unwritable)?
+        .map_err(unwritable)?;
         Ok((size, hash))
     }
     .await;
@@ -875,11 +895,11 @@ async fn receive(
             sha256: URL_SAFE_NO_PAD.encode(hash),
             expires: Instant::now() + GRANT_LIFETIME,
         }),
-        Err(status) => {
+        Err(rejected) => {
             tokio::task::spawn_blocking(move || drop(staged))
                 .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            Err(status)
+                .map_err(unwritable)?;
+            Err(rejected)
         }
     }
 }
@@ -972,6 +992,38 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(started.elapsed(), IDLE_TIMEOUT);
         authorize(&files, "part.stl");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_broken_or_stalled_transfer_names_its_cause() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = Arc::new(Workspace::open(Some(root.path()), None).unwrap());
+        let files = IncomingFiles::with_capacity(workspace, 1024, 1);
+        for (error, expected) in [
+            (
+                Some(std::io::Error::other("connection reset")),
+                "the connection was lost after 2 bytes: connection reset",
+            ),
+            (
+                None,
+                "no part of the file arrived for 60 seconds; 2 bytes had arrived",
+            ),
+        ] {
+            let mut parts = vec![Some(Ok("ab"))];
+            parts.extend(error.map(|error| Some(Err(error))));
+            let mut parts = parts.into_iter();
+            let body = Body::from_stream(futures_util::stream::poll_fn(move |_| {
+                parts
+                    .next()
+                    .map_or(std::task::Poll::Pending, std::task::Poll::Ready)
+            }));
+            let error = files
+                .ingest_stream(async { Ok(body) }, "part.stl".into(), false, 3, [0; 32])
+                .await
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
     }
 
     #[tokio::test]
@@ -1386,19 +1438,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn invalid_names_and_destinations_do_not_strand_capacity() {
+    async fn an_invalid_destination_does_not_strand_capacity() {
         let root = tempfile::tempdir().unwrap();
         let workspace = Arc::new(Workspace::open(Some(root.path()), None).unwrap());
         let files = Arc::new(IncomingFiles::with_capacity(workspace, 1024, 1));
-        let error = files
-            .authorize(
-                serde_json::from_value(serde_json::json!({"name":"split.part"})).unwrap(),
-                &reqwest::Url::parse("http://localhost/").unwrap(),
-            )
-            .unwrap_err();
-        assert_eq!(error.code(), "unsupported_type");
-        assert_eq!(files.capacity.available_permits(), 1);
-        let authorization = authorize(&files, "SOURCE.3MF");
+        let authorization = authorize(&files, "split.part");
         let uri = authorization["file"]["uri"].as_str().unwrap();
         assert_eq!(
             receive_test_file(Arc::clone(&files), &authorization, Body::from("abc"))
@@ -1410,13 +1454,13 @@ mod tests {
         let error = files
             .ingest(IngestParams {
                 file: uri.into(),
-                path: "split.part".into(),
+                path: "../split.part".into(),
                 overwrite: false,
             })
             .await
             .err()
             .unwrap();
-        assert_eq!(error.code(), "unsupported_type");
+        assert_eq!(error.code(), "path_escapes");
         assert!(matches!(
             error,
             ToolError::FileIngest {

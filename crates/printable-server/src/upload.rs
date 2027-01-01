@@ -29,6 +29,7 @@ use tokio::time::Instant;
 use printable_workspace::{ArtifactMeta, ManagedScratch, Workspace};
 
 use crate::error::ToolError;
+use crate::limits::limits;
 use crate::tools::blocking;
 
 /// Largest decoded payload a single request (`write_chunk` or single-shot
@@ -36,9 +37,6 @@ use crate::tools::blocking;
 /// burst of concurrent writes cannot buffer an unbounded aggregate before
 /// dispatch; larger artifacts are streamed as a sequence of these chunks.
 pub const CHUNK_MAX_DECODED: usize = 1024 * 1024;
-
-/// An upload with no `begin`, `chunk` or `commit` for this long is removed.
-const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// One upload's mutable state. Guarded by an async mutex so a client's chunks
 /// serialize (and `commit` waits for an in-flight chunk) without blocking other
@@ -305,7 +303,7 @@ async fn remove_when_idle(
     loop {
         // Waits for a running chunk or commit, which holds this lock.
         let guard = state.lock().await;
-        let deadline = guard.last_activity + UPLOAD_IDLE_TIMEOUT;
+        let deadline = guard.last_activity + limits().upload_idle;
         if Instant::now() < deadline {
             drop(guard);
             tokio::time::sleep_until(deadline).await;
@@ -445,10 +443,10 @@ mod tests {
         let ws = Arc::new(Workspace::open(Some(root.path()), None).unwrap());
         let registry = UploadRegistry::new();
         let id = registry.begin(&ws, "idle.stl".into(), false).await.unwrap();
-        tokio::time::sleep(UPLOAD_IDLE_TIMEOUT - Duration::from_secs(10)).await;
+        tokio::time::sleep(limits().upload_idle - Duration::from_secs(10)).await;
         registry.chunk(&id, b"model".to_vec()).await.unwrap();
         // The chunk restarts the idle time.
-        tokio::time::sleep(UPLOAD_IDLE_TIMEOUT - Duration::from_secs(10)).await;
+        tokio::time::sleep(limits().upload_idle - Duration::from_secs(10)).await;
         assert_eq!(open_uploads(&registry), 1);
         tokio::time::sleep(Duration::from_secs(20)).await;
         assert_eq!(open_uploads(&registry), 0);
@@ -470,7 +468,7 @@ mod tests {
             .await
             .unwrap();
         registry.chunk(&id, b"model".to_vec()).await.unwrap();
-        tokio::time::sleep(UPLOAD_IDLE_TIMEOUT - Duration::from_secs(10)).await;
+        tokio::time::sleep(limits().upload_idle - Duration::from_secs(10)).await;
         assert!(registry.commit(&id, &ws).await.is_err());
         tokio::time::sleep(Duration::from_secs(60)).await;
         std::fs::remove_file(root.path().join("taken.stl")).unwrap();
@@ -485,7 +483,7 @@ mod tests {
         let registry = UploadRegistry::new();
         let id = registry.begin(&ws, "held.stl".into(), false).await.unwrap();
         let held = registry.get(&id).unwrap();
-        tokio::time::sleep(UPLOAD_IDLE_TIMEOUT * 2).await;
+        tokio::time::sleep(limits().upload_idle * 2).await;
         assert_eq!(open_uploads(&registry), 1);
         drop(held);
         tokio::time::sleep(Duration::from_secs(5)).await;

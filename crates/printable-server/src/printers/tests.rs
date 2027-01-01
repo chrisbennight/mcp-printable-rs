@@ -1050,6 +1050,11 @@ async fn enrichment_is_not_attached_to_a_changed_spool() {
             .is_none()
     );
     assert!(loaded.sources["enrichment"].is_some());
+    let labels = loaded.sources["labels"].as_ref().unwrap();
+    assert!(
+        labels.reason.as_ref().unwrap().contains("404"),
+        "{labels:?}"
+    );
 }
 #[tokio::test]
 async fn pending_edits_remain_staged_and_return_partial_counts() {

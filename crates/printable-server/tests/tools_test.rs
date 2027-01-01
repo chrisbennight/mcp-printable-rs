@@ -558,6 +558,7 @@ fn settings(blender_host: &str, blender_port: u16) -> Settings {
         agw_signed_token: None,
         max_concurrent_calls: 32,
         request_memory_mib: 128,
+        limits: Default::default(),
         file_upload_max_staged: 20,
         mcp_bearer: BearerSecret::parse(
             concat!(
@@ -1922,7 +1923,6 @@ async fn write_stores_text_exactly_and_needs_one_content_form() {
         ("over.py", over.as_str(), "payload_too_large"),
         ("../escape.py", "a", "path_escapes"),
         (".printable/jobs/x.json", "a", "reserved_path"),
-        ("part.exe", "a", "unsupported_type"),
         ("part.py", "a", "already_exists"),
         ("full.py", "a", "storage_budget_exceeded"),
     ] {

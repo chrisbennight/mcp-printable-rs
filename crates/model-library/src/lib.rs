@@ -72,27 +72,36 @@ impl fmt::Debug for Token {
     }
 }
 
-/// Errors expose only typed details and bounded site refusal reasons.
+/// The site's own answer, appended to an error, when a site gave one.
+fn answered(answer: &Option<String>) -> String {
+    answer
+        .as_ref()
+        .map(|answer| format!("; the site answered {answer}"))
+        .unwrap_or_default()
+}
+
+/// Errors expose typed details and the site's own bounded answer. `said` is
+/// its HTTP status and message, or `None` when no site was asked.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum LibraryError {
     #[error("invalid model library configuration: {0}")]
     InvalidConfiguration(&'static str),
     #[error("{0}")]
     InvalidRequest(String),
-    #[error("{site} requires an access token for this operation; none is configured")]
-    CredentialsRequired { site: Site },
-    #[error("{site} rejected the configured access token; it may have expired")]
-    Authentication { site: Site },
+    #[error("{site} requires an access token for this operation; none is configured{}", answered(.said))]
+    CredentialsRequired { site: Site, said: Option<String> },
+    #[error("{site} rejected the configured access token; it may have expired{}", answered(.said))]
+    Authentication { site: Site, said: Option<String> },
     #[error("{site} refused access: {reason}")]
     Forbidden { site: Site, reason: String },
-    #[error("{site} has no such model or file")]
-    NotFound { site: Site },
+    #[error("{site} has no such model or file{}", answered(.said))]
+    NotFound { site: Site, said: Option<String> },
     #[error(
-        "{site} is asking this server to solve a CAPTCHA; wait, then try again, or download the file in a browser and upload it"
+        "{site} is asking this server to solve a CAPTCHA; wait, then try again, or download the file in a browser and upload it{}", answered(.said)
     )]
-    Challenged { site: Site },
-    #[error("{site} is limiting request rates; wait before trying again")]
-    RateLimited { site: Site },
+    Challenged { site: Site, said: Option<String> },
+    #[error("{site} is limiting request rates; wait before trying again{}", answered(.said))]
+    RateLimited { site: Site, said: Option<String> },
     #[error("{site} is temporarily unavailable: {reason}")]
     Unavailable { site: Site, reason: String },
     #[error("{site} returned a response this client does not understand")]
@@ -107,8 +116,8 @@ pub enum LibraryError {
     FileTooLarge { limit: u64 },
     #[error("{site} sent the download to a host outside its allowed file hosts")]
     DisallowedHost { site: Site },
-    #[error("the download from {site} was interrupted")]
-    Interrupted { site: Site },
+    #[error("the download from {site} was interrupted: {reason}")]
+    Interrupted { site: Site, reason: String },
     #[error("{site} sign-in failed: {reason}")]
     SignInRejected { site: Site, reason: String },
     #[error("the {site} sign-in code expired; Bambu Lab has emailed a new one")]

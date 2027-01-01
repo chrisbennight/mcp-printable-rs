@@ -1145,7 +1145,7 @@ mod tests {
         ("bake_texture", 1_191, 2_084),
         ("job", 7_380, 0),
         ("job_read", 1_642, 0),
-        ("project", 11_483, 0),
+        ("project", 11_469, 0),
         ("collection", 3_267, 0),
         ("catalog", 8_572, 0),
         ("head", 18_785, 0),
@@ -1154,14 +1154,14 @@ mod tests {
         ("photo_read", 847, 0),
         ("library", 1_583, 0),
         ("library_read", 1_335, 0),
-        ("artifact", 6_009, 0),
-        ("artifact_read", 2_273, 0),
+        ("artifact", 5_435, 0),
+        ("artifact_read", 2_263, 0),
     ];
     /// Characters in one tool's description.
     const DESCRIPTION_BUDGET: usize = 600;
     /// Bytes of every advertised tool entry together: names, descriptions,
     /// annotations and schemas.
-    const CATALOG_BUDGET: usize = 213_023;
+    const CATALOG_BUDGET: usize = 212_425;
 
     #[test]
     fn advertised_contracts_stay_within_their_size_budgets() {

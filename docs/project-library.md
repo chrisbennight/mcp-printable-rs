@@ -40,7 +40,7 @@ version 2:
 | `record_version` | Starts at 1 and increases with every accepted change |
 | `created_unix_ms` | Creation time in Unix milliseconds |
 | `updated_unix_ms` | Time of the latest accepted change |
-| `tags` | Up to 32 tags, omitted when empty |
+| `tags` | Tags, omitted when empty |
 | `cover` | The stored cover picture, omitted when there is none |
 
 Records written before version 2 stay at format version 1 and are not

@@ -372,7 +372,6 @@ fn failure(paths: &Paths, error: &ToolError) -> Response {
             WsError::PathEscapes
             | WsError::ReservedPath
             | WsError::SymlinkRefused
-            | WsError::UnsupportedArtifactType
             | WsError::NotRegularFile,
         ) => (
             StatusCode::NOT_FOUND,

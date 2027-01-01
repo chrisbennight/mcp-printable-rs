@@ -48,6 +48,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     tracing_subscriber::fmt().with_target(false).init();
+    printable_server::limits::Limits::apply_environment()?;
     let shutdown = printable_server::shutdown::signal().context("register shutdown signals")?;
     let root = PathBuf::from(
         std::env::var("PRINTABLE_WORKSPACE_ROOT")
