@@ -388,7 +388,7 @@ fn failure(paths: &Paths, error: &ToolError) -> Response {
         ) => (
             StatusCode::INSUFFICIENT_STORAGE,
             "No room to prepare the download",
-            "The workspace has no room for the temporary copy a download needs.".to_owned(),
+            format!("The workspace has no room for the temporary copy a download needs: {error}"),
         ),
         ToolError::Validation(message) => {
             (StatusCode::BAD_REQUEST, "Cannot show this", message.clone())
@@ -398,7 +398,7 @@ fn failure(paths: &Paths, error: &ToolError) -> Response {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Something went wrong",
-                "The library could not be read. The server log has the details.".to_owned(),
+                format!("The library could not be read: {other}"),
             )
         }
     };

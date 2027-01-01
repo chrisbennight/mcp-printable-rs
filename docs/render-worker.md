@@ -44,8 +44,8 @@ unlimited concurrency.
 `status.render_jobs.worker` reports actual role-checked readiness. An occupied
 worker returns promptly with `status: busy` and its last verified availability;
 it does not wait behind a render. Missing configuration, connection failure,
-and a role mismatch remain distinct. `/readyz` includes sanitized worker
-availability, while `/healthz` and MCP remain accessible for live modeling and
+and a role mismatch remain distinct. `/readyz` includes worker availability
+and, when the worker is unavailable, the cause, while `/healthz` and MCP remain accessible for live modeling and
 recovery when the worker is unavailable.
 
 ## Checkpoint boundary

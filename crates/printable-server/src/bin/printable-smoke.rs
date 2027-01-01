@@ -2,7 +2,7 @@
 //! assert the end-to-end contract. Built in CI and run from outside the
 //! application container (never shipped in the runtime image, which stays minimal).
 //!
-//! Sequence: `/healthz` → sanitized `/readyz` → `initialize` →
+//! Sequence: `/healthz` → `/readyz` → `initialize` →
 //! `notifications/initialized` →
 //! `tools/list` (exact release catalog; each result is later checked against
 //! its advertised or contract-resource output schema) →
@@ -159,9 +159,9 @@ fn validate_readiness(http_status: u16, body: &Value, require_ready: bool) -> Re
         .as_object()
         .ok_or_else(|| format!("/readyz response is not an object: {body}"))?;
     let keys = object.keys().map(String::as_str).collect::<BTreeSet<_>>();
-    let expected = BTreeSet::from(["status", "checks", "work", "codes"]);
+    let expected = BTreeSet::from(["status", "checks", "work", "codes", "causes"]);
     if keys != expected {
-        return Err(format!("/readyz exposed an unexpected shape: {body}"));
+        return Err(format!("/readyz has an unexpected shape: {body}"));
     }
 
     let checks = body["checks"]
@@ -190,9 +190,7 @@ fn validate_readiness(http_status: u16, body: &Value, require_ready: bool) -> Re
             }
         })
     {
-        return Err(format!(
-            "/readyz checks are not sanitized capability states: {body}"
-        ));
+        return Err(format!("/readyz checks are not capability states: {body}"));
     }
 
     let work = body["work"]
@@ -202,7 +200,7 @@ fn validate_readiness(http_status: u16, body: &Value, require_ready: bool) -> Re
     if work_keys != BTreeSet::from(["queued", "running"])
         || work.values().any(|value| !value.is_boolean())
     {
-        return Err(format!("/readyz work is not sanitized booleans: {body}"));
+        return Err(format!("/readyz work is not booleans: {body}"));
     }
 
     let codes = body["codes"]
@@ -2591,7 +2589,7 @@ mod tests {
     }
 
     #[test]
-    fn readiness_contract_rejects_diagnostics_and_accepts_busy_work() {
+    fn readiness_contract_matches_codes_to_checks_and_accepts_busy_work() {
         validate_readiness(
             200,
             &json!({
@@ -2606,7 +2604,7 @@ mod tests {
                     "cad": "not_configured", "slicer": "not_configured"
                 },
                 "work": {"queued": true, "running": false},
-                "codes": ["work_in_progress"]
+                "codes": ["work_in_progress"], "causes": {}
             }),
             true,
         )
@@ -2626,34 +2624,12 @@ mod tests {
                     "cad": "not_configured", "slicer": "not_configured"
                 },
                 "work": {"queued": false, "running": false},
-                "codes": ["ffmpeg_unavailable"]
+                "codes": ["ffmpeg_unavailable"], "causes": {}
             }),
             false,
         )
         .expect_err("blocked codes must identify the failed check");
         assert!(error.contains("status and body disagree"), "{error}");
-
-        let error = validate_readiness(
-            503,
-            &json!({
-                "status": "blocked",
-                "checks": {
-                    "blender": false,
-                    "render_worker": true,
-                    "workspace": true,
-                    "openscad": true,
-                    "ffmpeg": true,
-                    "durable_recovery": true,
-                    "cad": "not_configured", "slicer": "not_configured"
-                },
-                "work": {"queued": false, "running": false},
-                "codes": ["blender_unavailable"],
-                "error": "connection refused at private-host:9876"
-            }),
-            false,
-        )
-        .expect_err("diagnostics must stay off the readiness route");
-        assert!(error.contains("unexpected shape"), "{error}");
     }
 
     #[test]
@@ -2664,7 +2640,7 @@ mod tests {
                 "openscad": true, "ffmpeg": true, "durable_recovery": true,
                 "cad": "not_configured", "slicer": "not_configured"},
             "work": {"queued": false, "running": false},
-            "codes": ["render_worker_unavailable"]
+            "codes": ["render_worker_unavailable"], "causes": {}
         });
         validate_readiness(503, &blocked, false).expect("standalone image has no worker");
         let error = validate_readiness(503, &blocked, true)
@@ -2673,8 +2649,8 @@ mod tests {
     }
 
     #[test]
-    fn readiness_contract_accepts_native_states_and_rejects_worker_diagnostics() {
-        let mut body = json!({"status":"ready", "checks":{"blender":true,"render_worker":true,"workspace":true,"openscad":true,"ffmpeg":true,"durable_recovery":true,"cad":"not_configured","slicer":"ready"},"work":{"queued":false,"running":false},"codes":[]});
+    fn readiness_contract_accepts_only_known_native_states() {
+        let mut body = json!({"status":"ready", "checks":{"blender":true,"render_worker":true,"workspace":true,"openscad":true,"ffmpeg":true,"durable_recovery":true,"cad":"not_configured","slicer":"ready"},"work":{"queued":false,"running":false},"codes":[], "causes": {}});
         validate_readiness(200, &body, true).unwrap();
         body["checks"]["cad"] = json!("busy");
         body["status"] = json!("busy");
@@ -2690,7 +2666,7 @@ mod tests {
         assert!(
             validate_readiness(503, &body, false)
                 .unwrap_err()
-                .contains("sanitized capability states")
+                .contains("not capability states")
         );
     }
 

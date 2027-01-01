@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     LibraryError, Site, Token,
-    client::{Client, Exchange, MAXIMUM_REDIRECTS, first_reason},
+    client::{Client, Exchange, MAXIMUM_REDIRECTS, decode},
 };
 
 const SITE: Site = Site::Printables;
@@ -321,25 +321,24 @@ impl Client {
             .append_pair("language", "en");
 
         // Follow redirects on the Prusa Account origin to reach the login page.
-        let (login_url, login_exchange, submitted) = self
+        let (login_url, login_exchange) = self
             .follow_prusa_redirects(authorize_url, &mut cookies)
             .await?;
         if login_exchange.challenged() {
-            return Err(challenged(&login_exchange, &sent("", &submitted)));
+            return Err(challenged(&login_exchange));
         }
         if !login_exchange.status.is_success() {
-            return Err(prusa_refusal(
-                &login_exchange,
-                &sent("", &submitted),
-                "Prusa Account login page",
-            ));
+            return Err(prusa_refusal(&login_exchange, "Prusa Account login page"));
         }
 
         let login_html = String::from_utf8_lossy(&login_exchange.body);
         let csrf_token =
             extract_csrf_token(&login_html).ok_or_else(|| LibraryError::UnexpectedReply {
                 site: SITE,
-                detail: "Prusa Account login page did not include a CSRF token".into(),
+                detail: format!(
+                    "Prusa Account login page did not include a CSRF token ({})",
+                    login_exchange.answer()
+                ),
             })?;
         let data_next = extract_data_next(&login_html).unwrap_or_else(|| {
             let mut fallback = String::from("/o/authorize/");
@@ -362,28 +361,22 @@ impl Client {
             options_req = options_req.header(header::COOKIE, cookie_header);
         }
         let options_exchange = self.exchange(SITE, options_req).await?;
-        let submitted = cookies.clone();
         collect_cookies(&options_exchange, &mut cookies);
         if options_exchange.challenged() {
-            return Err(challenged(
-                &options_exchange,
-                &sent(&csrf_token, &submitted),
-            ));
+            return Err(challenged(&options_exchange));
         }
         if !options_exchange.status.is_success() {
             return Err(prusa_refusal(
                 &options_exchange,
-                &sent(&csrf_token, &submitted),
                 "Prusa Account passkey options",
             ));
         }
-        let options: PasskeyOptions =
-            serde_json::from_slice(&options_exchange.body).map_err(|_| {
-                LibraryError::UnexpectedReply {
-                    site: SITE,
-                    detail: "Prusa Account passkey options returned an invalid JSON payload".into(),
-                }
-            })?;
+        let options: PasskeyOptions = decode(
+            SITE,
+            options_exchange.status,
+            &options_exchange.body,
+            "Prusa Account passkey options",
+        )?;
 
         // Sign the WebAuthn assertion and submit it.
         let credential = passkey.sign_assertion(&options.challenge, &origin)?;
@@ -404,36 +397,39 @@ impl Client {
             verify_req = verify_req.header(header::COOKIE, cookie_header);
         }
         let verify_exchange = self.exchange(SITE, verify_req).await?;
-        let submitted = cookies.clone();
         collect_cookies(&verify_exchange, &mut cookies);
         if verify_exchange.challenged() {
-            return Err(challenged(&verify_exchange, &sent(&csrf_token, &submitted)));
+            return Err(challenged(&verify_exchange));
         }
         if !verify_exchange.status.is_success() {
             return Err(sign_in_refusal(
                 &verify_exchange,
-                &sent(&csrf_token, &submitted),
                 "Prusa Account rejected the configured passkey",
             ));
         }
-        let verify_resp: PasskeyVerifyResponse = serde_json::from_slice(&verify_exchange.body)
-            .map_err(|_| LibraryError::UnexpectedReply {
-                site: SITE,
-                detail: "Prusa Account passkey verification returned an invalid JSON payload"
-                    .into(),
-            })?;
+        let verify_resp: PasskeyVerifyResponse = decode(
+            SITE,
+            verify_exchange.status,
+            &verify_exchange.body,
+            "Prusa Account passkey verification",
+        )?;
         let redirect_target =
             verify_resp
                 .redirect
                 .ok_or_else(|| LibraryError::UnexpectedReply {
                     site: SITE,
-                    detail: "Prusa Account passkey verification returned no redirect".into(),
+                    detail: format!(
+                        "Prusa Account passkey verification returned no redirect ({})",
+                        verify_exchange.answer()
+                    ),
                 })?;
         let next_url = base
             .join(&redirect_target)
-            .map_err(|_| LibraryError::UnexpectedReply {
+            .map_err(|error| LibraryError::UnexpectedReply {
                 site: SITE,
-                detail: "Prusa Account passkey verification returned an invalid redirect".into(),
+                detail: format!(
+                    "Prusa Account passkey verification returned an invalid redirect {redirect_target:?}: {error}"
+                ),
             })?;
 
         // Follow the post-login OAuth authorize redirect to capture `prusaslicer://login?code=...`.
@@ -453,7 +449,7 @@ impl Client {
         let token_exchange = self
             .exchange(SITE, self.api_post_form(token_url, &form))
             .await?;
-        parse_token_exchange(&token_exchange, &[code.as_str(), verifier.as_str()], None)
+        parse_token_exchange(&token_exchange, None)
     }
 
     /// Renew a Printables Bearer access token using a Prusa Account OAuth
@@ -477,19 +473,14 @@ impl Client {
         let exchange = self
             .exchange(SITE, self.api_post_form(token_url, &form))
             .await?;
-        parse_token_exchange(
-            &exchange,
-            &[refresh_token.expose()],
-            Some(refresh_token.clone()),
-        )
+        parse_token_exchange(&exchange, Some(refresh_token.clone()))
     }
 
-    /// Returns the last answer with its address and the cookies sent for it.
     async fn follow_prusa_redirects(
         &self,
         mut url: Url,
         cookies: &mut BTreeMap<String, String>,
-    ) -> Result<(Url, Exchange, BTreeMap<String, String>), LibraryError> {
+    ) -> Result<(Url, Exchange), LibraryError> {
         let allowed_origin = self.endpoints.prusa_account.origin();
         for _ in 0..=MAXIMUM_REDIRECTS {
             if url.origin() != allowed_origin {
@@ -500,7 +491,6 @@ impl Client {
                 req = req.header(header::COOKIE, cookie_header);
             }
             let exchange = self.exchange(SITE, req).await?;
-            let submitted = cookies.clone();
             collect_cookies(&exchange, cookies);
             if exchange.status.is_redirection() {
                 let location = exchange
@@ -516,13 +506,15 @@ impl Client {
                     })?;
                 url = url
                     .join(location)
-                    .map_err(|_| LibraryError::UnexpectedReply {
+                    .map_err(|error| LibraryError::UnexpectedReply {
                         site: SITE,
-                        detail: "Prusa Account returned an invalid redirect location".into(),
+                        detail: format!(
+                            "Prusa Account returned an invalid redirect location {location:?}: {error}"
+                        ),
                     })?;
                 continue;
             }
-            return Ok((url, exchange, submitted));
+            return Ok((url, exchange));
         }
         Err(LibraryError::UnexpectedReply {
             site: SITE,
@@ -547,10 +539,9 @@ impl Client {
                 req = req.header(header::COOKIE, cookie_header);
             }
             let exchange = self.exchange(SITE, req).await?;
-            let submitted = cookies.clone();
             collect_cookies(&exchange, cookies);
             if exchange.challenged() {
-                return Err(challenged(&exchange, &sent("", &submitted)));
+                return Err(challenged(&exchange));
             }
             if !exchange.status.is_redirection() {
                 if exchange.status.is_server_error()
@@ -558,7 +549,6 @@ impl Client {
                 {
                     return Err(prusa_refusal(
                         &exchange,
-                        &sent("", &submitted),
                         "Prusa Account OAuth authorization",
                     ));
                 }
@@ -566,7 +556,7 @@ impl Client {
                     site: SITE,
                     detail: format!(
                         "Prusa Account OAuth authorization returned {} instead of a redirect",
-                        exchange.answer(&sent("", &submitted))
+                        exchange.answer()
                     ),
                 });
             }
@@ -579,10 +569,13 @@ impl Client {
                     detail: "Prusa Account OAuth redirect had no location header".into(),
                 })?;
             if location.starts_with(OAUTH_REDIRECT_URI) {
-                let parsed = Url::parse(location).map_err(|_| LibraryError::UnexpectedReply {
-                    site: SITE,
-                    detail: "Prusa Account OAuth redirect URL was malformed".into(),
-                })?;
+                let parsed =
+                    Url::parse(location).map_err(|error| LibraryError::UnexpectedReply {
+                        site: SITE,
+                        detail: format!(
+                            "Prusa Account OAuth redirect {location:?} was malformed: {error}"
+                        ),
+                    })?;
                 let parameter = |name: &str| {
                     parsed
                         .query_pairs()
@@ -596,30 +589,32 @@ impl Client {
                         .filter_map(parameter)
                         .collect();
                     let status = exchange.status;
-                    return Err(
-                        match first_reason([refusal.join(": ").as_str()], &sent("", &submitted)) {
-                            Some(reason) => LibraryError::SignInRejected {
-                                site: SITE,
-                                reason: format!(
-                                    "Prusa Account refused the authorization (HTTP {status}: {reason})"
-                                ),
-                            },
-                            None => LibraryError::UnexpectedReply {
-                                site: SITE,
-                                detail: format!(
-                                    "Prusa Account OAuth redirect (HTTP {status}) did not include an authorization code"
-                                ),
-                            },
-                        },
-                    );
+                    let reason = refusal.join(": ");
+                    return Err(if reason.is_empty() {
+                        LibraryError::UnexpectedReply {
+                            site: SITE,
+                            detail: format!(
+                                "Prusa Account OAuth redirect {location:?} (HTTP {status}) did not include an authorization code"
+                            ),
+                        }
+                    } else {
+                        LibraryError::SignInRejected {
+                            site: SITE,
+                            reason: format!(
+                                "Prusa Account refused the authorization (HTTP {status}: {reason})"
+                            ),
+                        }
+                    });
                 };
                 return Ok(Zeroizing::new(code));
             }
             url = url
                 .join(location)
-                .map_err(|_| LibraryError::UnexpectedReply {
+                .map_err(|error| LibraryError::UnexpectedReply {
                     site: SITE,
-                    detail: "Prusa Account OAuth returned an invalid redirect location".into(),
+                    detail: format!(
+                        "Prusa Account OAuth returned an invalid redirect location {location:?}: {error}"
+                    ),
                 })?;
         }
         Err(LibraryError::UnexpectedReply {
@@ -633,11 +628,10 @@ impl Client {
 
 fn parse_token_exchange(
     exchange: &Exchange,
-    secrets: &[&str],
     fallback_refresh: Option<Token>,
 ) -> Result<PrusaSession, LibraryError> {
     if exchange.challenged() {
-        return Err(challenged(exchange, secrets));
+        return Err(challenged(exchange));
     }
     if !exchange.status.is_success() {
         let oauth_error = serde_json::from_slice::<OAuthErrorResponse>(&exchange.body)
@@ -652,21 +646,21 @@ fn parse_token_exchange(
             if is_rejected_grant {
                 return Err(LibraryError::Authentication {
                     site: SITE,
-                    said: Some(exchange.answer(secrets)),
+                    said: Some(exchange.answer()),
                 });
             }
         }
         return Err(sign_in_refusal(
             exchange,
-            secrets,
             "Prusa Account token exchange failed",
         ));
     }
-    let parsed: TokenResponse =
-        serde_json::from_slice(&exchange.body).map_err(|_| LibraryError::UnexpectedReply {
-            site: SITE,
-            detail: "Prusa Account token endpoint returned an invalid JSON payload".into(),
-        })?;
+    let parsed: TokenResponse = decode(
+        SITE,
+        exchange.status,
+        &exchange.body,
+        "Prusa Account token endpoint",
+    )?;
     let token = Token::new(parsed.access_token).map_err(|_| LibraryError::UnexpectedReply {
         site: SITE,
         detail: "Prusa Account returned an unusable access token".into(),
@@ -693,27 +687,16 @@ fn parse_token_exchange(
     })
 }
 
-/// The secrets a sign-in step sent: its form token and its session cookies.
-/// Short cookies hold preferences such as the language.
-fn sent<'a>(csrf_token: &'a str, cookies: &'a BTreeMap<String, String>) -> Vec<&'a str> {
-    cookies
-        .values()
-        .map(|value| value.trim_matches('"'))
-        .filter(|value| value.len() >= 8)
-        .chain((!csrf_token.is_empty()).then_some(csrf_token))
-        .collect()
-}
-
-fn challenged(exchange: &Exchange, secrets: &[&str]) -> LibraryError {
+fn challenged(exchange: &Exchange) -> LibraryError {
     LibraryError::Challenged {
         site: SITE,
-        said: Some(exchange.answer(secrets)),
+        said: Some(exchange.answer()),
     }
 }
 
 /// A refusal that says nothing about the account: an outage or a rate limit.
-fn temporary_refusal(exchange: &Exchange, secrets: &[&str]) -> Option<LibraryError> {
-    let answer = || exchange.answer(secrets);
+fn temporary_refusal(exchange: &Exchange) -> Option<LibraryError> {
+    let answer = || exchange.answer();
     if exchange.status.is_server_error() {
         return Some(LibraryError::Unavailable {
             site: SITE,
@@ -726,19 +709,18 @@ fn temporary_refusal(exchange: &Exchange, secrets: &[&str]) -> Option<LibraryErr
     })
 }
 
-fn prusa_refusal(exchange: &Exchange, secrets: &[&str], operation: &str) -> LibraryError {
-    temporary_refusal(exchange, secrets).unwrap_or_else(|| LibraryError::UnexpectedReply {
+fn prusa_refusal(exchange: &Exchange, operation: &str) -> LibraryError {
+    temporary_refusal(exchange).unwrap_or_else(|| LibraryError::UnexpectedReply {
         site: SITE,
-        detail: format!("{operation} returned {}", exchange.answer(secrets)),
+        detail: format!("{operation} returned {}", exchange.answer()),
     })
 }
 
-/// A refused sign-in step, with the site's own message unless it repeats one
-/// of the `secrets` sent in that step.
-fn sign_in_refusal(exchange: &Exchange, secrets: &[&str], summary: &str) -> LibraryError {
-    temporary_refusal(exchange, secrets).unwrap_or_else(|| LibraryError::SignInRejected {
+/// A refused sign-in step, with the site's own answer.
+fn sign_in_refusal(exchange: &Exchange, summary: &str) -> LibraryError {
+    temporary_refusal(exchange).unwrap_or_else(|| LibraryError::SignInRejected {
         site: SITE,
-        reason: format!("{summary} ({})", exchange.answer(secrets)),
+        reason: format!("{summary} ({})", exchange.answer()),
     })
 }
 

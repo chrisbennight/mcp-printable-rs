@@ -78,16 +78,16 @@ fn unavailable(cause: impl std::fmt::Display) -> ToolError {
     }
 }
 
-/// A connection failure with its causes, without the signed address.
+/// A connection failure with its causes.
 fn connection(error: reqwest::Error) -> ToolError {
-    unavailable(format!("{:#}", anyhow::Error::from(error.without_url())))
+    unavailable(format!("{:#}", anyhow::Error::from(error)))
 }
 
 /// The storage provider's own status and answer.
 async fn refused(operation: &str, response: reqwest::Response) -> ToolError {
     let status = response.status();
     let answer = response.text().await.unwrap_or_else(|error| {
-        let cause = anyhow::Error::from(error.without_url());
+        let cause = anyhow::Error::from(error);
         format!("the answer could not be read: {cause:#}")
     });
     tracing::warn!(%status, answer, "S3 {operation} failed");
@@ -336,7 +336,7 @@ impl Storage {
                 let mut expected = [0; 32];
                 for (index, byte) in expected.iter_mut().enumerate() {
                     *byte = u8::from_str_radix(&hash[index * 2..index * 2 + 2], 16)
-                        .map_err(|_| invalid("sha256 is not hexadecimal"))?;
+                        .map_err(|error| invalid(&format!("sha256 is not hexadecimal: {error}")))?;
                 }
                 let result = incoming
                     .ingest_stream(

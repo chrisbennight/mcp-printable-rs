@@ -65,7 +65,7 @@ pub struct RunOutput {
 pub struct ScadRunner {
     binary: Option<PathBuf>,
     permits: Arc<Semaphore>,
-    readiness: OnceCell<bool>,
+    readiness: OnceCell<Result<(), String>>,
 }
 
 impl ScadRunner {
@@ -84,15 +84,15 @@ impl ScadRunner {
         self.binary.as_deref()
     }
 
-    pub async fn ready(&self) -> bool {
-        *self
-            .readiness
+    /// Whether the installed OpenSCAD answers a version request, or why not.
+    pub async fn ready(&self) -> Result<(), String> {
+        self.readiness
             .get_or_init(|| async {
                 let Some(binary) = &self.binary else {
-                    return false;
+                    return Err(ScadError::Unavailable.to_string());
                 };
                 let args = vec!["--version".to_string()];
-                let Ok(output) = run_process(
+                let output = run_process(
                     binary,
                     &args,
                     READINESS_PROBE_TIMEOUT,
@@ -100,17 +100,23 @@ impl ScadRunner {
                     &[],
                 )
                 .await
-                else {
-                    return false;
-                };
-                output
-                    .stdout
-                    .as_bytes()
-                    .windows(b"OpenSCAD version".len())
-                    .chain(output.stderr.as_bytes().windows(b"OpenSCAD version".len()))
-                    .any(|window| window == b"OpenSCAD version")
+                .map_err(|error| error.to_string())?;
+                if [&output.stdout, &output.stderr]
+                    .iter()
+                    .any(|text| text.contains("OpenSCAD version"))
+                {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{} --version did not name an OpenSCAD version: {}{}",
+                        binary.display(),
+                        output.stdout,
+                        output.stderr
+                    ))
+                }
             })
             .await
+            .clone()
     }
 
     /// Acquire capacity before snapshotting or other staging side effects.
@@ -453,7 +459,7 @@ mod tests {
         std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o700);
         std::fs::set_permissions(&binary, permissions).expect("make binary executable");
         let runner = ScadRunner::discover(Some(binary), 1);
-        assert!(runner.ready().await);
+        runner.ready().await.unwrap();
 
         let (_directory, wrong_binary) = script("printf '%s\\n' 'different program'");
         let mut permissions = std::fs::metadata(&wrong_binary)
@@ -462,7 +468,13 @@ mod tests {
         std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o700);
         std::fs::set_permissions(&wrong_binary, permissions).expect("make wrong binary executable");
         let runner = ScadRunner::discover(Some(wrong_binary), 1);
-        assert!(!runner.ready().await);
+        assert!(
+            runner
+                .ready()
+                .await
+                .unwrap_err()
+                .contains("different program")
+        );
     }
 
     #[tokio::test]

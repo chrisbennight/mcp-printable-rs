@@ -5488,12 +5488,12 @@ fn run_geometry_worker_process(
         .args(args)
         .stdin(input.map_or_else(Stdio::null, Stdio::from))
         .stdout(stdout.try_clone()?)
-        .stderr(Stdio::null());
+        .stderr(Stdio::inherit());
     set_worker_memory_limit(&mut command, memory_bytes)?;
-    let mut child = command.spawn().map_err(|_| {
+    let mut child = command.spawn().map_err(|error| {
         geometry_worker_error(
             "geometry_worker_unavailable",
-            "could not start the isolated geometry worker",
+            format!("could not start {}: {error}", worker_bin.display()),
         )
     })?;
     // The worker cannot see the geometry lane's limit, so it is stopped from
@@ -5512,24 +5512,29 @@ fn run_geometry_worker_process(
     let mut output = Vec::new();
     stdout.seek(SeekFrom::Start(0))?;
     stdout.read_to_end(&mut output)?;
-    parse_geometry_worker_output(status.success(), &output)
+    parse_geometry_worker_output(status, &output)
 }
 
 pub(crate) fn parse_geometry_worker_output(
-    status_success: bool,
+    status: std::process::ExitStatus,
     stdout: &[u8],
 ) -> Result<Value, ToolError> {
-    let envelope = serde_json::from_slice::<Value>(stdout).map_err(|_| {
-        if status_success {
+    let stopped = || {
+        geometry_worker_error(
+            "geometry_resource_limit",
+            format!(
+                "geometry worker exceeded its memory budget or terminated unexpectedly ({status}); its error output is in this server's log"
+            ),
+        )
+    };
+    let envelope = serde_json::from_slice::<Value>(stdout).map_err(|error| {
+        if status.success() {
             geometry_worker_error(
                 "geometry_worker_protocol",
-                "geometry worker returned an invalid response",
+                format!("geometry worker returned an invalid response: {error}"),
             )
         } else {
-            geometry_worker_error(
-                "geometry_resource_limit",
-                "geometry worker exceeded its memory budget or terminated unexpectedly",
-            )
+            stopped()
         }
     })?;
     if let Some(error) = envelope.get("error") {
@@ -5545,11 +5550,8 @@ pub(crate) fn parse_geometry_worker_output(
             .to_string();
         return Err(geometry_worker_error(code, message));
     }
-    if !status_success {
-        return Err(geometry_worker_error(
-            "geometry_resource_limit",
-            "geometry worker exceeded its memory budget or terminated unexpectedly",
-        ));
+    if !status.success() {
+        return Err(stopped());
     }
     envelope.get("report").cloned().ok_or_else(|| {
         geometry_worker_error(
@@ -7153,17 +7155,20 @@ mod visual_contract_tests {
 
     #[test]
     fn geometry_worker_output_distinguishes_protocol_domain_and_resource_failures() {
-        let report = parse_geometry_worker_output(true, br#"{"report":{"relation":"clear"}}"#)
+        use std::os::unix::process::ExitStatusExt;
+        let ok = std::process::ExitStatus::from_raw(0);
+        let killed = std::process::ExitStatus::from_raw(9);
+        let report = parse_geometry_worker_output(ok, br#"{"report":{"relation":"clear"}}"#)
             .expect("valid report");
         assert_eq!(report["relation"], json!("clear"));
 
-        let protocol = parse_geometry_worker_output(true, b"not json").unwrap_err();
+        let protocol = parse_geometry_worker_output(ok, b"not json").unwrap_err();
         assert_eq!(protocol.code(), "geometry_worker_protocol");
-        let omitted = parse_geometry_worker_output(true, br#"{}"#).unwrap_err();
+        let omitted = parse_geometry_worker_output(ok, br#"{}"#).unwrap_err();
         assert_eq!(omitted.code(), "geometry_worker_protocol");
 
         let domain = parse_geometry_worker_output(
-            false,
+            killed,
             br#"{"error":{"code":"invalid_assembly_part","message":"moving is open"}}"#,
         )
         .unwrap_err();
@@ -7171,8 +7176,9 @@ mod visual_contract_tests {
         assert!(domain.to_string().contains("moving is open"));
 
         for stdout in [b"not json".as_slice(), br#"{"report":{}}"#] {
-            let resource = parse_geometry_worker_output(false, stdout).unwrap_err();
+            let resource = parse_geometry_worker_output(killed, stdout).unwrap_err();
             assert_eq!(resource.code(), "geometry_resource_limit");
+            assert!(resource.to_string().contains("signal: 9"), "{resource}");
         }
     }
 

@@ -267,7 +267,11 @@ impl SliceWorker {
             () = limit.cancellation.cancelled() => return Err(slice_error("native Orca paint inspection cancelled")),
             output = probe_native(help) => output,
         };
-        let help = help.ok_or_else(|| slice_error("could not verify OrcaSlicer paint support"))?;
+        let help = help.map_err(|error| {
+            slice_error(&format!(
+                "could not verify OrcaSlicer paint support: {error}"
+            ))
+        })?;
         if !help.contains("--inspect-paint") {
             return Err(slice_error(
                 "the installed OrcaSlicer does not support paint inspection",
@@ -303,7 +307,7 @@ impl SliceWorker {
             .env("OMP_NUM_THREADS", "2")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::inherit())
             .kill_on_drop(true);
         command.as_std_mut().process_group(0);
         crate::tools::set_worker_memory_limit(command.as_std_mut(), MAX_MEMORY_BYTES)?;

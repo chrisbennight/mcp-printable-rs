@@ -728,16 +728,9 @@ mod tests {
         }
         std::fs::write(scratch.path().join("last.stl"), b"data").unwrap();
         let path = format!("{SCRATCH}/{}", scratch.id);
-        for refused in [
-            ws.list_artifacts(&path, 1).unwrap_err(),
-            ws.read_artifact(&format!("{path}/last.stl")).unwrap_err(),
-            ws.stat_artifact(&format!("{path}/last.stl")).unwrap_err(),
-            ws.snapshot_artifact(&format!("{path}/last.stl"))
-                .err()
-                .unwrap(),
-        ] {
-            assert_eq!(refused.code(), "reserved_path");
-        }
+        let listed = ws.list_artifacts(&path, 1).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].path.ends_with("f000000.stl"));
         assert_eq!(ws.status().max_list_scan_entries, None);
         let usage = ws.storage_usage().unwrap();
         assert!(usage.complete);

@@ -192,7 +192,7 @@ pub(super) async fn run_worker(
         .arg(&report_path)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::inherit())
         .kill_on_drop(true);
     crate::tools::set_worker_memory_limit(
         command.as_std_mut(),
@@ -209,7 +209,7 @@ pub(super) async fn run_worker(
             ));
         }
         let status = child.wait().await?;
-        let response = crate::tools::parse_geometry_worker_output(status.success(), &bytes)?;
+        let response = crate::tools::parse_geometry_worker_output(status, &bytes)?;
         if response["report_written"] != true {
             return Err(ToolError::Validation(
                 "geometry worker did not confirm its layout report".into(),

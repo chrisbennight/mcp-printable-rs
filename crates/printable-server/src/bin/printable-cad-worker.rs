@@ -78,7 +78,17 @@ async fn main() -> anyhow::Result<()> {
                 let readiness = readiness.clone();
                 async move {
                     let readiness = readiness.runtime(
-                        worker.workspace.ready() && worker.script.is_file(),
+                        worker
+                            .workspace
+                            .ready()
+                            .map_err(|error| error.to_string())
+                            .and_then(|()| {
+                                std::fs::metadata(&worker.script)
+                                    .map(drop)
+                                    .map_err(|error| {
+                                        format!("{}: {error}", worker.script.display())
+                                    })
+                            }),
                         worker.admission.available_permits() == 0,
                     );
                     let status = if readiness.available() {

@@ -137,11 +137,11 @@ async fn main() -> anyhow::Result<()> {
             .map_err(|error| anyhow::anyhow!(error.to_string()))?,
         },
     ));
-    if worker.initialize_photo_jobs().is_err() {
-        tracing::warn!("retained photograph job history could not be initialized");
+    if let Err(error) = worker.initialize_photo_jobs() {
+        tracing::warn!(%error, "retained photograph job history could not be initialized");
     }
     if let Err(error) = worker.cleanup_trellis_scratch() {
-        tracing::warn!(code = error.code(), "TRELLIS scratch cleanup is pending");
+        tracing::warn!(%error, "TRELLIS scratch cleanup is pending");
     }
     let app = Router::new()
         .route("/healthz", get(|| async { Json(json!({"status":"ok"})) }))

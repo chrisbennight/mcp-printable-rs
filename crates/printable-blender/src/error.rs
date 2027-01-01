@@ -2,13 +2,12 @@ use crate::deadline::Phase;
 
 /// Errors from the Blender bridge client.
 ///
-/// `Addon` carries the user-facing failure reported by the add-on. Backend
-/// tracebacks are discarded at the protocol boundary because they may contain
-/// internal paths or scene data.
+/// `Addon` carries the failure reported by the add-on. The client logs a
+/// traceback that comes with it.
 #[derive(Debug, thiserror::Error)]
 pub enum BlenderError {
     #[error(
-        "Cannot connect to Blender on {host}:{port}. Make sure Blender is running with the Printable Bridge addon enabled."
+        "Cannot connect to Blender on {host}:{port}: {source}. Make sure Blender is running with the Printable Bridge addon enabled."
     )]
     Connect {
         host: String,

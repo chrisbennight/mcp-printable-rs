@@ -165,8 +165,8 @@ class BridgeServer:
                     name="printable-bridge-connection",
                     daemon=True,
                 ).start()
-        except Exception as error:
-            LOG.error("bridge accept thread stopped: %s", type(error).__name__)
+        except Exception:
+            LOG.exception("bridge accept thread stopped")
 
     def _serve_connection(self, connection: socket.socket) -> None:
         request_id = ""
@@ -211,11 +211,15 @@ class BridgeServer:
             send_json(connection, response, self._config.max_frame_bytes)
         except (EnvelopeError, FrameError) as error:
             self._send_error(connection, request_id, str(error))
-        except (OSError, TimeoutError):
-            pass
+        except OSError as error:
+            LOG.warning("connection for request %r ended early: %s", request_id, error)
         except Exception as error:
-            LOG.error("connection handler failed: %s", type(error).__name__)
-            self._send_error(connection, request_id, "internal bridge error")
+            LOG.exception("connection handler failed")
+            self._send_error(
+                connection,
+                request_id,
+                f"internal bridge error: {type(error).__name__}: {error}",
+            )
         finally:
             with self._connections_lock:
                 self._connections.discard(connection)
@@ -234,5 +238,7 @@ class BridgeServer:
                 failure(request_id, message),
                 self._config.max_frame_bytes,
             )
-        except (FrameError, OSError, TimeoutError):
-            pass
+        except (FrameError, OSError) as error:
+            LOG.warning(
+                "could not answer request %r with %r: %s", request_id, message, error
+            )

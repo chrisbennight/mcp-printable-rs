@@ -1,5 +1,5 @@
 //! End-to-end coverage for the streamable-HTTP `/mcp` endpoint, `/healthz`
-//! liveness, and sanitized `/readyz`, served by `server::build_router`.
+//! liveness, and `/readyz`, served by `server::build_router`.
 //!
 //! This binds the real router on a loopback ephemeral port and speaks the
 //! stateful streamable-HTTP handshake a client must perform:
@@ -640,7 +640,7 @@ async fn exercise_incoming_files(transfer_base: Option<&str>) {
 }
 
 #[tokio::test]
-async fn readyz_fails_closed_without_leaking_dependency_configuration() {
+async fn readyz_states_each_unavailable_dependency_and_its_cause() {
     let server = start().await;
     let response = reqwest::get(format!("{}/readyz", server.base))
         .await
@@ -660,16 +660,13 @@ async fn readyz_fails_closed_without_leaking_dependency_configuration() {
             .is_some_and(|codes| codes.contains(&json!("blender_unavailable")))
     );
 
-    let wire = serde_json::to_string(&body).expect("serialize readyz");
-    for forbidden in [
-        "workspace_root",
-        "blender_workspace_root",
-        "binary",
-        "host",
-        "port",
-        "error",
+    for (dependency, cause) in [
+        ("blender", "Cannot connect to Blender on"),
+        ("workspace", "PRINTABLE_WORKSPACE_ROOT"),
+        ("openscad", "OpenSCAD CLI is unavailable"),
     ] {
-        assert!(!wire.contains(forbidden), "leaked {forbidden}: {wire}");
+        let stated = body["causes"][dependency].as_str().unwrap();
+        assert!(stated.contains(cause), "{dependency}: {stated}");
     }
 
     server.shutdown().await;
@@ -703,8 +700,8 @@ async fn readyz_reports_native_capabilities_independently() {
             .unwrap()
             .contains(&json!("slicer_incompatible"))
     );
-    assert!(!body.to_string().contains(&endpoint));
-    assert!(!body.to_string().contains("2.8.0"));
+    let cause = body["causes"]["slicer"].as_str().unwrap();
+    assert!(cause.contains("CadQuery"), "{cause}");
     server.shutdown().await;
     worker.abort();
 }

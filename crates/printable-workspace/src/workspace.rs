@@ -15,8 +15,6 @@ mod storage;
 pub use storage::{ChildLease, CleanupEntry, ManagedScratch, StorageUsage};
 
 pub const RESERVED_WORKSPACE_ROOT: &str = ".printable";
-/// Files that are still being received or built, before any check has passed.
-const STAGING_ROOT: &str = ".printable/storage";
 
 /// Metadata for one workspace artifact. `path` is normalized and relative to
 /// the configured workspace root.
@@ -151,18 +149,16 @@ impl Workspace {
             .map(|confined| confined.root.as_path())
     }
 
-    pub fn ready(&self) -> bool {
-        let Some(confined) = &self.confined else {
-            return false;
-        };
-        rustix::fs::fstat(&confined.root_fd).is_ok()
-            && rustix::fs::accessat(
-                &confined.root_fd,
-                ".",
-                Access::READ_OK | Access::WRITE_OK | Access::EXEC_OK,
-                AtFlags::EACCESS,
-            )
-            .is_ok()
+    /// Whether the root can be read and written, or why not.
+    pub fn ready(&self) -> Result<(), WsError> {
+        let confined = self.confined.as_ref().ok_or(WsError::Unconfined)?;
+        rustix::fs::accessat(
+            &confined.root_fd,
+            ".",
+            Access::READ_OK | Access::WRITE_OK | Access::EXEC_OK,
+            AtFlags::EACCESS,
+        )
+        .map_err(|error| WsError::Io(error.into()))
     }
 
     pub fn status(&self) -> WorkspaceStatus {
@@ -555,7 +551,7 @@ impl Workspace {
     /// The metadata describes a mutable file at the time of the descriptor stat.
     pub fn stat_artifact(&self, path: &str) -> Result<ArtifactMeta, WsError> {
         self.require_confined()?;
-        let comps = normalize_readable(path)?;
+        let comps = normalize(path)?;
         let rel = comps.join("/");
         let name = comps.last().ok_or(WsError::NotRegularFile)?;
         let parent = self.walk_to(&comps[..comps.len() - 1], &rel, Missing::Error)?;
@@ -588,7 +584,7 @@ impl Workspace {
         read: impl FnOnce(&mut dyn Read) -> std::io::Result<T>,
     ) -> Result<(ArtifactMeta, T), WsError> {
         self.require_confined()?;
-        let comps = normalize_readable(path)?;
+        let comps = normalize(path)?;
         let rel = comps.join("/");
         let name = comps.last().ok_or(WsError::NotRegularFile)?;
         let parent = self.walk_to(&comps[..comps.len() - 1], &rel, Missing::Error)?;
@@ -622,7 +618,7 @@ impl Workspace {
         transfer_limit: Option<u64>,
     ) -> Result<(ArtifactMeta, Vec<u8>), WsError> {
         self.require_confined()?;
-        let comps = normalize_readable(path)?;
+        let comps = normalize(path)?;
         let rel = comps.join("/");
         let name = comps.last().ok_or(WsError::NotRegularFile)?.clone();
         if transfer_limit.is_some() && media_type_of(&name) == "video/mp4" {
@@ -668,14 +664,14 @@ impl Workspace {
     }
 
     /// List the files under the workspace-relative directory `path` (empty for
-    /// the root), recursively, skipping symlinks and the server's own state.
-    /// Results are sorted by path and use the caller's positive result count.
+    /// the root), recursively, skipping symlinks. Files that are
+    /// still being written and the server's own files are listed too. Results are sorted by path and use the caller's positive result count.
     pub fn list_artifacts(&self, path: &str, limit: usize) -> Result<Vec<ArtifactMeta>, WsError> {
         if limit == 0 {
             return Err(WsError::InvalidLimit);
         }
         self.require_confined()?;
-        let comps = normalize_readable(path)?;
+        let comps = normalize(path)?;
         let rel = comps.join("/");
         // Validate the target directory exists (listing a missing directory is
         // an error, not an empty result). The fd is dropped immediately.
@@ -721,15 +717,8 @@ impl Workspace {
                     format!("{prefix}/{name}")
                 };
                 match ftype {
-                    FileType::Directory
-                        if child_rel == RESERVED_WORKSPACE_ROOT || child_rel == STAGING_ROOT => {}
                     FileType::Directory => stack.push(child_rel),
-                    // A file that is still being written is internal.
-                    FileType::RegularFile
-                        if !is_temporary(name) && !is_internal_lock(&child_rel) =>
-                    {
-                        found.push(meta_from(child_rel, &st));
-                    }
+                    FileType::RegularFile => found.push(meta_from(child_rel, &st)),
                     _ => {}
                 }
             }
@@ -780,7 +769,7 @@ impl Workspace {
         if max_bytes == 0 {
             return Err(WsError::SnapshotTooLarge(0));
         }
-        let comps = normalize_readable(path)?;
+        let comps = normalize(path)?;
         let rel = comps.join("/");
         let name = comps.last().ok_or(WsError::NotRegularFile)?.clone();
         let parent = self.walk_to(&comps[..comps.len() - 1], &rel, Missing::Error)?;
@@ -1106,38 +1095,6 @@ fn require_mutation_scope(parts: &[String], scope: MutationScope) -> Result<(), 
     }
 }
 
-/// Normalize a path to read or list, which cannot name staged files.
-fn normalize_readable(path: &str) -> Result<Vec<String>, WsError> {
-    let comps = normalize(path)?;
-    if comps
-        .iter()
-        .map(String::as_str)
-        .take(2)
-        .eq(STAGING_ROOT.split('/'))
-    {
-        return Err(WsError::ReservedPath);
-    }
-    Ok(comps)
-}
-
-/// Whether this server or its Blender add-on gave a file this name while still
-/// writing it: `.printable-<id>` or `.<name>.tmp-<id>`.
-fn is_temporary(name: &str) -> bool {
-    let id = name.strip_prefix(TEMP_PREFIX).or_else(|| {
-        let (_, id) = name.strip_prefix('.')?.rsplit_once(".tmp-")?;
-        Some(id)
-    });
-    id.is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
-}
-
-/// Whether a file is one of the locks beside the server's own records.
-fn is_internal_lock(rel: &str) -> bool {
-    rel.ends_with(".lock")
-        && rel
-            .strip_prefix(RESERVED_WORKSPACE_ROOT)
-            .is_some_and(|rest| rest.starts_with('/'))
-}
-
 fn snapshot_too_large(max_bytes: u64) -> WsError {
     if max_bytes == MAX_TRANSFER_BYTES {
         WsError::ReadTooLarge
@@ -1182,14 +1139,11 @@ fn meta_from(rel: String, st: &Stat) -> ArtifactMeta {
     }
 }
 
-/// Starts the name of every file that the workspace is still writing.
-const TEMP_PREFIX: &str = ".printable-";
-
 fn temp_name() -> Result<String, WsError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|e| WsError::Io(std::io::Error::other(e.to_string())))?;
     let mut name = String::with_capacity(11 + 32);
-    name.push_str(TEMP_PREFIX);
+    name.push_str(".printable-");
     for b in bytes {
         use std::fmt::Write as _;
         let _ = write!(name, "{b:02x}");

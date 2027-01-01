@@ -22,7 +22,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     LibraryError, Site, Token,
-    client::{Client, Credential, Exchange, classify},
+    client::{Client, Credential, Exchange, classify, decode},
     wire,
 };
 
@@ -273,18 +273,10 @@ impl Client {
         if !exchange.status.is_success() {
             return Err(sign_in_refusal(
                 &exchange,
-                &[account.password.0.as_str()],
                 "Bambu Lab refused the account email address or password",
             ));
         }
-        let login: Login =
-            serde_json::from_slice(&exchange.body).map_err(|_| LibraryError::UnexpectedReply {
-                site: SITE,
-                detail: format!(
-                    "sign-in returned unexpected login data (HTTP {})",
-                    exchange.status
-                ),
-            })?;
+        let login: Login = decode(SITE, exchange.status, &exchange.body, "sign-in")?;
         if let Some(session) = session(&login) {
             return Ok(SignIn::Complete(session));
         }
@@ -300,8 +292,8 @@ impl Client {
             _ => Err(LibraryError::UnexpectedReply {
                 site: SITE,
                 detail: format!(
-                    "sign-in returned neither a session nor a supported challenge (HTTP {})",
-                    exchange.status
+                    "sign-in returned neither a session nor a supported challenge ({})",
+                    exchange.answer()
                 ),
             }),
         }
@@ -347,11 +339,7 @@ impl Client {
         if exchange.status.is_success() {
             return Ok(());
         }
-        Err(sign_in_refusal(
-            &exchange,
-            &[],
-            "Bambu Lab did not email a code",
-        ))
+        Err(sign_in_refusal(&exchange, "Bambu Lab did not email a code"))
     }
 
     async fn submit_email_code(
@@ -369,34 +357,26 @@ impl Client {
                     self.request_email_code(account).await?;
                     LibraryError::SignInCodeExpired {
                         site: SITE,
-                        said: Some(exchange.answer(&[code])),
+                        said: Some(exchange.answer()),
                     }
                 }
-                _ => sign_in_refusal(&exchange, &[code], "Bambu Lab did not accept the code"),
+                _ => sign_in_refusal(&exchange, "Bambu Lab did not accept the code"),
             });
         }
         if !exchange.status.is_success() {
             return Err(sign_in_refusal(
                 &exchange,
-                &[code],
                 "Bambu Lab did not accept the code",
             ));
         }
-        let login: Login =
-            serde_json::from_slice(&exchange.body).map_err(|_| LibraryError::UnexpectedReply {
-                site: SITE,
-                detail: format!(
-                    "email verification returned unexpected login data (HTTP {})",
-                    exchange.status
-                ),
-            })?;
+        let login: Login = decode(SITE, exchange.status, &exchange.body, "email verification")?;
         session(&login)
             .map(SignIn::Complete)
             .ok_or_else(|| LibraryError::UnexpectedReply {
                 site: SITE,
                 detail: format!(
-                    "email verification returned no access token (HTTP {})",
-                    exchange.status
+                    "email verification returned no access token ({})",
+                    exchange.answer()
                 ),
             })
     }
@@ -414,7 +394,7 @@ impl Client {
             .cookie("bbl_csrf_token")
             .filter(|_| csrf.status.is_success())
         else {
-            return self.fall_back_to_email(account, &csrf, &[]).await;
+            return self.fall_back_to_email(account, &csrf).await;
         };
         let request = self
             .api_post(
@@ -430,14 +410,11 @@ impl Client {
         if exchange.challenged()
             || String::from_utf8_lossy(&exchange.body).contains("missing_cookie")
         {
-            return self
-                .fall_back_to_email(account, &exchange, &[code, tfa_key, csrf_token.as_str()])
-                .await;
+            return self.fall_back_to_email(account, &exchange).await;
         }
         if !exchange.status.is_success() {
             return Err(sign_in_refusal(
                 &exchange,
-                &[code, tfa_key, csrf_token.as_str()],
                 "Bambu Lab did not accept the authenticator code",
             ));
         }
@@ -453,8 +430,8 @@ impl Client {
             .ok_or_else(|| LibraryError::UnexpectedReply {
                 site: SITE,
                 detail: format!(
-                    "authenticator verification returned no access token (HTTP {})",
-                    exchange.status
+                    "authenticator verification returned no access token ({})",
+                    exchange.answer()
                 ),
             })?;
         let mut session = Session::from_token(token);
@@ -473,12 +450,11 @@ impl Client {
         &self,
         account: &BambuAccount,
         refused: &Exchange,
-        secrets: &[&str],
     ) -> Result<SignIn, LibraryError> {
         if refused.status.is_server_error() {
             return Err(LibraryError::Unavailable {
                 site: SITE,
-                reason: format!("sign-in returned {}", refused.answer(secrets)),
+                reason: format!("sign-in returned {}", refused.answer()),
             });
         }
         self.request_email_code(account).await?;
@@ -486,9 +462,8 @@ impl Client {
     }
 }
 
-/// A refused sign-in step, with the site's own message unless it repeats one
-/// of the `secrets` sent in that step.
-fn sign_in_refusal(exchange: &Exchange, secrets: &[&str], summary: &str) -> LibraryError {
+/// A refused sign-in step, with the site's own answer.
+fn sign_in_refusal(exchange: &Exchange, summary: &str) -> LibraryError {
     let status = exchange.status;
     match status.as_u16() {
         _ if exchange.challenged() || status.is_server_error() => {}
@@ -496,7 +471,7 @@ fn sign_in_refusal(exchange: &Exchange, secrets: &[&str], summary: &str) -> Libr
         400 | 401 | 403 => {
             return LibraryError::SignInRejected {
                 site: SITE,
-                reason: format!("{summary} ({})", exchange.answer(secrets)),
+                reason: format!("{summary} ({})", exchange.answer()),
             };
         }
         _ => {
@@ -504,7 +479,7 @@ fn sign_in_refusal(exchange: &Exchange, secrets: &[&str], summary: &str) -> Libr
                 site: SITE,
                 reason: format!(
                     "Bambu Lab refused the sign-in request ({})",
-                    exchange.answer(secrets)
+                    exchange.answer()
                 ),
             };
         }
@@ -515,7 +490,6 @@ fn sign_in_refusal(exchange: &Exchange, secrets: &[&str], summary: &str) -> Libr
         Credential::NotApplicable,
         exchange.challenged(),
         &exchange.body,
-        secrets,
     )
 }
 

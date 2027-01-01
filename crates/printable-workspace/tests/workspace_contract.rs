@@ -175,8 +175,12 @@ fn stl_encodings_share_mesh_metadata_across_artifact_operations() {
         assert_eq!(snapshot.meta().media_type, "model/stl");
     }
     let listed = ws.list_artifacts(".", 10).unwrap();
-    assert_eq!(listed.len(), 2);
-    assert!(listed.iter().all(|entry| entry.media_type == "model/stl"));
+    let types: Vec<_> = listed
+        .iter()
+        .filter(|entry| !entry.path.starts_with(".printable/"))
+        .map(|entry| entry.media_type)
+        .collect();
+    assert_eq!(types, ["model/stl"; 2]);
 }
 
 #[test]
@@ -382,10 +386,6 @@ fn any_file_type_is_stored_and_listed() {
         "x.exe",
         "x.stl.bak",
     ];
-    for unfinished in [".printable-", ".x.stl.tmp-"] {
-        let name = unfinished.to_owned() + &"0a".repeat(16);
-        std::fs::write(dir.path().join(name), b"x").unwrap();
-    }
     for (name, media) in names.iter().zip([
         "text/plain",
         "application/octet-stream",
@@ -402,12 +402,9 @@ fn any_file_type_is_stored_and_listed() {
         .into_iter()
         .map(|artifact| artifact.path)
         .collect();
-    assert_eq!(listed, names);
-    let internal = ws.list_artifacts(".printable", 100).unwrap();
-    assert!(
-        internal.iter().all(|file| !file.path.ends_with(".lock")),
-        "{internal:?}"
-    );
+    for name in names {
+        assert!(listed.iter().any(|path| path == name), "{listed:?}");
+    }
     assert_eq!(
         ws.write_artifact("", b"x", false).unwrap_err().code(),
         "not_regular_file"
@@ -500,7 +497,7 @@ fn list_skips_symlinks() {
         .into_iter()
         .map(|m| m.path)
         .collect();
-    assert_eq!(paths, vec!["keep.stl".to_string()]);
+    assert_eq!(paths, [".printable/storage/controller.lock", "keep.stl"]);
 }
 
 // --- size caps ---------------------------------------------------------------
@@ -547,11 +544,20 @@ fn list_sorts_and_limits() {
         .into_iter()
         .map(|m| m.path)
         .collect();
-    assert_eq!(paths, vec!["a.png", "a/c.stl", "b.stl", "z.log"]);
+    assert_eq!(
+        paths,
+        [
+            ".printable/storage/controller.lock",
+            "a.png",
+            "a/c.stl",
+            "b.stl",
+            "z.log"
+        ]
+    );
 
     let limited = ws.list_artifacts("", 2).unwrap();
     assert_eq!(limited.len(), 2);
-    assert_eq!(limited[0].path, "a.png");
+    assert_eq!(limited[1].path, "a.png");
 
     let sub: Vec<String> = ws
         .list_artifacts("a", 10)
@@ -727,7 +733,7 @@ fn snapshot_source_verification_refuses_removed_or_redirected_sources() {
 fn unconfined_mode_refuses_artifact_ops() {
     let ws = Workspace::open(None, None).unwrap();
     assert!(!ws.confined());
-    assert!(!ws.ready());
+    assert!(ws.ready().is_err());
     let expected = "workspace tools require PRINTABLE_WORKSPACE_ROOT";
     assert_eq!(
         ws.write_artifact("x.stl", b"x", false)
@@ -748,7 +754,7 @@ fn confined_workspace_is_ready_for_artifacts() {
     let dir = tmp();
     let ws = ws(dir.path());
 
-    assert!(ws.ready());
+    ws.ready().unwrap();
 }
 
 #[test]
@@ -888,10 +894,8 @@ fn video_artifacts_never_enter_the_base64_read_path_at_any_size() {
         ws.read_artifact("small.mp4").unwrap_err().code(),
         "non_transferable_artifact"
     );
-    assert_eq!(
-        ws.list_artifacts("", 10).unwrap()[0].media_type,
-        "video/mp4"
-    );
+    let listed = ws.list_artifacts("", 10).unwrap();
+    assert_eq!(listed.last().unwrap().media_type, "video/mp4");
 }
 
 #[test]

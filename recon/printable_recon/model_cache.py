@@ -266,12 +266,13 @@ def _download_url(item: ModelFile, directory: Path, opener: Callable = _OPENER.o
             if error.code == 416:
                 partial.unlink(missing_ok=True)  # the server refused the range; the next attempt starts again
             raise PreparationError(
-                f"model download failed for {item.relative_path} (HTTP {error.code}); check network access"
-            ) from None
-        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError):
+                f"model download failed for {item.relative_path} (HTTP {error.code}): "
+                f"{error.read().decode('utf-8', 'replace') or error.reason}"
+            ) from error
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError) as error:
             raise PreparationError(
-                f"model download failed for {item.relative_path}; check network access and retry"
-            ) from None
+                f"model download failed for {item.relative_path}: {type(error).__name__}: {error}"
+            ) from error
     if partial.stat().st_size != item.bytes:
         raise PreparationError(f"model download for {item.relative_path} ended early; retrying resumes it")
     os.replace(partial, target)
@@ -297,12 +298,12 @@ def _download(item: ModelFile, directory: Path, hub_endpoint: str) -> Path:
     except HfHubHTTPError as error:
         status = error.response.status_code
         raise PreparationError(
-            f"model download failed for {item.relative_path} (HTTP {status}); check access and endpoint settings"
-        ) from None
-    except (httpx2.TransportError, LocalEntryNotFoundError):
+            f"model download failed for {item.relative_path} (HTTP {status}): {error}"
+        ) from error
+    except (httpx2.TransportError, LocalEntryNotFoundError) as error:
         raise PreparationError(
-            f"model download failed for {item.relative_path}; check endpoint reachability and download timeouts"
-        ) from None
+            f"model download failed for {item.relative_path}: {type(error).__name__}: {error}"
+        ) from error
 
 
 def _preparation_file(root: Path, manifest: Manifest) -> Path:

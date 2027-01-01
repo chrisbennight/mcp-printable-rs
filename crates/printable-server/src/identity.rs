@@ -48,13 +48,13 @@ impl SignedTokenSettings {
             [None, None, None, None] => Ok(None),
             [Some(issuer), Some(jwks_url), Some(audience), Some(actor)] => Ok(Some(Self {
                 issuer,
-                jwks_url: jwks_url
-                    .parse()
-                    .map_err(|_| SettingsError::InvalidSignedToken)?,
+                jwks_url: jwks_url.parse().map_err(|error| {
+                    SettingsError::InvalidKeyAddress(format!("{jwks_url}: {error}"))
+                })?,
                 audience,
                 actor,
             })),
-            _ => Err(SettingsError::InvalidSignedToken),
+            _ => Err(SettingsError::IncompleteSignedToken),
         }
     }
 }

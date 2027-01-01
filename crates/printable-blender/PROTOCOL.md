@@ -79,8 +79,7 @@ Error:
   as `null`. Only a success envelope that *omits* the `result` key is malformed;
   the client treats that (absent key, not a null value) as a protocol error.
 - On error, `error` is the human message and `traceback` (optional) is the full
-  Python traceback. The client discards traceback contents at the protocol
-  boundary, logs only that suppression occurred, and surfaces `error` to the
+  Python traceback. The client logs the traceback and surfaces `error` to the
   caller.
 - `addon_version` is the addon's `bl_info` version, stamped on **every**
   response (success, error, and timeout). See Version handshake.

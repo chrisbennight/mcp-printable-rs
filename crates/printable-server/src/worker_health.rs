@@ -1,10 +1,13 @@
-//! Bounded native-worker readiness, separate from process liveness.
+//! Native-worker readiness, separate from process liveness.
 
 use std::{os::unix::process::CommandExt, process::Stdio, time::Duration};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::{io::AsyncReadExt, process::Command};
+
+/// Most output read from a native command's check.
+const MAX_PROBE_OUTPUT: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -37,6 +40,9 @@ pub struct WorkerReadiness {
     pub engine: NativeEngine,
     pub version: Option<String>,
     pub profile_counts: Option<ProfileCounts>,
+    /// Why the engine cannot be used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_capture: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -44,13 +50,19 @@ pub struct WorkerReadiness {
 }
 
 impl WorkerReadiness {
-    pub fn new(engine: NativeEngine, version: Option<String>) -> Self {
-        let state = match version.as_deref() {
-            Some(value) if valid_version(value) => CapabilityState::Ready,
-            Some(_) => CapabilityState::Incompatible,
-            None => CapabilityState::Unavailable,
+    /// The state for the engine's version, or for why it gave none.
+    pub fn new(engine: NativeEngine, version: Result<String, String>) -> Self {
+        let (state, version, error) = match version {
+            Ok(value) if valid_version(&value) => (CapabilityState::Ready, Some(value), None),
+            Ok(value) => (
+                CapabilityState::Incompatible,
+                None,
+                Some(format!(
+                    "the engine's version answer is not a version: {value}"
+                )),
+            ),
+            Err(error) => (CapabilityState::Unavailable, None, Some(error)),
         };
-        let version = version.filter(|value| valid_version(value));
         Self {
             protocol_version: 1,
             configured: true,
@@ -58,6 +70,7 @@ impl WorkerReadiness {
             engine,
             version,
             profile_counts: None,
+            error,
             native_capture: None,
             native_toolpath_capture: None,
         }
@@ -67,9 +80,10 @@ impl WorkerReadiness {
         matches!(self.state, CapabilityState::Ready | CapabilityState::Busy)
     }
 
-    pub fn runtime(mut self, workspace_ready: bool, busy: bool) -> Self {
-        if !workspace_ready {
+    pub fn runtime(mut self, files: Result<(), String>, busy: bool) -> Self {
+        if let Err(error) = files {
             self.state = CapabilityState::Unavailable;
+            self.error = Some(error);
         } else if self.available() {
             self.state = if busy {
                 CapabilityState::Busy
@@ -106,68 +120,68 @@ fn valid_version(version: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b".-+_".contains(&c))
 }
 
-/// Read only a small worker-owned capability response. Connection errors and
-/// backend bodies never become public diagnostic strings.
+/// Ask a worker for its readiness. A worker that gives no usable answer is
+/// reported with the reason.
 pub async fn probe(endpoint: Option<&str>, engine: NativeEngine) -> WorkerReadiness {
-    let mut unavailable = WorkerReadiness::new(engine, None);
     let Some(endpoint) = endpoint else {
-        unavailable.configured = false;
-        unavailable.state = CapabilityState::NotConfigured;
-        return unavailable;
+        let mut absent = WorkerReadiness::new(engine, Err(String::new()));
+        absent.configured = false;
+        absent.state = CapabilityState::NotConfigured;
+        absent.error = None;
+        return absent;
     };
-    let Ok(client) = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(5))
-        .build()
-    else {
-        return unavailable;
+    let failed = |state, error: String| {
+        let mut readiness = WorkerReadiness::new(engine, Err(error));
+        readiness.state = state;
+        readiness
     };
-    let Ok(mut response) = client
-        .get(format!("{}/readyz", endpoint.trim_end_matches('/')))
-        .send()
-        .await
-    else {
-        return unavailable;
+    let answer = async {
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()?
+            .get(format!("{}/readyz", endpoint.trim_end_matches('/')))
+            .send()
+            .await?;
+        anyhow::Ok((response.status(), response.text().await?))
     };
-    let status = response.status();
-    if status == reqwest::StatusCode::NOT_FOUND {
-        unavailable.state = CapabilityState::Incompatible;
-        return unavailable;
+    let (status, body) = match answer.await {
+        Ok(answer) => answer,
+        Err(error) => return failed(CapabilityState::Unavailable, format!("{error:#}")),
+    };
+    if !status.is_success()
+        && !matches!(
+            status,
+            reqwest::StatusCode::SERVICE_UNAVAILABLE | reqwest::StatusCode::NOT_FOUND
+        )
+    {
+        return failed(
+            CapabilityState::Unavailable,
+            format!("the worker answered HTTP {status}: {body}"),
+        );
     }
-    if !status.is_success() && status != reqwest::StatusCode::SERVICE_UNAVAILABLE {
-        return unavailable;
-    }
-    let mut bytes = Vec::new();
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) if bytes.len() + chunk.len() <= 16 * 1024 => {
-                bytes.extend_from_slice(&chunk);
-            }
-            Ok(None) => break,
-            Ok(Some(_)) => {
-                unavailable.state = CapabilityState::Incompatible;
-                return unavailable;
-            }
-            Err(_) => return unavailable,
-        }
-    }
-    match serde_json::from_slice::<WorkerReadiness>(&bytes) {
+    match serde_json::from_str::<WorkerReadiness>(&body) {
         Ok(value) if value.valid_for(engine) && (status.is_success() || !value.available()) => {
             value
         }
-        _ => {
-            unavailable.state = CapabilityState::Incompatible;
-            unavailable
-        }
+        Ok(_) => failed(
+            CapabilityState::Incompatible,
+            format!("the worker's HTTP {status} answer does not fit this server: {body}"),
+        ),
+        Err(error) => failed(
+            CapabilityState::Incompatible,
+            format!("the worker's HTTP {status} answer cannot be read: {error}: {body}"),
+        ),
     }
 }
 
 /// Check the installed native command once during worker startup, without
-/// touching the shared workspace. The process group and its private runtime
+/// touching the shared workspace, and return its output or why it gave none.
+/// Its error output is logged. The process group and its private runtime
 /// files are cleaned up even if the bounded probe is cancelled.
-pub async fn probe_native(mut command: Command) -> Option<String> {
-    let directory = tempfile::tempdir().ok()?;
+pub async fn probe_native(mut command: Command) -> Result<String, String> {
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     command
         .current_dir(directory.path())
         .env_clear()
@@ -176,23 +190,53 @@ pub async fn probe_native(mut command: Command) -> Option<String> {
         .env("OMP_NUM_THREADS", "2")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     command.as_std_mut().process_group(0);
-    let mut child = command.spawn().ok()?;
-    let _group = ProbeProcessGroup(child.id()?);
-    let mut stdout = child.stdout.take()?.take(1024 * 1024 + 1);
+    let program = command
+        .as_std()
+        .get_program()
+        .to_string_lossy()
+        .into_owned();
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("{program} could not start: {error}"))?;
+    let _group = child.id().map(ProbeProcessGroup);
+    let mut stdout = child
+        .stdout
+        .take()
+        .expect("piped stdout")
+        .take(MAX_PROBE_OUTPUT + 1);
+    let mut stderr = child
+        .stderr
+        .take()
+        .expect("piped stderr")
+        .take(MAX_PROBE_OUTPUT + 1);
     let run = async {
-        let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).await.ok()?;
-        if bytes.len() > 1024 * 1024 || !child.wait().await.ok()?.success() {
-            return None;
+        let (mut output, mut errors) = (Vec::new(), Vec::new());
+        tokio::try_join!(
+            stdout.read_to_end(&mut output),
+            stderr.read_to_end(&mut errors)
+        )?;
+        if (output.len().max(errors.len())) as u64 > MAX_PROBE_OUTPUT {
+            return Err(std::io::Error::other(format!(
+                "its output is larger than {MAX_PROBE_OUTPUT} bytes"
+            )));
         }
-        String::from_utf8(bytes).ok()
+        Ok((child.wait().await?, output, errors))
     };
-    tokio::time::timeout(Duration::from_secs(15), run)
+    let (status, output, errors) = tokio::time::timeout(Duration::from_secs(15), run)
         .await
-        .ok()?
+        .map_err(|_| format!("{program} did not finish within 15 seconds"))?
+        .map_err(|error| format!("{program} could not be checked: {error}"))?;
+    let errors = String::from_utf8_lossy(&errors);
+    if !errors.trim().is_empty() {
+        tracing::warn!(program, error_output = %errors, "native engine check error output");
+    }
+    if !status.success() {
+        return Err(format!("{program} stopped with {status}: {errors}"));
+    }
+    String::from_utf8(output).map_err(|error| format!("{program} printed unreadable text: {error}"))
 }
 
 struct ProbeProcessGroup(u32);
@@ -262,7 +306,7 @@ mod tests {
         let mut old = ready("CadQuery");
         old["protocol_version"] = json!(0);
         let mut diagnostic = ready("CadQuery");
-        diagnostic["version"] = json!("http://private-worker:8001/path");
+        diagnostic["version"] = json!("not a version");
         let cases = [
             (
                 StatusCode::NOT_FOUND,
@@ -286,23 +330,17 @@ mod tests {
                 NativeEngine::OrcaSlicer,
             ),
             (
-                StatusCode::OK,
-                "x".repeat(16 * 1024 + 1),
-                NativeEngine::CadQuery,
-            ),
-            (
                 StatusCode::SERVICE_UNAVAILABLE,
                 ready("CadQuery").to_string(),
                 NativeEngine::CadQuery,
             ),
         ];
         for (status, body, engine) in cases {
-            let (endpoint, task) = server(status, body).await;
+            let (endpoint, task) = server(status, body.clone()).await;
             let result = probe(Some(&endpoint), engine).await;
             assert_eq!(result.state, CapabilityState::Incompatible);
-            let wire = serde_json::to_string(&result).unwrap();
-            assert!(!wire.contains("private-worker"));
-            assert!(!wire.contains(&endpoint));
+            let error = result.error.unwrap();
+            assert!(error.contains(&body), "{error}");
             task.abort();
         }
     }
@@ -318,10 +356,10 @@ mod tests {
         assert_eq!(result.state, CapabilityState::Unavailable);
         task.abort();
         task.await.unwrap_err();
-        assert_eq!(
-            probe(Some(&endpoint), NativeEngine::CadQuery).await.state,
-            CapabilityState::Unavailable
-        );
+        let result = probe(Some(&endpoint), NativeEngine::CadQuery).await;
+        assert_eq!(result.state, CapabilityState::Unavailable);
+        let error = result.error.unwrap();
+        assert!(error.contains(&endpoint), "{error}");
     }
 
     #[tokio::test]
@@ -354,12 +392,19 @@ mod tests {
     async fn native_probe_checks_execution_and_bounds_its_output() {
         let mut working = Command::new("/bin/sh");
         working.args(["-c", "printf '2.8.0\\n'"]);
-        assert_eq!(probe_native(working).await.as_deref(), Some("2.8.0\n"));
+        assert_eq!(probe_native(working).await.as_deref(), Ok("2.8.0\n"));
         let mut failed = Command::new("/bin/sh");
-        failed.args(["-c", "printf '2.8.0'; exit 1"]);
-        assert!(probe_native(failed).await.is_none());
+        failed.args(["-c", "printf '2.8.0'; echo no library >&2; exit 1"]);
+        let error = probe_native(failed).await.unwrap_err();
+        assert!(error.contains("exit status: 1"), "{error}");
+        assert!(error.contains("no library"), "{error}");
         let mut oversized = Command::new("/usr/bin/python3");
         oversized.args(["-c", "print('x' * (1024 * 1024 + 1))"]);
-        assert!(probe_native(oversized).await.is_none());
+        assert!(
+            probe_native(oversized)
+                .await
+                .unwrap_err()
+                .contains("larger")
+        );
     }
 }

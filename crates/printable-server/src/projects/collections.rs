@@ -347,7 +347,7 @@ pub struct UpdateParams {
 #[serde(deny_unknown_fields)]
 pub struct AddParams {
     pub collection_id: String,
-    /// 1 to 500 existing project IDs.
+    /// Existing project IDs, at least one.
     pub project_ids: Vec<String>,
     /// Move projects that are in another collection. Without it, any such
     /// project refuses the whole request.
@@ -361,7 +361,7 @@ pub struct AddParams {
 #[serde(deny_unknown_fields)]
 pub struct RemoveParams {
     pub collection_id: String,
-    /// 1 to 500 project IDs to make ungrouped.
+    /// Project IDs to make ungrouped, at least one.
     pub project_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_revision: Option<u64>,

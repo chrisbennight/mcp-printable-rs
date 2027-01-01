@@ -80,8 +80,8 @@ fn answered(answer: &Option<String>) -> String {
         .unwrap_or_default()
 }
 
-/// Errors expose typed details and the site's own bounded answer. `said` is
-/// its HTTP status and message, or `None` when no site was asked.
+/// Errors expose typed details and the site's own answer. `said` is its HTTP
+/// status and the answer as it was sent, or `None` when no site was asked.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum LibraryError {
     #[error("invalid model library configuration: {0}")]

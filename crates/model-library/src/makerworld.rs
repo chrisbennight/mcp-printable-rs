@@ -99,11 +99,6 @@ struct Compatibility {
     dev_product_name: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct ProfileDownload {
-    url: Option<String>,
-}
-
 fn api(client: &Client, segments: &[&str]) -> Url {
     let mut url = client.endpoints.api(SITE).clone();
     url.path_segments_mut()
@@ -243,19 +238,19 @@ pub(crate) async fn file_url(client: &Client, file: &RemoteFile) -> Result<Url, 
     );
     url.query_pairs_mut().append_pair("type", "download");
     let request = client.api_get(url).bearer_auth(token.expose());
-    let download: ProfileDownload = client
+    let download: serde_json::Value = client
         .json(SITE, request, Some(&token), "profile download link request")
         .await?;
-    let url = download
-        .url
+    let url = download["url"]
+        .as_str()
         .filter(|url| !url.trim().is_empty())
         .ok_or_else(|| LibraryError::UnexpectedReply {
             site: SITE,
-            detail: "did not provide a download link for this print profile".into(),
+            detail: format!("did not provide a download link for this print profile: {download}"),
         })?;
-    Url::parse(&url).map_err(|_| LibraryError::UnexpectedReply {
+    Url::parse(url).map_err(|error| LibraryError::UnexpectedReply {
         site: SITE,
-        detail: "profile download response contained an invalid URL".into(),
+        detail: format!("profile download response contained an invalid URL {url:?}: {error}"),
     })
 }
 

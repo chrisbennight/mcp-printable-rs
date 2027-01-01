@@ -152,10 +152,10 @@ pub enum SettingsError {
     InvalidS3,
     #[error("PRINTABLE_AGW_BEARER requires S3 and a 64-character lowercase hex bearer")]
     InvalidAgw,
-    #[error(
-        "PRINTABLE_AUTHENTIK_ISSUER, _JWKS_URL, _AUDIENCE and _ACTOR must be set together, with a valid key address"
-    )]
-    InvalidSignedToken,
+    #[error("PRINTABLE_AUTHENTIK_ISSUER, _JWKS_URL, _AUDIENCE and _ACTOR must be set together")]
+    IncompleteSignedToken,
+    #[error("PRINTABLE_AUTHENTIK_JWKS_URL is not a valid address: {0}")]
+    InvalidKeyAddress(String),
     #[error("PRINTABLE_MCP_BEARER is required")]
     McpBearerMissing,
     #[error("PRINTABLE_MCP_BEARER must contain exactly 64 lowercase hexadecimal characters")]

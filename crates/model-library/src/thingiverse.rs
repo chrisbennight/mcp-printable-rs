@@ -180,7 +180,10 @@ pub(crate) fn file_url(file: &RemoteFile) -> Result<Url, LibraryError> {
         site: SITE,
         reason: "Thingiverse lists no download location for this file".into(),
     })?;
-    Url::parse(location).map_err(|_| LibraryError::IncompatibleResponse { site: SITE })
+    Url::parse(location).map_err(|error| LibraryError::UnexpectedReply {
+        site: SITE,
+        detail: format!("model lookup returned an invalid file URL {location:?}: {error}"),
+    })
 }
 
 fn page_url(thing: &Thing) -> String {

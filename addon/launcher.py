@@ -44,9 +44,9 @@ def main() -> int | None:
     bpy.context.preferences.view.show_splash = False
     try:
         runtime.start_ui(bpy.app.timers, _exit_ui)
-    except Exception as error:
-        logging.getLogger("printable_bridge.launcher").error(
-            "UI bridge startup failed: %s", type(error).__name__
+    except Exception:
+        logging.getLogger("printable_bridge.launcher").exception(
+            "UI bridge startup failed"
         )
         return 1
     return None

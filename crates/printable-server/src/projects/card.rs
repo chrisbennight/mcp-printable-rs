@@ -714,7 +714,8 @@ fn prints(
 ) -> Prints {
     // A damaged record is noted and the others still count.
     let mut records = Vec::with_capacity(files.len());
-    for file in files {
+    // A record still being written has no `.json` suffix yet.
+    for file in files.iter().filter(|file| file.path.ends_with(".json")) {
         match read_json(workspace, &file.path) {
             Ok(record) => records.push(record),
             Err(error) => notes.add(&file.path, &error),

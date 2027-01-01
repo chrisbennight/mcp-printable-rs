@@ -593,51 +593,70 @@ impl PrintableServer {
                 crate::worker_health::NativeEngine::OrcaSlicer
             ),
         );
-        let (blender, blender_busy) = match blender_probe {
-            Ok(Some(_)) => (true, false),
-            Ok(None) => (true, true),
-            Err(_) => (false, false),
-        };
-        aggregate_readiness(
-            blender,
-            blender_busy,
-            self.workspace.ready(),
+        let readiness = aggregate_readiness(
+            blender_probe
+                .map(|answer| answer.is_none())
+                .map_err(|error| error.to_string()),
+            self.workspace.ready().map_err(|error| error.to_string()),
             openscad,
             &jobs,
-            [cad.state, slicer.state],
-        )
+            [cad, slicer],
+        );
+        for (dependency, cause) in &readiness.causes {
+            tracing::warn!(dependency, cause, "a dependency is not ready");
+        }
+        readiness
     }
 }
 
+/// `blender` says whether Blender is busy. A dependency that cannot be used
+/// is given by its cause.
 fn aggregate_readiness(
-    blender: bool,
-    blender_busy: bool,
-    workspace: bool,
-    openscad: bool,
+    blender: Result<bool, String>,
+    workspace: Result<(), String>,
+    openscad: Result<(), String>,
     jobs: &Value,
-    native: [crate::worker_health::CapabilityState; 2],
+    [cad, slicer]: [crate::worker_health::WorkerReadiness; 2],
 ) -> ReadinessResponse {
     let ffmpeg = jobs["encoder"]["available"].as_bool().unwrap_or(false);
+    let render_worker = jobs["worker"]["available"].as_bool().unwrap_or(false);
     let durable_recovery = jobs["recovery_integrity"]["status"].as_str() == Some("ok");
     let queued = jobs["queued"].as_u64().unwrap_or(0) > 0;
     let running = jobs["running"].as_u64().unwrap_or(0) > 0;
-
-    ReadinessResponse::new(
-        ReadinessChecks {
-            blender,
-            render_worker: jobs["worker"]["available"].as_bool().unwrap_or(false),
-            workspace,
-            openscad,
-            ffmpeg,
-            durable_recovery,
-            cad: native[0],
-            slicer: native[1],
-        },
-        ReadinessWork {
-            queued,
-            running: running || blender_busy,
-        },
-    )
+    let checks = ReadinessChecks {
+        blender: blender.is_ok(),
+        render_worker,
+        workspace: workspace.is_ok(),
+        openscad: openscad.is_ok(),
+        ffmpeg,
+        durable_recovery,
+        cad: cad.state,
+        slicer: slicer.state,
+    };
+    let work = ReadinessWork {
+        queued,
+        running: running || blender == Ok(true),
+    };
+    let causes = [
+        ("blender", blender.err()),
+        (
+            "render_worker",
+            (!render_worker).then(|| jobs["worker"].to_string()),
+        ),
+        ("workspace", workspace.err()),
+        ("openscad", openscad.err()),
+        ("ffmpeg", (!ffmpeg).then(|| jobs["encoder"].to_string())),
+        (
+            "durable_recovery",
+            (!durable_recovery).then(|| jobs["recovery_integrity"].to_string()),
+        ),
+        ("cad", cad.error),
+        ("slicer", slicer.error),
+    ]
+    .into_iter()
+    .filter_map(|(dependency, cause)| Some((dependency, cause?)))
+    .collect();
+    ReadinessResponse::new(checks, work, causes)
 }
 
 impl ServerHandler for PrintableServer {
@@ -801,7 +820,9 @@ impl ServerHandler for PrintableServer {
             Ok(result.into())
         }))
         .await
-        .map_err(|_| McpError::internal_error("tool task did not complete", None))?
+        .map_err(|error| {
+            McpError::internal_error(format!("tool task did not complete: {error}"), None)
+        })?
     }
 
     async fn on_custom_request(
@@ -832,7 +853,7 @@ impl ServerHandler for PrintableServer {
         if request.method == "files/transferStatus" || request.method == "files/cancelUpload" {
             let params = request
                 .params_as::<crate::file_ingest::LifecycleParams>()
-                .map_err(|_| McpError::invalid_params("invalid file lifecycle parameters", None))?
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?
                 .ok_or_else(|| {
                     McpError::invalid_params("missing file lifecycle parameters", None)
                 })?;
@@ -1129,7 +1150,7 @@ mod tests {
         ("slice_read", 2_455, 0),
         ("printer", 7_551, 0),
         ("print", 9_863, 0),
-        ("status", 208, 2_823),
+        ("status", 208, 2_875),
         ("inspect", 4_493, 0),
         ("edit", 4_634, 0),
         ("blender_execute", 1_975, 1_116),
@@ -1146,7 +1167,7 @@ mod tests {
         ("job", 7_380, 0),
         ("job_read", 1_642, 0),
         ("project", 11_469, 0),
-        ("collection", 3_267, 0),
+        ("collection", 3_277, 0),
         ("catalog", 8_572, 0),
         ("head", 18_785, 0),
         ("head_read", 285, 0),
@@ -1161,7 +1182,7 @@ mod tests {
     const DESCRIPTION_BUDGET: usize = 600;
     /// Bytes of every advertised tool entry together: names, descriptions,
     /// annotations and schemas.
-    const CATALOG_BUDGET: usize = 212_425;
+    const CATALOG_BUDGET: usize = 212_487;
 
     #[test]
     fn advertised_contracts_stay_within_their_size_budgets() {
@@ -1226,13 +1247,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn active_job_checkpoint_guard_is_healthy_busy_work() {
+    #[tokio::test]
+    async fn active_job_checkpoint_guard_is_healthy_busy_work() {
+        let absent = async || {
+            crate::worker_health::probe(None, crate::worker_health::NativeEngine::CadQuery).await
+        };
         let busy = aggregate_readiness(
-            true,
-            true,
-            true,
-            true,
+            Ok(true),
+            Ok(()),
+            Ok(()),
             &json!({
                 "queued": 0,
                 "running": 1,
@@ -1241,7 +1264,7 @@ mod tests {
                 "encoder": {"available": true},
                 "worker": {"available": true}
             }),
-            [crate::worker_health::CapabilityState::NotConfigured; 2],
+            [absent().await, absent().await],
         );
 
         assert_eq!(busy.status, "busy");
@@ -1250,10 +1273,9 @@ mod tests {
         assert!(busy.work.running);
 
         let blocked = aggregate_readiness(
-            true,
-            false,
-            true,
-            true,
+            Ok(false),
+            Ok(()),
+            Ok(()),
             &json!({
                 "queued": 0,
                 "running": 1,
@@ -1265,12 +1287,13 @@ mod tests {
                 "encoder": {"available": true},
                 "worker": {"available": true}
             }),
-            [crate::worker_health::CapabilityState::NotConfigured; 2],
+            [absent().await, absent().await],
         );
 
         assert_eq!(blocked.status, "blocked");
         assert_eq!(blocked.codes, ["durable_recovery_fenced"]);
         assert!(!blocked.checks.durable_recovery);
+        assert!(blocked.causes["durable_recovery"].contains("job metadata index is invalid"));
         assert!(blocked.work.running);
     }
 }

@@ -391,7 +391,7 @@ impl SliceWorker {
         let mut command = Command::new(&self.binary);
         command.arg("--help");
         let output = probe_native(command).await;
-        let compatible = output.as_ref().is_some_and(|text| {
+        let compatible = output.as_ref().is_ok_and(|text| {
             text.split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
                 .any(|version| version == ENGINE_VERSION)
                 && text.contains("--slice")
@@ -399,9 +399,15 @@ impl SliceWorker {
         });
         let mut readiness = WorkerReadiness::new(
             NativeEngine::OrcaSlicer,
-            compatible.then(|| ENGINE_VERSION.to_owned()),
+            match &output {
+                Ok(_) if compatible => Ok(ENGINE_VERSION.to_owned()),
+                Ok(text) => Err(format!(
+                    "the engine is not OrcaSlicer {ENGINE_VERSION} with --slice and --export-3mf; its help text is: {text}"
+                )),
+                Err(error) => Err(error.clone()),
+            },
         );
-        if output.is_some() && !compatible {
+        if output.is_ok() && !compatible {
             readiness.state = CapabilityState::Incompatible;
         }
         readiness.profile_counts = Some(self.profiles.counts());
@@ -409,13 +415,13 @@ impl SliceWorker {
             compatible
                 && output
                     .as_ref()
-                    .is_some_and(|text| text.contains("--capture-workspace")),
+                    .is_ok_and(|text| text.contains("--capture-workspace")),
         );
         readiness.native_toolpath_capture = Some(
             readiness.native_capture == Some(true)
                 && output
                     .as_ref()
-                    .is_some_and(|text| text.contains("select_lines")),
+                    .is_ok_and(|text| text.contains("select_lines")),
         );
         readiness
     }
@@ -425,7 +431,7 @@ impl SliceWorker {
         startup: &crate::worker_health::WorkerReadiness,
     ) -> crate::worker_health::WorkerReadiness {
         startup.clone().runtime(
-            self.workspace.ready(),
+            self.workspace.ready().map_err(|error| error.to_string()),
             self.admission.available_permits() == 0,
         )
     }
@@ -565,7 +571,7 @@ impl SliceWorker {
             .env("HOME", staging.path())
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::inherit())
             .kill_on_drop(true);
         command.as_std_mut().process_group(0);
         staging.retain_for_command(command.as_std_mut())?;
@@ -706,9 +712,12 @@ impl SliceWorker {
         if let Some(request) = &native_request {
             let scratch = staging.as_ref().expect("native review staging");
             tokio::time::timeout_at(limit.deadline.into(), async {
-                if self.probe_engine().await.native_toolpath_capture != Some(true) {
+                let engine = self.probe_engine().await;
+                if engine.native_toolpath_capture != Some(true) {
                     return Err(ToolError::NativeCaptureUnavailable(
-                        "this Orca build cannot capture selected G-code moves".into(),
+                        engine.error.unwrap_or_else(|| {
+                            "this Orca build cannot capture selected G-code moves".into()
+                        }),
                     ));
                 }
                 capture::run_capture(
@@ -1214,9 +1223,7 @@ impl SliceWorker {
         {
             return Err(slice_error("cannot create native progress pipe"));
         }
-        let progress_pipe = pipe::OpenOptions::new()
-            .read_write(true)
-            .open_receiver(&progress_path)?;
+        let progress_pipe = pipe::OpenOptions::new().open_receiver(&progress_path)?;
         let profile_paths = (0..params.filaments.len())
             .map(|i| {
                 staging

@@ -394,37 +394,24 @@ impl IncomingFiles {
     }
 
     pub fn protocol_error(&self, error: ToolError, stage: &str) -> rmcp::ErrorData {
-        let (category, reason, message, retryable) = match error.code() {
+        let (category, reason, advice, retryable) = match error.code() {
             "too_many_uploads" => (
                 "temporarily_unavailable",
                 "upload_capacity_exhausted",
-                "incoming file staging capacity is full; retain the gateway file and retry after capacity is released",
+                Some("retain the gateway file and retry after capacity is released"),
                 true,
             ),
             "upload_not_found" => (
                 "file_unavailable",
                 "upload_not_found",
-                "file upload is no longer available; inspect the known destination before retrying",
+                Some("inspect the known destination before retrying"),
                 false,
             ),
-            "file_too_large" => (
-                "invalid_file_input",
-                "file_too_large",
-                "file exceeds the configured incoming upload size limit",
-                false,
-            ),
-            "storage_budget_exceeded" => (
-                "quota_exhausted",
-                "storage_budget_exceeded",
-                "workspace storage budget is exhausted",
-                false,
-            ),
-            _ => (
-                "invalid_file_input",
-                "invalid_file_input",
-                "invalid file upload request",
-                false,
-            ),
+            "file_too_large" => ("invalid_file_input", "file_too_large", None, false),
+            "storage_budget_exceeded" => {
+                ("quota_exhausted", "storage_budget_exceeded", None, false)
+            }
+            _ => ("invalid_file_input", "invalid_file_input", None, false),
         };
         let mut data = serde_json::json!({
             "error": category, "reason": reason, "stage": stage,
@@ -439,6 +426,8 @@ impl IncomingFiles {
             // stays independent of the authorization lifetime.
             data["retry_after_seconds"] = 5.into();
         }
+        let message =
+            advice.map_or_else(|| error.to_string(), |advice| format!("{error}; {advice}"));
         rmcp::ErrorData::invalid_params(message, Some(data))
     }
 
@@ -763,6 +752,10 @@ fn unwritable(error: impl std::fmt::Display) -> Rejected {
     )
 }
 
+fn unwritable_after(size: u64, error: impl std::fmt::Display) -> Rejected {
+    unwritable(format!("{error}; {size} bytes had arrived"))
+}
+
 fn too_large(max_bytes: u64, expected_size: Option<u64>) -> Rejected {
     let limit = format!("PRINTABLE_FILE_UPLOAD_MAX_MIB ({max_bytes} bytes)");
     let message = match expected_size {
@@ -772,7 +765,7 @@ fn too_large(max_bytes: u64, expected_size: Option<u64>) -> Rejected {
     (StatusCode::PAYLOAD_TOO_LARGE, message)
 }
 
-/// Why a transfer broke, without the address, which can be a signed link.
+/// Why a transfer broke, with its causes.
 pub(crate) fn lost_connection(error: axum::Error) -> String {
     let mut error = error.into_inner();
     // A body made from a stream wraps the stream's error more than once.
@@ -785,10 +778,7 @@ pub(crate) fn lost_connection(error: axum::Error) -> String {
             }
         }
     }
-    match error.downcast::<reqwest::Error>() {
-        Ok(error) => format!("{:#}", anyhow::Error::from(error.without_url())),
-        Err(error) => format!("{:#}", anyhow::anyhow!(error)),
-    }
+    format!("{:#}", anyhow::anyhow!(error))
 }
 
 async fn receive(
@@ -860,8 +850,8 @@ async fn receive(
                     Ok::<_, std::io::Error>(writer)
                 })
                 .await
-                .map_err(unwritable)?
-                .map_err(unwritable)?;
+                .map_err(|error| unwritable_after(size, error))?
+                .map_err(|error| unwritable_after(size, error))?;
             }
         }
         let hash: [u8; 32] = digest.finalize().into();
@@ -883,8 +873,8 @@ async fn receive(
             writer.sync_all()
         })
         .await
-        .map_err(unwritable)?
-        .map_err(unwritable)?;
+        .map_err(|error| unwritable_after(size, error))?
+        .map_err(|error| unwritable_after(size, error))?;
         Ok((size, hash))
     }
     .await;

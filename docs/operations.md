@@ -16,7 +16,8 @@ CAD and slicer checks distinguish `not_configured`, `ready`, `busy`,
 `unavailable`, and `incompatible`. An omitted optional endpoint does not block
 overall readiness. A configured worker that cannot answer the current readiness
 protocol blocks the aggregate probe, while each other capability keeps its own
-state. The MCP `status` result also includes the native engine version and the
+state. `causes` in `/readyz`, and `error` in the MCP `status` result, state why a
+dependency cannot be used, and the server log records it. The MCP `status` result also includes the native engine version and the
 slicer's loaded profile counts. Blender status reports `busy` immediately when
 its healthy operation lane is occupied, without waiting for that work to end.
 
