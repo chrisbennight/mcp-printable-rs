@@ -45,25 +45,50 @@ preview and report.
     "nozzle_diameter": 0.4,
     "size_mm": 160,
     "build_plate": "Textured PEI Plate",
-    "material": "PETG",
     "max_colors": 5,
     "filaments": [
-      {"name": "Black", "color": "#161616", "td": 0.6, "mapping_id": 7},
-      {"name": "White", "color": "#ECEADE", "td": 5.6, "mapping_id": 0},
-      {"name": "Red", "color": "#D12A24", "td": 2.2, "mapping_id": 1},
-      {"name": "Yellow", "color": "#FFCB34", "td": 3.4, "mapping_id": 2},
-      {"name": "Blue", "color": "#1558BA", "td": 1.8, "mapping_id": 3}
+      {"name": "Black", "mapping_id": 7},
+      {"name": "White", "mapping_id": 0},
+      {"name": "Red", "mapping_id": 1},
+      {"name": "Yellow", "mapping_id": 2},
+      {"name": "Blue", "mapping_id": 3}
     ]
   }
 }
 ```
 
-Use measured colours and each spool's transmission distance (`td`) in
-millimetres. A larger value lets more of the lower layers show through.
-The example values are illustrative. Choose one material for all candidate
-spools, `PLA` (Bambu PLA Basic, the default) or `PETG` (Bambu PETG HF).
-The same colour model predicts both materials. Check a sample print before
-relying on an exact match.
+Choose one material for all candidate spools, `PLA` (Bambu PLA Basic, the
+default) or `PETG` (Bambu PETG HF). A Bambu Lab filament needs only its name or
+five-digit code, for example `Cyan`, `PLA Matte Ice Blue` or `10603`.
+Missing values come from the [filament table](../../recon/image_to_3d/filaments.json),
+which records the source of every value. A name without a product line means PLA
+Basic or PETG HF if they have that colour. If a name is unclear, the error lists
+the filaments it could mean. A filament with several colours, such as a gradient,
+also needs a `color`.
+
+For any other filament, give its `color` and, if you know it, its transmission
+distance (`td`) in millimetres. A larger `td` lets more of the lower layers show
+through. If you have fitted values for your own filament, give them as `measured`:
+the `solid` colour in linear RGB and the `absorption` per millimetre, each with a
+red, green and blue value. Values you enter come before the table's.
+
+| `color_model` in the report | When it is used | What it uses |
+| --- | --- | --- |
+| `blended_layers` | At least one spool has measured values | Measured values, which the table has for eight PLA Basic colours, and estimates from `color` and `td` for the other spools |
+| `td` | No spool has measured values, or the request sets `"color_model": "td"` | `color` and `td` of every spool |
+
+Measured values come from photographed calibration plates. On a plate left out of
+the fit, `blended_layers` was wrong by 3.6 to 5.3 on average and `td` by 11.1 to
+13.5, in dE2000, where about 2 is just noticeable. All four plates come from one
+publisher. Estimated spools are much less certain. With only white or only black
+measured, `blended_layers` was wrong by 8.7 to 14.5, and was worse than `td` on one
+or two of the plates. Run the
+[build script](../../recon/build_filament_table.py) to repeat the comparison.
+
+The report also gives the table entry and source used for each spool, `color_notes`
+about entered values that were not used, and how the print differs from the plates
+in `outside_measured_conditions`. Check a sample print before relying on an exact
+match.
 
 For spools loaded across automatic material systems (AMS), copy each tray's
 reported `mapping_id` into the request. The loading guide in `plan.slots`

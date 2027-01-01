@@ -12,15 +12,20 @@ use std::collections::HashSet;
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Spool {
-    /// Unique spool label.
+    /// Unique label. Without color, a Bambu Lab filament name or code.
     #[schemars(length(min = 1, max = 80))]
     name: String,
-    /// Measured colour in #RRGGBB form.
+    /// #RRGGBB
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = "^#[0-9a-fA-F]{6}$"))]
-    color: String,
+    color: Option<String>,
     /// Transmission distance in millimetres.
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(max = 100.0), extend("exclusiveMinimum" = 0.0))]
-    td: f64,
+    td: Option<f64>,
+    /// Your own fitted red, green and blue values.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    measured: Option<Measured>,
     /// Fixed 3MF filament position, one-based.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 64))]
@@ -28,6 +33,23 @@ struct Spool {
     /// Reported global tray ID for the loading guide.
     #[serde(skip_serializing_if = "Option::is_none")]
     mapping_id: Option<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Measured {
+    /// Linear RGB of a solid block, 0 to 1.
+    solid: [f64; 3],
+    /// Absorption per millimetre.
+    absorption: [f64; 3],
+}
+
+#[derive(Clone, Default, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ColorModel {
+    #[default]
+    Auto,
+    Td,
 }
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize, JsonSchema)]
@@ -111,6 +133,9 @@ pub struct ImageTo3dRequest {
     max_swaps: Option<u8>,
     #[serde(default)]
     quality: Quality,
+    /// td ignores measured filament values.
+    #[serde(default)]
+    color_model: ColorModel,
     /// Installed surface for optional slicing and verification.
     #[serde(skip_serializing_if = "Option::is_none")]
     build_plate: Option<BuildPlate>,
@@ -159,14 +184,22 @@ impl ImageTo3dRequest {
                     "give every spool a unique name of 1 to 80 characters and use each fixed slot (1 to 64) and tray ID only once",
                 ));
             }
-            if !spool
-                .color
-                .strip_prefix('#')
-                .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-                || !(spool.td > 0.0 && spool.td <= 100.0)
+            if spool.color.as_ref().is_some_and(|color| {
+                !color
+                    .strip_prefix('#')
+                    .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            }) || spool.td.is_some_and(|td| !(td > 0.0 && td <= 100.0))
             {
                 return Err(invalid(
-                    "each spool needs a #RRGGBB color and a positive td up to 100 mm",
+                    "give color as #RRGGBB and td as a positive distance up to 100 mm",
+                ));
+            }
+            if spool.measured.as_ref().is_some_and(|m| {
+                m.solid.iter().any(|c| !(0.0..=1.0).contains(c))
+                    || m.absorption.iter().any(|k| *k < 0.0)
+            }) {
+                return Err(invalid(
+                    "measured needs solid values from 0 to 1 and absorption of 0 or more",
                 ));
             }
         }
@@ -466,7 +499,7 @@ mod tests {
     fn request() -> ImageTo3dRequest {
         let request = json!({"action":"image_to_3d","params":{
             "project_id":"part","image":"face.jpg","output_dir":"one","size_mm":40,"printer":"P1S",
-            "filaments":[{"name":"Black","color":"#010203","td":1.2,"slot":1}]
+            "filaments":[{"name":"Black","color":"#010203","td":1.2,"slot":1},{"name":"10603"}]
         }});
         let contract = crate::resources::contracts::read(
             "printable://contracts/photo/image_to_3d",
@@ -560,6 +593,12 @@ else:
         bad.filaments.push(Spool {
             name: "Red".into(),
             ..bad.filaments[0].clone()
+        });
+        assert!(worker.submit_image_to_3d(bad).is_err());
+        let mut bad = request();
+        bad.filaments[1].measured = Some(Measured {
+            solid: [0.5, 0.5, 1.5],
+            absorption: [1.0; 3],
         });
         assert!(worker.submit_image_to_3d(bad).is_err());
         let done = finish(&worker, request()).await;
