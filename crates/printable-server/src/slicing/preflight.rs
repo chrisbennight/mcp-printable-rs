@@ -922,6 +922,28 @@ mod tests {
     }
 
     #[test]
+    fn unknown_initial_retraction_prevents_a_false_h2d_reach_pass() {
+        let printer = json!({"printer_model":"Bambu Lab H2D","nozzle_count":2,
+            "printable_area":["0x0","350x0","350x320","0x320"],"printable_height":"325",
+            "extruder_printable_area":["0x0,325x0,325x320,0x320","25x0,350x0,350x320,25x320"],
+            "extruder_printable_height":["320","325"],"bed_exclude_area":[]});
+        let gcode = source(
+            "; filament_map = 1,2\nM83\nG1 E-1\nT0\nG1 X330 Y50 Z0.2\n; CHANGE_LAYER\n; LAYER_HEIGHT: 0.2\n; LINE_WIDTH: 0.4\n; FEATURE: Outer wall\nG1 X310 E1\nG1 X300 E1\n",
+        );
+        let options = known_start();
+        let report = analyze(gcode.path(), &printer, &options, options.deadline());
+        // The first path may deposit beyond the left nozzle's reach or only
+        // restore retracted filament. The second is entirely within reach.
+        assert_eq!(report["nozzle_reach"]["checked_paths"], 1);
+        assert_eq!(report["nozzle_reach"]["status"], "unmeasured");
+        assert_eq!(report["nozzle_reach"]["reason"], "incomplete_path_capture");
+        assert_eq!(
+            report["planned_geometry"]["deposition_capture_complete"],
+            false
+        );
+    }
+
+    #[test]
     fn nozzle_reach_can_block_a_path_within_the_planar_bed() {
         let gcode = source(
             "G90\nM83\nG1 X10 Y10 Z257\n; CHANGE_LAYER\n; LAYER_HEIGHT: 0.2\n; LINE_WIDTH: 0.4\n; FEATURE: Outer wall\nG1 X20 E1\n",

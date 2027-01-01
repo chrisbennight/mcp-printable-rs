@@ -133,7 +133,14 @@ impl Arc {
             return Err(Gap::Invalid("invalid_arc_radius", None));
         }
         let mismatch = (radius - end_radius).abs();
-        if mismatch > RADIUS_TOLERANCE_MM {
+        // Forming the centre, subtracting endpoints and taking two norms
+        // can shift an exact boundary by a few coordinate-scale ulps.
+        let scale = [from[0], from[1], to[0], to[1], centre[0], centre[1]]
+            .into_iter()
+            .map(f64::abs)
+            .fold(radius.max(end_radius), f64::max);
+        let rounding = 8. * f64::EPSILON * scale;
+        if mismatch > RADIUS_TOLERANCE_MM + rounding {
             return Err(Gap::Invalid("invalid_arc_radius_mismatch", Some(mismatch)));
         }
         if radius == 0. || end_radius == 0. {

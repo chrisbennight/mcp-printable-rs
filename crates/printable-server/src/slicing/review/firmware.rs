@@ -9,6 +9,7 @@ pub(super) struct Firmware {
     pub xyz_mode_unknown: bool,
     pub e_mode_unknown: bool,
     pub material_unknown: bool,
+    pub selected_material: bool,
     pub conditional_tool: bool,
     pub unknown_tool_debt: bool,
     pub malformed: bool,
@@ -28,7 +29,7 @@ struct Branch {
     material_unknown: bool,
     conditional_tool: bool,
     // Record only tools touched in this block, even when blocks nest.
-    debt: BTreeMap<usize, (f64, bool)>,
+    debt: BTreeMap<Option<usize>, (f64, bool)>,
 }
 
 impl Firmware {
@@ -36,7 +37,7 @@ impl Firmware {
         self.malformed || !self.branches.is_empty() || self.ams.is_some()
     }
 
-    pub fn remember_debt(&mut self, material: usize, debt: f64, uncertain: bool) {
+    pub fn remember_debt(&mut self, material: Option<usize>, debt: f64, uncertain: bool) {
         if let Some(branch) = self.branches.last_mut() {
             branch.debt.entry(material).or_insert((debt, uncertain));
         }
@@ -236,6 +237,23 @@ impl Counts {
 }
 
 impl PreflightCapture {
+    pub(super) fn select_material(&mut self, material: usize) {
+        self.firmware.selected_material = true;
+        // Before the first selection, any material could have been active.
+        // Give each slot the outstanding upper bound only on first use.
+        if self.uncertain_extrusion.contains(&None) {
+            self.firmware.unknown_tool_debt = true;
+        }
+        let initial = self.retracted_mm.get(&None).copied().unwrap_or_default();
+        let slot = Some(material);
+        self.retracted_mm.entry(slot).or_insert_with(|| {
+            if initial > 0. {
+                self.bounded_retractions.insert(slot);
+            }
+            initial
+        });
+    }
+
     pub(super) fn record_motion(&mut self, layer: u32, role: PathRole, plan_gap: Option<&str>) {
         let physical_gap = self.firmware.physical_gap;
         self.coverage
@@ -364,6 +382,36 @@ mod tests {
             assert!(paths.definite_moves().is_empty(), "{block}");
             assert!(paths.planned_moves().is_none(), "{block}");
             assert!(!paths.planned_complete, "{block}");
+        }
+    }
+
+    #[test]
+    fn unassigned_retraction_is_an_upper_bound_for_each_selected_material() {
+        for model in ["Bambu Lab H2D", "Bambu Lab A1", "Bambu Lab X1 Carbon"] {
+            let paths = parse(
+                &format!(
+                    "M83\nG1 E-1\nT0\nG1 X330 Y50 Z0.2\n{LAYER}G1 X310 E1\nG1 X300 E1\nT1\nG1 X330 Y50 Z0.2\nG1 X310 E1\nG1 X300 E1\nT0\nG1 X300 Y50 Z0.2\nG1 X290 E1\n"
+                ),
+                model,
+            );
+            let deposits = &paths.coverage["deposition"];
+            assert_eq!(deposits["candidates"], 5, "{model}");
+            assert_eq!(deposits["planned"], 3);
+            assert_eq!(deposits["first_planned_skip"]["source_line"], 11);
+            assert!(!paths.planned_complete);
+        }
+    }
+
+    #[test]
+    fn arc_radius_tolerance_includes_rounded_boundary_only() {
+        for (x, valid) in [("0.995", true), ("0.994999999", false)] {
+            let paths = parse(
+                &format!("{LAYER}G1 X21 Y20\nG2 X{x} Y20 I-10 J0 E1\n"),
+                "Bambu Lab H2D",
+            );
+            let arcs = &paths.coverage["arc_analysis"];
+            assert_eq!(arcs["planned"], u64::from(valid));
+            assert_eq!(arcs["radius_mismatches"], u64::from(!valid));
         }
     }
 

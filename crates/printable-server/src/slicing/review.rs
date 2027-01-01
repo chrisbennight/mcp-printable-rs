@@ -142,9 +142,9 @@ struct PreflightCapture {
     arc: Option<(&'static str, Result<arc::Arc, arc::Gap>)>,
     unsupported_plane: bool,
     unsupported_centre_mode: bool,
-    uncertain_extrusion: BTreeSet<usize>,
-    bounded_retractions: BTreeSet<usize>,
-    retracted_mm: BTreeMap<usize, f64>,
+    uncertain_extrusion: BTreeSet<Option<usize>>,
+    bounded_retractions: BTreeSet<Option<usize>>,
+    retracted_mm: BTreeMap<Option<usize>, f64>,
 }
 
 pub(super) struct ParsedPaths {
@@ -330,6 +330,7 @@ impl Parser {
                     .parse::<usize>()
                     .map_err(|_| slice_error("tool index exceeds the supported integer range"))?;
                 if let Some(capture) = &mut self.preflight {
+                    capture.select_material(self.material);
                     capture.firmware.material_unknown = false;
                     capture.firmware.conditional_tool = false;
                     capture
@@ -426,16 +427,19 @@ impl Parser {
                     } else {
                         self.position[3] - before[3]
                     };
-                    let debt = capture.retracted_mm.entry(self.material).or_default();
+                    let slot = (!capture.firmware.material_unknown).then_some(self.material);
+                    let debt = capture.retracted_mm.entry(slot).or_default();
                     if values.contains_key(&b'E') {
                         capture.firmware.remember_debt(
-                            self.material,
+                            slot,
                             *debt,
-                            capture.bounded_retractions.contains(&self.material),
+                            capture.bounded_retractions.contains(&slot),
                         );
                         // A retraction after an optional tool selection can
                         // affect either slot, even after a later explicit T.
-                        if capture.firmware.conditional_tool {
+                        if capture.firmware.conditional_tool
+                            || (slot.is_none() && capture.firmware.selected_material)
+                        {
                             capture.firmware.unknown_tool_debt = true;
                             capture
                                 .unresolved
@@ -449,7 +453,7 @@ impl Parser {
                         capture
                             .unresolved
                             .insert("absolute_extrusion_origin_unknown".into());
-                        capture.uncertain_extrusion.insert(self.material);
+                        capture.uncertain_extrusion.insert(slot);
                         travel = true;
                     } else if delta < 0. {
                         *debt -= delta;
@@ -474,13 +478,12 @@ impl Parser {
                     // If a branch changed the retraction balance, this move
                     // may only restore filament. Later moves become usable
                     // once even the largest possible retraction is repaid.
-                    let ambiguous =
-                        delta > 0. && capture.bounded_retractions.contains(&self.material);
+                    let ambiguous = delta > 0. && capture.bounded_retractions.contains(&slot);
                     if *debt == 0. {
-                        capture.bounded_retractions.remove(&self.material);
+                        capture.bounded_retractions.remove(&slot);
                     }
                     if ambiguous
-                        || capture.uncertain_extrusion.contains(&self.material)
+                        || capture.uncertain_extrusion.contains(&slot)
                         || capture.firmware.unknown_tool_debt
                     {
                         capture.possible_deposition = values.contains_key(&b'E');
