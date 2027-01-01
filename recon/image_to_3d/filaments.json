@@ -33,6 +33,7 @@
    ],
    "stack_mm": 0.4,
    "base": "10 layers of white",
+   "base_mm": 0.4,
    "line_width_mm": 0.42,
    "nozzle_mm": 0.4
   }

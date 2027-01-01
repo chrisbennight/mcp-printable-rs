@@ -58,15 +58,12 @@ def matches(name: str, material: str, entries: list[dict], color: str = "") -> l
                 ranked.setdefault((line != sliced, not colour <= asked), []).append(entry)
         hits = ranked[min(ranked)] if ranked else []
     # One filament can be listed under two codes. Keep the one with more values.
-    best: dict[tuple, dict] = {}
-    for hit in hits:
-        key = hit["brand"], hit["line"], colour_words(hit)
-        for entry in entries:
-            if (key == (entry["brand"], entry["line"], colour_words(entry))
-                    and listed_colours(entry) & listed_colours(hit)
-                    and (key not in best or len(entry["values"]) > len(best[key]["values"]))):
-                best[key] = entry
-    return list(best.values())
+    def same(a: dict, b: dict) -> bool:
+        return (a["brand"], a["line"], colour_words(a)) == (b["brand"], b["line"], colour_words(b)) and bool(
+            listed_colours(a) & listed_colours(b))
+
+    best = [max((e for e in entries if same(e, hit)), key=lambda e: len(e["values"])) for hit in hits]
+    return [e for i, e in enumerate(best) if e not in best[:i]]
 
 
 def find(name: str, material: str, entries: list[dict]) -> dict:
@@ -179,7 +176,7 @@ def resolve(filaments: list[dict], material: str, color_model: str) -> tuple[lis
             notes.append(f"The entered td had no effect for {', '.join(unused)}, which use measured values. "
                          "Set color_model to td to use it.")
     elif unused := [f["name"] for f in filaments if "measured" in f]:
-        notes.append(f"The entered measured values had no effect for {', '.join(unused)} under color_model td.")
+        notes.append(f"Under color_model td, the entered measured values for {', '.join(unused)} only set a missing color.")
     return spools, {"color_model": "blended_layers" if blend else "td",
                     "filaments": [row for row, *_ in rows], "color_notes": notes}
 
@@ -193,11 +190,14 @@ def outside_measured_conditions(runs, library: list[Spool], thickness: np.ndarra
     plates = table["sources"]["plates"]["conditions"]
     first, count = runs[0]
     white = count if library[first].solid == StackModel.base else 0
+    base = thickness[:white].sum()
     colour = thickness[white:sum(n for _, n in runs)]
     low, high = plates["layer_mm"]
     reasons = []
     if not white:
         reasons.append(f"The print starts with {library[first].name}; the plates have a white base.")
+    elif base < plates["base_mm"] - 1e-6:
+        reasons.append(f"The white base is {base:.2f} mm; the plates have at least {plates['base_mm']} mm.")
     if colour.sum() > plates["stack_mm"] + 1e-6:
         reasons.append(f"Colour layers reach {colour.sum():.2f} mm; the plates reach {plates['stack_mm']} mm.")
     if heights := sorted({round(float(t), 3) for t in colour if not low - 1e-6 <= t <= high + 1e-6}):

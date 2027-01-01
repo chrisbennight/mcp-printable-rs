@@ -63,7 +63,8 @@ five-digit code, for example `Cyan`, `PLA Matte Ice Blue` or `10603`.
 Missing values come from the [filament table](../../recon/image_to_3d/filaments.json),
 which records the source of every value. A name without a product line means PLA
 Basic or PETG HF if they have that colour. If a name is unclear, the error lists
-the filaments it could mean.
+the filaments it could mean. A filament with several colours, such as a gradient,
+also needs a `color`.
 
 For any other filament, give its `color` and, if you know it, its transmission
 distance (`td`) in millimetres. A larger `td` lets more of the lower layers show

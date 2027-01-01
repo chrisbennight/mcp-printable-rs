@@ -55,7 +55,7 @@ def sources(listing: dict) -> dict:
         "plates": {"name": "ChromaPrint3D calibration plates", "url": PLATES, "retrieved": today,
                    "method": "Solid colour (linear RGB) and absorption (per mm) fitted to the photographed "
                              "patches of four plates: " + ", ".join(PLATE_NAMES), "measured": "unknown",
-                   "conditions": {"layer_mm": [0.04, 0.08], "stack_mm": 0.4, "base": "10 layers of white",
+                   "conditions": {"layer_mm": [0.04, 0.08], "stack_mm": 0.4, "base": "10 layers of white", "base_mm": 0.4,
                                   "line_width_mm": 0.42, "nozzle_mm": 0.4}},
     }
 
