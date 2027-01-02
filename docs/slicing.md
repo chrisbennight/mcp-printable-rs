@@ -272,8 +272,9 @@ export; inspect corresponding assignments and actual material/interface paths.
 
 Exact source operations run in a disposable geometry process. The slicer worker
 honors `PRINTABLE_GEOMETRY_WORKER_BIN` and
-`PRINTABLE_GEOMETRY_WORKER_MEMORY_MIB`; inspection budgets also bound XML bytes,
-expanded instances, pairs and time. A timed-out child is killed. Generated
+`PRINTABLE_GEOMETRY_WORKER_MEMORY_MIB`; inspection budgets also bound expanded
+instances, pairs and time. XML size has no limit unless the request sets
+`max_xml_bytes`. A timed-out child is killed. Generated
 deposition, toolhead sweeps and bed exclusions remain separate final-G-code
 checks with their own coverage and assumptions.
 Inline preflight state is bounded to 32 plates and 32 entries each for

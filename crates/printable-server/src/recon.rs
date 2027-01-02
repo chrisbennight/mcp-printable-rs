@@ -1727,7 +1727,7 @@ fn stopped_without_answer(
         (Some(9), _) => (
             true,
             format!(
-                "{activity} was killed by signal 9 (SIGKILL), as the kernel does when the photograph worker reaches its memory limit"
+                "{activity} was killed by signal 9 (SIGKILL), as the kernel does when the photograph worker reaches its memory limit (PRINTABLE_RECON_MEMORY)"
             ),
         ),
         (Some(signal), _) => (false, format!("{activity} stopped on signal {signal}")),

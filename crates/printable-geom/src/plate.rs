@@ -13,22 +13,44 @@ pub const IDENTITY_3MF: Transform3mf = [1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 
 /// Canonical oriented triangles on a 0.0001 mm coordinate grid. Vertex/resource
 /// numbering and triangle order do not affect this representation. Reversing
 /// winding does: this evidence does not silently equate inverted surfaces.
-pub fn canonical_triangles(mesh: &TriangleMesh) -> Result<Vec<[[i64; 3]; 3]>, GeometryError> {
+///
+/// Triangles are sorted as ranks of their points, which needs a sixth of the
+/// memory of their coordinates.
+pub fn canonical_triangles(
+    mesh: &TriangleMesh,
+) -> Result<impl Iterator<Item = [[i64; 3]; 3]>, GeometryError> {
     model_footprint(mesh)?;
-    let mut triangles = Vec::with_capacity(mesh.triangles.len());
-    for indices in &mesh.triangles {
-        limit::check()?;
-        let points = indices
-            .map(|index| mesh.vertices[index as usize].map(|v| (v * 10_000.).round() as i64));
-        let rotations = [
-            points,
-            [points[1], points[2], points[0]],
-            [points[2], points[0], points[1]],
-        ];
-        triangles.push(*rotations.iter().min().expect("three rotations"));
+    let grid =
+        move |index: u32| mesh.vertices[index as usize].map(|v| (v * 10_000.).round() as i64);
+    let vertices = u32::try_from(mesh.vertices.len())
+        .map_err(|_| invalid("3MF geometry has more vertices than its indices can name"))?;
+    let mut order: Vec<u32> = (0..vertices).collect();
+    order.sort_unstable_by_key(|index| grid(*index));
+    limit::check()?;
+    // Equal points share the rank of the first, so numbering cannot matter.
+    let mut ranks = vec![0u32; order.len()];
+    let mut rank = 0;
+    for (position, index) in order.iter().enumerate() {
+        if position > 0 && grid(order[position - 1]) != grid(*index) {
+            rank = position as u32;
+        }
+        ranks[*index as usize] = rank;
     }
+    let mut triangles = mesh.triangles.clone();
+    for triangle in &mut triangles {
+        limit::check()?;
+        let [a, b, c] = triangle.map(|index| ranks[index as usize]);
+        *triangle = [[a, b, c], [b, c, a], [c, a, b]]
+            .into_iter()
+            .min()
+            .expect("three rotations");
+    }
+    drop(ranks);
     triangles.sort_unstable();
-    Ok(triangles)
+    limit::check()?;
+    Ok(triangles
+        .into_iter()
+        .map(move |triangle| triangle.map(|rank| grid(order[rank as usize]))))
 }
 
 fn invalid(message: &str) -> GeometryError {
@@ -263,23 +285,23 @@ mod tests {
 
     #[test]
     fn canonical_geometry_ignores_numbering_but_retains_winding_and_shape() {
+        let canonical =
+            |mesh: &TriangleMesh| canonical_triangles(mesh).unwrap().collect::<Vec<_>>();
         let original = mesh();
+        assert_eq!(
+            canonical(&original),
+            [
+                [[0, 0, 0], [20_000, 0, 0], [20_000, 10_000, 0]],
+                [[0, 0, 0], [20_000, 10_000, 0], [0, 10_000, 0]],
+            ]
+        );
         let mut reordered = original.clone();
         reordered.triangles = vec![[2, 3, 0], [1, 2, 0]];
-        assert_eq!(
-            canonical_triangles(&original).unwrap(),
-            canonical_triangles(&reordered).unwrap()
-        );
+        assert_eq!(canonical(&original), canonical(&reordered));
         reordered.triangles[0].swap(1, 2);
-        assert_ne!(
-            canonical_triangles(&original).unwrap(),
-            canonical_triangles(&reordered).unwrap()
-        );
+        assert_ne!(canonical(&original), canonical(&reordered));
         reordered = original.clone();
         reordered.vertices[0][0] += 0.001;
-        assert_ne!(
-            canonical_triangles(&original).unwrap(),
-            canonical_triangles(&reordered).unwrap()
-        );
+        assert_ne!(canonical(&original), canonical(&reordered));
     }
 }

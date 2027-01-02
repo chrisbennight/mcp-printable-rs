@@ -26,9 +26,12 @@ supported; connect to a Linux/amd64 server from them instead.
 > renders and photograph work take longer, and `photo.object` is refused
 > because it needs an NVIDIA GPU.
 
-The supplied container limits allow 18 GiB of RAM across the five application
+The supplied container limits allow 30 GiB of RAM across the five application
 services. Leave additional memory for the host and image builds. This is a
-configured budget, not a measured minimum. Workspace storage grows with saved
+configured budget, not a measured minimum. The slicer may use 16 GiB of it and
+every processor, which only large, detailed [Image to 3D](workflows/images-to-models.md#image-to-3d)
+pictures need. Set `PRINTABLE_SLICER_MEMORY` and `PRINTABLE_SLICER_CPUS` to change
+that. Workspace storage grows with saved
 models and render frames; Docker named volumes have no capacity limit here.
 Provision a dedicated filesystem or host quota and monitor its free space.
 

@@ -9,6 +9,10 @@ use crate::{
 use photo_jobs::JobInput;
 use std::collections::HashSet;
 
+/// How long a detailed picture takes depends on the picture and the machine,
+/// so only cancelling stops a job. Requests need a number: one century.
+const UNTIL_CANCELLED: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Spool {
@@ -253,14 +257,12 @@ impl ReconWorker {
             ));
         }
         self.ensure_queue_space()?;
-        let snapshot = self
-            .workspace
-            .snapshot_artifact_bounded(&request.image, MAX_IMAGE_BYTES)?;
+        let snapshot = self.workspace.snapshot_artifact(&request.image)?;
         self.admit(
             JobInput::ImageTo3d(request),
             snapshot.path(),
             file_digest(snapshot.path())?,
-            json!({"device":"cpu","timeout_seconds":self.config.object_timeout.as_secs()}),
+            json!({"device":"cpu"}),
         )
     }
 
@@ -275,9 +277,7 @@ impl ReconWorker {
             fields.remove("output_dir");
             fields.remove("project_id");
         }
-        let snapshot = self
-            .workspace
-            .snapshot_artifact_bounded(&request.image, MAX_IMAGE_BYTES)?;
+        let snapshot = self.workspace.snapshot_artifact(&request.image)?;
         control.verify_input(snapshot.path())?;
         job["image"] = json!(snapshot.path());
         job["device"] = json!("cpu");
@@ -294,7 +294,7 @@ impl ReconWorker {
                 self.python_command(&self.image_to_3d_script()),
                 &job,
                 staging.path(),
-                self.config.object_timeout,
+                UNTIL_CANCELLED,
                 "filament planning",
                 Some(control),
             )
@@ -324,18 +324,7 @@ impl ReconWorker {
         }
         if let Some(plate) = request.build_plate {
             control.enter(Phase::Slicing)?;
-            // Let the native deadline fire first and leave time to read its result.
-            let state = tokio::time::timeout(
-                self.config.object_timeout.saturating_add(Duration::from_secs(30)),
-                self.slice_image(&request, plate, &result, control),
-            )
-            .await
-            .map_err(|_| {
-                reconstruction_error(
-                    "outcome_unknown",
-                    format!("slicer deadline reached. Check slice_read status for {}/slice before retrying", request.output_dir),
-                )
-            })??;
+            let state = self.slice_image(&request, plate, &result, control).await?;
             control.enter(Phase::Verifying)?;
             let snapshot_output = |name: &str| {
                 let artifact = &state["artifacts"][name];
@@ -358,7 +347,7 @@ impl ReconWorker {
                     self.python_command(&self.image_to_3d_script()),
                     &check,
                     staging.path(),
-                    self.config.object_timeout,
+                    UNTIL_CANCELLED,
                     "filament change verification",
                     Some(control),
                 )
@@ -405,7 +394,8 @@ impl ReconWorker {
         let params = serde_json::from_value(json!({
             "printer":profiles["printer"],"process":profiles["process"],"filaments":profiles["filaments"],
             "project_id":request.project_id,"output_dir":handle.output_dir,"build_plate":plate,
-            "timeout_seconds":self.config.object_timeout.as_secs(),
+            "timeout_seconds":UNTIL_CANCELLED.as_secs(),
+            "clearance":{"timeout_seconds":UNTIL_CANCELLED.as_secs()},
             "source":format!("{}/model.3mf",request.output_dir)
         }))?;
         let endpoint = self.config.slicer_endpoint.as_deref();
@@ -470,9 +460,17 @@ impl ReconWorker {
             ));
         }
         if state["final_layout"]["state"] != "passed" {
+            let reason = ["source_layout", "final_layout"]
+                .iter()
+                .find_map(|check| state[check]["error"]["message"].as_str());
             return Err(reconstruction_error(
                 "print_check_failed",
-                "the slicer could not confirm the planned placement",
+                match reason {
+                    Some(reason) => {
+                        format!("the slicer could not confirm the planned placement: {reason}")
+                    }
+                    None => "the slicer could not confirm the planned placement".into(),
+                },
             ));
         }
         if !matches!(
@@ -683,8 +681,26 @@ else:
         .expect(1)
         .mount(&server)
         .await;
-        let failed = finish(&worker, job).await;
+        let failed = finish(&worker, job.clone()).await;
         assert_eq!(failed["failure"]["code"], "input_changed", "{failed}");
         assert!(failed["result"].is_null());
+        job.output_dir = "three".into();
+        Mock::given(body_partial_json(
+            json!({"params":{"source":"three/model.3mf"}}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id":"three","status":"completed","source_sha256":crate::provenance::digest(b"model"),
+            "source_layout":{"state":"passed","error":null},
+            "final_layout":{"state":"unmeasured","error":{"code":"x","message":"out of memory"}}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+        let failed = finish(&worker, job).await;
+        assert_eq!(failed["failure"]["code"], "print_check_failed", "{failed}");
+        assert!(
+            failed.to_string().contains("placement: out of memory"),
+            "{failed}"
+        );
     }
 }

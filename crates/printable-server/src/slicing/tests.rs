@@ -526,6 +526,14 @@ async fn native_refusals_and_crashes_are_reported_plainly() {
             "#!/usr/bin/python3\nimport os\nos._exit(139)\n",
             "OrcaSlicer exited without reporting a result (exit status: 139), which usually means it crashed",
         ),
+        (
+            "#!/usr/bin/python3\nimport os\nos._exit(137)\n",
+            "ran out of memory. Raise PRINTABLE_SLICER_MEMORY",
+        ),
+        (
+            "#!/usr/bin/python3\nimport os\nos.kill(os.getpid(), 9)\n",
+            "ran out of memory. Raise PRINTABLE_SLICER_MEMORY",
+        ),
     ] {
         let directory = tempfile::tempdir().unwrap();
         let worker = fixture(directory.path(), false);

@@ -1125,7 +1125,7 @@ mod tests {
     /// the budget is updated, and the pull request that raises one states why.
     const CONTRACT_BUDGETS: &[(&str, usize, usize)] = &[
         ("skill", 613, 0),
-        ("slice", 15_120, 0),
+        ("slice", 15_193, 0),
         ("slice_read", 2_455, 0),
         ("printer", 7_551, 0),
         ("print", 9_863, 0),
@@ -1161,7 +1161,7 @@ mod tests {
     const DESCRIPTION_BUDGET: usize = 600;
     /// Bytes of every advertised tool entry together: names, descriptions,
     /// annotations and schemas.
-    const CATALOG_BUDGET: usize = 213_023;
+    const CATALOG_BUDGET: usize = 213_096;
 
     #[test]
     fn advertised_contracts_stay_within_their_size_budgets() {
