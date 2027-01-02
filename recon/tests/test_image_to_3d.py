@@ -174,7 +174,7 @@ class Detail(unittest.TestCase):
                     self.assertLess((recessed[drawn > 0] > 0).sum(), 0.01 * drawn.sum())
 
     def test_a_line_widens_between_broad_parts_when_the_gaps_still_print(self):
-        for gap in (3, 4, 6):
+        for gap in (2, 3, 6):
             height = np.ones((40, 2 * gap + 25), np.uint8)
             height[:, 12:12 + gap] = height[:, 13 + gap:13 + 2 * gap] = 0
             result = printable(height, np.ones(height.shape, bool))[0]
@@ -190,6 +190,11 @@ class Detail(unittest.TestCase):
         self.check_printable(result)
         np.testing.assert_array_equal(result[height == 2], 2)
         self.assertEqual((adjusted["bridged"], adjusted["lengthened"]), (1, 1))
+        height = np.zeros((20, 20), np.uint8)
+        height[5:7, 7:10] = height[5:7, 11:15] = 1  # one cell apart
+        result, adjusted = printable(height, np.ones(height.shape, bool))
+        self.assertEqual(result[5:7, 7:15].min(), 1)
+        self.assertEqual((adjusted["bridged"], adjusted["lengthened"]), (1, 0))
 
     def test_photograph_noise_is_not_widened(self):
         noise = np.rint(np.random.default_rng(0).normal(3, 0.3, (300, 300))).astype(int)

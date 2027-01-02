@@ -47,7 +47,6 @@ def _stands_out(h):
 def _widen(h, stands_out, drawn):
     """Widen every narrow raised part to one line, unless that fills a narrow recess that stands out more."""
     rows, cols = h.shape
-    block = np.ones((LINE + 1,) * 2, np.uint8)
     for turn in range(2 * len(SQUARES)):
         # Widen towards one corner at a time, so that parts on either side of
         # a recess do not both grow into it.
@@ -65,10 +64,9 @@ def _widen(h, stands_out, drawn):
         cost = (narrow[cy, cx] * (rise > 0)).max(-1) * 1024 + rise.sum(-1)
         best = np.where(inside, cost, np.inf).argmin(1)
         row = np.arange(len(y))
-        # Where the recess beside it stays at least a line wide, the part always
-        # widens. Elsewhere, lowering it loses less if the cells to fill stand out more.
-        tight = np.where(cv2.morphologyEx(h, cv2.MORPH_CLOSE, block) > h, stands_out, 0)
-        filled = (rise * tight[cy, cx]).sum(-1)[row, best]
+        # The part always widens into a recess at least a line wide. In a narrower
+        # one, lowering the part loses less if the cells to fill stand out more.
+        filled = (rise * narrow[cy, cx]).sum(-1)[row, best]
         now = drawn[y, x] & inside[row, best] & (filled <= loses) & (best == turn % len(SQUARES))
         h = h.copy()
         np.maximum.at(h, (cy[now, best[now]], cx[now, best[now]]), need[now, None])
@@ -152,7 +150,10 @@ def _lengthen(h, drawn, extend=True):
             longer = extend & (cost[best] <= np.bincount(of, stands_out[y, x]))
             level_out = ~longer[of]
             h[y[level_out], x[level_out]] = level - 1
-            bridges = joined[best].any(-1)
+            # The new end may also touch a part that lies just beyond it.
+            ends = np.pad(label, 1)[cy[best][..., None] + [0, 2, 1, 1], cx[best][..., None] + [1, 1, 0, 2]]
+            touches = (ends != 0) & (ends != piece[:, None, None, None]) & added[best][..., None, None]
+            bridges = joined[best].any(-1) | touches.any((1, 2, 3))
             bridged += int((longer & bridges).sum())
             lengthened += int((longer & ~bridges).sum())
             cells = (added[best] & longer[:, None])[..., None] & inside[best]
