@@ -6,9 +6,9 @@ from 1 at the bottom, in the plan as the earlier changes left it.
 
 from __future__ import annotations
 
-import cv2
 import numpy as np
 from skimage.color import deltaE_ciede2000, lab2rgb, rgb2lab
+from skimage.draw import polygon
 
 from .filaments import named, words
 from .picker import group
@@ -50,7 +50,7 @@ def _swap(job, printed, change):
         replaced[_section(printed, change["section"])] = True
     else:
         replaced = printed.spools == _filament(job, printed, change["filament"])
-    spool = change["with"]
+    spool = change["with"] | {"name": change["with"]["name"].strip()}
     if "color" not in spool and "measured" not in spool:
         hits = named(spool["name"], job.rows, job.material)
         if len(hits) == 1:
@@ -63,7 +63,7 @@ def _swap(job, printed, change):
         shared = [key for key in ("slot", "mapping_id") if key in spool and other.get(key) == spool[key]]
         if shared and other["name"] in others - {spool["name"]}:
             raise ValueError(f"{shared[0]} {spool[shared[0]]} holds {other['name']}, which the plan still uses")
-        if not shared and other["name"] != spool["name"]:
+        if not shared and other["name"].strip() != spool["name"].strip():
             given.append(other)
     job.use([*given, spool])
     return type(printed)(job.index(spool["name"] if gone else name for name, gone in zip(names, replaced)),
@@ -108,15 +108,16 @@ def _thickness(job, printed, change):
 def _recolor(job, printed, change):
     """Give part of the picture another colour, and its cells new heights. The other cells keep theirs."""
     picture = job.picture
-    inside = np.ones(picture.drawn.shape, dtype=np.uint8)
+    inside = np.ones(picture.drawn.shape, dtype=bool)
     if "area" in change:
         rows, cols = inside.shape
-        corners = np.rint(np.array(change["area"]) * [cols, rows] - 0.5).astype(int).clip(0, [cols - 1, rows - 1])
+        corners = np.array(change["area"])
         if len(corners) == 2:
-            (left, top), (right, bottom) = corners.tolist()
+            (left, top), (right, bottom) = corners
             corners = np.array([(left, top), (right, top), (right, bottom), (left, bottom)])
-        inside = cv2.fillPoly(inside * 0, [corners.astype(np.int32)], 1)
-    inside = inside > 0
+        x, y = (corners * [cols, rows] - 0.5).T  # cell 0 has its centre half a cell from the edge
+        inside[:] = False
+        inside[polygon(y, x, inside.shape)] = True
     if "like" in change:
         like = np.broadcast_to(_lab(change["like"]), picture.lab.shape)
         inside &= deltaE_ciede2000(picture.lab, like) <= change["tolerance"]
@@ -163,8 +164,10 @@ def _plan_again(job, printed, change):
         top = np.flatnonzero(fixed)[-1]
         highest = float(job.thickness(top + 1).sum())
         keep = np.where(starts[1:][printed.height] > top, top, -1)
-    for count in (1, 5):  # look further only if the best plan would not show a filament that must stay
-        _, found = job.search(**limits, required=required, count=count, locked=locked, known=known)
+    # Look further only if the best plan would not show a filament that must stay. Every plan has the
+    # kept sections, so at last look for one whose colours do not need them.
+    for shown, count in ((required, 1), (required, 5), (required - {*layers[fixed].tolist()}, 5)):
+        _, found = job.search(**limits, required=shown, count=count, locked=locked, known=known)
         for candidate in found:
             for cells in (None, keep) if fixed.any() else (None,):
                 again = job.fit(candidate.plan.layer_spools(), required, cells)

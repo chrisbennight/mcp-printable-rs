@@ -419,6 +419,10 @@ class EditPlans(unittest.TestCase):
         self.assertTrue((output / "comparison.png").is_file())
         self.assertEqual((self.root / "plan.zip").read_bytes(), before)
         self.assertEqual(len(self.edit(file=output / "plan.zip")[0]["sections"]), len(self.names))
+        _, _, output = self.edit({"edit": "swap", "filament": "Ink", "with": {"name": "Ink ", "color": "#202020"}})
+        with ZipFile(output / "plan.zip") as archive:
+            names = [f["name"].strip() for f in json.loads(archive.read("plan.json"))["settings"]["filaments"]]
+        self.assertEqual(names.count("Ink"), 1)
         with self.assertRaisesRegex(ValueError, "edit 1, swap: mapping_id 1 holds Ink"):
             self.edit({"edit": "swap", "filament": "Red", "with": {"name": "Cyan", "mapping_id": 1}})
 
@@ -445,6 +449,11 @@ class EditPlans(unittest.TestCase):
         rest = np.ones((cells, cells), bool)
         rest[:cells // 2 + 2, :cells // 2 + 2] = False
         np.testing.assert_array_equal(after[rest], before[rest])
+        _, _, output = self.edit({"edit": "recolor", "color": "#808080", "area": [[0, 0], [12 / cells, 1]]})
+        with ZipFile(output / "plan.zip") as new, ZipFile(self.root / "plan.zip") as old:
+            new, old = (np.asarray(Image.open(z.open("picture.png"))) for z in (new, old))
+        changed = np.flatnonzero((new != old).any((0, 2)))
+        self.assertEqual((changed.min(), changed.max()), (0, 11))
         with self.assertRaisesRegex(ValueError, "nothing in this part"):
             self.edit({"edit": "recolor", "color": "#FFFFFF", "like": "#00FF00", "tolerance": 15})
 
@@ -456,10 +465,11 @@ class EditPlans(unittest.TestCase):
                                 and s["to_mm"] >= kept["to_mm"] - 1e-6 for s in report["sections"]), number)
         # A kept section stays as thick as it was, even if the picture no longer needs its upper layers.
         last = len(self.names)
-        edits = [{"edit": "swap", "section": last, "with": {"name": "Grey", "color": "#808080", "td": 0.1}},
-                 {"edit": "plan_again", "keep_sections": list(range(1, last + 1))}]
-        report, _, _ = self.edit(*edits)
-        self.assertEqual([s["to_mm"] for s in report["sections"]], [s["to_mm"] for s in self.original["sections"]])
+        for color in ("#808080", "#FFFFFF"):  # no part of the picture is closest to the white one
+            report, _, _ = self.edit(
+                {"edit": "swap", "section": last, "with": {"name": "Other", "color": color, "td": 0.1}},
+                {"edit": "plan_again", "keep_sections": list(range(1, last + 1))})
+            self.assertEqual([s["to_mm"] for s in report["sections"]], [s["to_mm"] for s in self.original["sections"]])
         report, _, _ = self.edit({"edit": "plan_again", "keep_filaments": ["White"], "exclude": ["Red"]})
         used = {s["filament"] for s in report["sections"]}
         self.assertEqual(used, {"Ink", "White"})
