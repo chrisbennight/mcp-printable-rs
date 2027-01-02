@@ -112,7 +112,7 @@ def sliced(plan, settings, bed):
               "filament_type": ";".join([plan["material"]] * len(plan["colors"])),
               "filament_settings_id": ";".join([plan["filament_profile"]] * len(plan["colors"])),
               "filament_map": ",".join(settings["filament_map"]), "nozzle_diameter": plan["nozzle_mm"],
-              "layer_height": plan["layer_mm"], **plan["process_overrides"]}
+              "layer_height": settings["layer_height"], **plan["process_overrides"]}
     for key in ("nozzle_temperature", plan["temperature_key"]):
         for key in (key, key + "_initial_layer"):
             config[key] = ",".join([settings[key][0]] * len(plan["colors"]))
@@ -120,10 +120,10 @@ def sliced(plan, settings, bed):
     offset = map(float, settings["extruder_offset"][0].split("x"))
     ends = [[(b - s) / 2 + 0.2 - o, (b + s) / 2 - 0.2 - o] for b, s, o in zip(bed, plan["size_mm"], offset)]
     swaps = {swap["top_z_mm"]: swap["slot"] for swap in plan["swaps"]}
-    for layer in range(plan["layers"]):
-        top = round(plan["first_layer_mm"] + layer * plan["layer_mm"], 6)
+    for layer, height in enumerate(plan["layer_heights_mm"]):
+        top = round(sum(plan["layer_heights_mm"][:layer + 1]), 6)
         suffix = "" if layer else "_initial_layer"
-        text += [f"; Z_HEIGHT: {top}", f"; LAYER_HEIGHT: {plan['layer_mm'] if layer else plan['first_layer_mm']}",
+        text += [f"; Z_HEIGHT: {top}", f"; LAYER_HEIGHT: {height}",
                  f"M140 S{settings[plan['temperature_key'] + suffix][0]}",
                  f"M104 S{settings['nozzle_temperature' + suffix][0]}"]
         text += select(swaps[top]) if top in swaps else []
@@ -260,7 +260,7 @@ class ImageTo3D(unittest.TestCase):
         adjusted = {"changed": line_width > 0, "bridged": 0, "lengthened": 0}
         # The H2D's right nozzle reaches 300 mm of centred width and 320 mm of depth.
         for size, suggested in (((150, 90), 300), ((160, 90), None), ((90, 160), 320), ((90, 170), None)):
-            profile, _ = _print_settings("H2D", 0.4, "PLA", ["#808080"], 0.08, 0.16, size)
+            profile, _ = _print_settings("H2D", 0.4, "PLA", ["#808080"], 0.08, size)
             report = _thin_features(adjusted, line_width, size, profile, "H2D")
             self.assertEqual(report.get("as_drawn_from_mm"), suggested, size)
 
@@ -287,13 +287,15 @@ class ImageTo3D(unittest.TestCase):
     def test_two_colours_preserve_slots_and_match_project(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
-            image = Image.new("RGB", (64, 32), "black")
-            image.paste("white", (32, 0, 64, 32))
+            # White beside a few dark greys, which need thin black layers.
+            image = Image.new("RGB", (64, 32), "white")
+            for x, grey in enumerate((0, 60, 90, 120)):
+                image.paste((grey,) * 3, (8 * x, 0, 8 * x + 8, 32))
             image.save(directory / "input.png")
             request = {
                 "image": str(directory / "input.png"), "printer": "P1S", "size_mm": 20,
-                "nozzle_diameter": 0.4, "layer_height": 0.08, "max_colors": 2,
-                "max_swaps": 1, "max_layers": 10, "quality": "fast",
+                "nozzle_diameter": 0.4, "layer_height": 0.04, "max_colors": 2,
+                "max_swaps": 1, "max_height_mm": 1, "quality": "fast",
                 "filaments": [
                     {"name": "black", "color": "#161616", "td": 0.6, "slot": 1},
                     {"name": "white", "slot": 3},
@@ -305,7 +307,11 @@ class ImageTo3D(unittest.TestCase):
                 [sys.executable, "-I", str(worker), "request.json"], cwd=directory
             )
             result = json.loads(output)["result"]
-            self.assertEqual(result["prepare"]["process"]["overrides"]["initial_layer_print_height"], "0.16")
+            self.assertEqual(result["prepare"]["process"]["overrides"]["layer_height"], "0.04")
+            self.assertEqual(result["prepare"]["printer"]["overrides"], {"min_layer_height": ["0.04"]})
+            heights = result["layer_heights_mm"]
+            self.assertEqual((heights[0], min(heights[1:])), (0.2, 0.04))
+            self.assertGreater(max(heights), 0.2)
             self.assertEqual(result["colors"], ["#161616", "#808080", "#FFFFFF"])
             report = json.loads((directory / "report.json").read_text())
             self.assertEqual(len(report["swaps"]), 1)
@@ -320,6 +326,11 @@ class ImageTo3D(unittest.TestCase):
                 settings = json.loads(archive.read("Metadata/project_settings.config"))
                 self.assertEqual(settings["filament_colour"], result["colors"])
                 self.assertEqual(settings["filament_type"], ["PLA"] * 3)
+                root = ET.fromstring(archive.read("Metadata/layer_config_ranges.xml"))
+                ranges = [(float(r.attrib["min_z"]), float(r.attrib["max_z"]), float(r.findtext("option")))
+                          for r in root.findall("object/range")]
+                self.assertEqual([h for low, high, h in ranges for _ in range(round((high - low) / h))], heights[1:])
+                self.assertEqual([r[0] for r in ranges], [0.2] + [r[1] for r in ranges[:-1]])
                 root = ET.fromstring(archive.read("Metadata/custom_gcode_per_layer.xml"))
                 change, = root.findall("plate/layer")
                 self.assertEqual(float(change.attrib["top_z"]), report["swaps"][0]["top_z_mm"])
@@ -331,3 +342,6 @@ class ImageTo3D(unittest.TestCase):
             gcode.write_text(sliced(report, settings, (256, 256)))
             self.assertEqual(verify(directory / "model.3mf", gcode, report),
                              {"ok": True, "layers": report["layers"], "filament_changes": 1})
+            swapped = report | {"layer_heights_mm": [heights[0], *heights[:0:-1]]}
+            with self.assertRaisesRegex(ValueError, "layer heights differ"):
+                verify(directory / "model.3mf", gcode, swapped)

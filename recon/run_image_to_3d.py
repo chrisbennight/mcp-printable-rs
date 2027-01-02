@@ -46,9 +46,9 @@ def run(request: dict) -> dict:
     except UnidentifiedImageError as error:
         raise ValueError("the input is not a supported image") from error
     # Override the slicer's defaults explicitly. A profile alone can change
-    # the first layer height and shift every filament change in the project.
+    # the layer heights and shift every filament change in the project.
     result["prepare"] = {
-        "printer": {"name": result["printer_profile"]},
+        "printer": {"name": result["printer_profile"], "overrides": result["printer_overrides"]},
         "process": {"name": result["process_profile"], "overrides": result["process_overrides"]},
         "filaments": [
             {"name": result["filament_profile"], "colour": colour,

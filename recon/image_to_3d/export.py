@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import tempfile
@@ -40,10 +41,14 @@ class PrintPlan:
 
     vertices: np.ndarray  # (V, 3) in mm, bottom at z = 0
     triangles: np.ndarray  # (F, 3) indices into vertices
-    first_layer_mm: float
-    layer_mm: float
+    layer_heights_mm: tuple[float, ...]  # bottom to top
     start: str  # filament of layer 1
     swaps: tuple[tuple[float, str], ...]  # (top of the new filament's first layer, filament), bottom to top
+
+    @property
+    def thinnest_mm(self) -> float:
+        """The thinnest layer after the first, which has its own setting."""
+        return min(self.layer_heights_mm[1:] or self.layer_heights_mm)
 
     @property
     def filaments(self) -> list[str]:
@@ -90,15 +95,12 @@ def misfit(settings: dict, printer: str, size_mm: tuple[float, float]) -> str | 
 
 
 def _print_settings(printer: str, nozzle_mm: float, material: str, colours: list[str],
-                    layer_mm: float, first_layer_mm: float,
+                    layer_mm: float,
                     size_mm: tuple[float, float]) -> tuple[dict, tuple[float, float]]:
     """Project settings and bed size, after checking that they suit the plan and the centred print fits."""
-    settings = profiles.load_project_settings(printer, nozzle_mm, material, colours, layer_mm, first_layer_mm)
+    settings = profiles.load_project_settings(printer, nozzle_mm, material, colours, layer_mm)
     if problem := misfit(settings, printer, size_mm):
         raise ValueError(problem)
-    for key, value in (("layer_height", layer_mm), ("initial_layer_print_height", first_layer_mm)):
-        if abs(float(settings[key]) - value) > 1e-6:
-            raise ValueError(f"the {printer} settings have {key} {settings[key]}, but the plan needs {value}")
     if len(settings["filament_colour"]) != len(colours):
         raise ValueError(f"the {printer} settings list {len(settings['filament_colour'])} filaments, not {len(colours)}")
     return settings, profiles.bed_size_mm(settings)
@@ -201,6 +203,18 @@ def _custom_gcode_xml(swaps: list[tuple[float, int, str]]) -> bytes:
     return _xml(root)
 
 
+def _layer_ranges_xml(heights: tuple[float, ...]) -> bytes:
+    """The height of every layer after the first. The slicer numbers objects from 1 here."""
+    root = ET.Element("objects")
+    obj = ET.SubElement(root, "object", {"id": "1"})
+    top = heights[0]
+    for height, same in itertools.groupby(heights[1:]):
+        bottom, top = top, top + height * len(list(same))
+        layers = ET.SubElement(obj, "range", {"min_z": profiles.mm(bottom), "max_z": profiles.mm(top)})
+        ET.SubElement(layers, "option", {"opt_key": "layer_height"}).text = profiles.mm(height)
+    return _xml(root)
+
+
 def _types_xml() -> bytes:
     root = ET.Element("Types", {"xmlns": TYPES_NS})
     for ext, kind in (("rels", "application/vnd.openxmlformats-package.relationships+xml"),
@@ -252,7 +266,7 @@ def write_3mf(plan: PrintPlan, spools: dict[str, dict], out: Path, printer: str,
         if spool.get("mapping_id") is not None:
             slots[str(slot)]["mapping_id"] = spool["mapping_id"]
     settings, bed = _print_settings(printer, nozzle_mm, material, colours,
-                                    plan.layer_mm, plan.first_layer_mm, plan.size_mm)
+                                    plan.thinnest_mm, plan.size_mm)
     settings["curr_bed_type"] = build_plate
     width, depth = plan.size_mm
     # Orca centres the mesh on all three axes. Put the offset in the build
@@ -273,6 +287,8 @@ def write_3mf(plan: PrintPlan, spools: dict[str, dict], out: Path, printer: str,
                              settings.get("filament_map") or ["1"] * len(colours))),
         ("Metadata/custom_gcode_per_layer.xml", _custom_gcode_xml(swaps)),
     ]
+    if len(plan.layer_heights_mm) > 1:
+        members.append(("Metadata/layer_config_ranges.xml", _layer_ranges_xml(plan.layer_heights_mm)))
     _write_archive(Path(out), members, vertices, plan.triangles)
     overrides = {}
     for key in settings["different_settings_to_system"][0].split(";"):
@@ -282,12 +298,13 @@ def write_3mf(plan: PrintPlan, spools: dict[str, dict], out: Path, printer: str,
         overrides[key] = "rectilinear" if value == "zig-zag" else value
     # Orca names this setting while Studio uses a boolean.
     overrides["enable_arc_fitting"] = "disabled"
+    changed = settings["different_settings_to_system"][-1]
     return {"printer": printer, "nozzle_mm": nozzle_mm, "build_plate": build_plate,
             "printer_profile": settings["printer_settings_id"],
             "process_profile": settings["print_settings_id"], "process_overrides": overrides,
+            "printer_overrides": {changed: settings[changed]} if changed else {},
             "filament_profile": settings["filament_settings_id"][0], "colors": settings["filament_colour"],
-            "size_mm": [round(s, 3) for s in plan.size_mm], "layer_mm": plan.layer_mm,
-            "first_layer_mm": plan.first_layer_mm,
+            "size_mm": [round(s, 3) for s in plan.size_mm], "layer_heights_mm": list(plan.layer_heights_mm),
             "material": material, "slots": slots,
             "start_slot": chosen[plan.start],
             "swaps": [{"top_z_mm": top, "slot": slot} for top, slot, _ in swaps]}

@@ -307,7 +307,17 @@ impl PhotoJobs {
                 ));
             }
             let (_, bytes) = self.workspace.read_generated_bytes(&record_path(id))?;
-            let mut record: Record = serde_json::from_slice(&bytes)?;
+            let mut record: Value = serde_json::from_slice(&bytes)?;
+            // Image to 3D jobs used to limit the number of layers, the first 0.16 mm high.
+            if let Some(request) = record.get_mut("request").and_then(Value::as_object_mut)
+                && let Some(layers) = request.remove("max_layers")
+                && let Some(layers) = layers.as_f64()
+                && let Some(height) = request.get("layer_height").and_then(Value::as_f64)
+            {
+                let limit = 0.16 + (layers - 1.0) * height;
+                request.insert("max_height_mm".into(), json!(limit));
+            }
+            let mut record: Record = serde_json::from_value(record)?;
             if record.format_version != 1 || &record.job_id != id {
                 return Err(reconstruction_error(
                     "jobs_unavailable",
@@ -1172,6 +1182,41 @@ print(json.dumps({'result':{'seed':request['seed'],'triangles':1}}))
                 "{message}"
             );
         }
+    }
+
+    #[test]
+    fn an_image_job_saved_with_a_layer_limit_still_loads() {
+        let (_root, worker, _) = fixture();
+        let id = "0".repeat(32);
+        let record = json!({
+            "format_version":1,"job_id":id,"state":"succeeded","phase":"finished","created_unix_ms":1,
+            "updated_unix_ms":1,"image_sha256":"0".repeat(64),"execution":{},
+            "cancellation_requested":false,"result":{},"failure":null,
+            "request":{"image":"a.png","project_id":"part","output_dir":"one","printer":"P1S",
+                "size_mm":40.0,"nozzle_diameter":0.4,"layer_height":0.08,"material":"PLA",
+                "filaments":[{"name":"White"}],"max_colors":4,"max_layers":32,"quality":"standard"}
+        });
+        for (path, value) in [
+            (record_path(&id), record),
+            (INDEX.to_owned(), json!({"format_version":1,"jobs":[id]})),
+        ] {
+            let bytes = serde_json::to_vec(&value).unwrap();
+            worker
+                .workspace
+                .write_reserved_artifact(&path, &bytes, false)
+                .unwrap();
+        }
+        worker.photo_jobs.initialize().unwrap();
+        let job = worker
+            .photo_jobs
+            .status(PhotoJobRequest {
+                detail: true,
+                ..query(&id)
+            })
+            .unwrap();
+        assert_eq!(job["state"], "succeeded");
+        let height = job["request"]["max_height_mm"].as_f64().unwrap();
+        assert!((height - 2.64).abs() < 1e-9, "{height}");
     }
 
     #[test]

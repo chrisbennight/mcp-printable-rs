@@ -1172,7 +1172,7 @@ mod tests {
         ("catalog", 8_572, 0),
         ("head", 18_785, 0),
         ("head_read", 285, 0),
-        ("photo", 13_981, 0),
+        ("photo", 14_085, 0),
         ("photo_read", 847, 0),
         ("library", 1_583, 0),
         ("library_read", 1_335, 0),
@@ -1183,7 +1183,7 @@ mod tests {
     const DESCRIPTION_BUDGET: usize = 600;
     /// Bytes of every advertised tool entry together: names, descriptions,
     /// annotations and schemas.
-    const CATALOG_BUDGET: usize = 212_560;
+    const CATALOG_BUDGET: usize = 212_664;
 
     #[test]
     fn advertised_contracts_stay_within_their_size_budgets() {

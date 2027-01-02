@@ -104,9 +104,34 @@ Choose A1, A1 mini, P1P, P1S, P2S, X1 Carbon, X1E, H2S or H2D (right nozzle)
 with a 0.4 or 0.2 mm nozzle. From up to 32 spools, the planner selects up to
 `max_colors` (default 4). It may use fewer. The default `max_swaps` is three
 or one less than `max_colors`, whichever is greater. Allow at least four
-changes for five colours. Adjust `max_layers` (default 32) and `layer_height`
-(0.08, 0.10 or 0.12 mm) to suit the print. The `quality`
-setting controls how much search to do (`fast`, `standard` or `high`).
+changes for five colours. The `quality` setting controls how much search to do
+(`fast`, `standard` or `high`).
+
+The planner chooses the height of every layer. It starts with layers of
+`layer_height` (default 0.04 mm) up to `max_height_mm` (default 2.6 mm), and then
+joins layers of one filament into thicker ones, up to the nozzle profile's
+maximum, where no colour in the picture becomes more than 1 dE2000 worse. So the
+base is usually coarse and the layers that mix colours are thin. The first layer
+has the profile's height. The report lists the result in `layer_heights_mm`,
+bottom to top.
+
+| Nozzle | First layer | Thickest layer |
+| --- | --- | --- |
+| 0.2 mm | 0.10 mm | 0.14 mm |
+| 0.4 mm | 0.20 mm | 0.28 mm |
+
+Layers of 0.04 mm are common for this kind of print with either nozzle. In
+simulated plans of six pictures with five measured PLA Basic colours and a 0.4 mm
+nozzle, they lowered the average colour error by about 2 dE2000 compared with
+0.08 mm. With mostly estimated colours the gain is uncertain. A larger
+`layer_height` can shorten the print. You can also ask for less than 0.04 mm:
+in [one owner's tests](https://forum.bambulab.com/t/printing-below-0-06-mm-layer-height/206854?page=2)
+of 0.02 and 0.03 mm layers, flat areas came out with too little filament. A
+greater `max_height_mm` gained little in the same simulations.
+
+The long side, `size_mm`, can be as small as you like as long as the short side is
+at least one line of filament wide, 0.42 mm with a 0.4 mm nozzle and 0.22 mm with
+a 0.2 mm nozzle.
 
 Use `photo_read` with `{"action":"status","params":{"job_id":"<returned job_id>"}}`
 to retrieve the result. Use `photo_read.list` to find a job after reconnecting

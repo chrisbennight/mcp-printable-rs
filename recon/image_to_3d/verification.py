@@ -1,5 +1,6 @@
 """Check OrcaSlicer's layer, material and process records against the exported plan."""
 
+import itertools
 import json
 import math
 import re
@@ -20,7 +21,7 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
         "filament_type": ";".join([plan["material"]] * len(plan["colors"])),
         "filament_map": ",".join(settings["filament_map"]),
         "nozzle_diameter": str(plan["nozzle_mm"]),
-        "layer_height": str(plan["layer_mm"]),
+        "layer_height": settings["layer_height"],
         **plan["process_overrides"],
     }
     for key in ("nozzle_temperature", plan["temperature_key"]):
@@ -41,7 +42,8 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
     left = front = math.inf
     right = back = -math.inf
     retracted = {}
-    first, step = plan["first_layer_mm"], plan["layer_mm"]
+    heights = plan["layer_heights_mm"]
+    tops = [round(top, 6) for top in itertools.accumulate(heights)]
     with gcode.open(encoding="utf-8") as lines:
         for line in lines:
             line = line.lstrip()
@@ -84,8 +86,8 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
                 top = float(line.partition(":")[2])
             elif line.startswith("; LAYER_HEIGHT:"):
                 height = float(line.partition(":")[2])
-                if (top is None or not math.isclose(top, first + count * step, abs_tol=0.001)
-                        or not math.isclose(height, step if count else first, abs_tol=0.001)):
+                if (top is None or count == len(heights) or not math.isclose(top, tops[count], abs_tol=0.001)
+                        or not math.isclose(height, heights[count], abs_tol=0.001)):
                     raise ValueError("Sliced layer heights differ from the project")
                 if count and not printed:
                     raise ValueError("Sliced layer has no model features")
@@ -114,7 +116,7 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
                         raise ValueError("Incomplete AMS selection")
                     pending = None
                     if count and slot != new:
-                        changes.append({"top_z_mm": round(first + (count - 1) * step, 6), "slot": new})
+                        changes.append({"top_z_mm": tops[count - 1], "slot": new})
                     slot = new
             elif line.startswith("T"):
                 tool = re.match(r"T(\d+)\b", line)
@@ -160,7 +162,7 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
                     continue
                 if slot is None or pending is not None or not relative_e or relative:
                     raise ValueError("Unexpected tool or motion mode during model extrusion")
-                if z is None or not math.isclose(z, first + (count - 1) * step, abs_tol=0.001):
+                if z is None or not math.isclose(z, tops[count - 1], abs_tol=0.001):
                     raise ValueError("Model extrusion is at the wrong height")
                 if None in (*old, x, y):
                     raise ValueError("Unknown model extrusion position")
@@ -180,7 +182,7 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
                     if profiles != [plan["filament_profile"]] * len(plan["colors"]):
                         raise ValueError("Sliced filament profiles differ from the project")
                     actual[key] = profiles
-    if conditional_depth or not printed or count != plan["layers"] or top is not None:
+    if conditional_depth or not printed or count != len(heights) or top is not None:
         raise ValueError("Sliced layer count differs from the project")
     if pending is not None or changes != plan["swaps"]:
         raise ValueError("Sliced AMS changes differ from the project")

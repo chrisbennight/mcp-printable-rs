@@ -20,6 +20,10 @@ import numpy as np
 from skimage.color import deltaE_ciede2000, rgb2lab
 
 
+# CIEDE2000. Joining layers may cost any colour of the picture at most this much; about 2 is just noticeable.
+JOIN_LOSS = 1.0
+
+
 @dataclass(frozen=True)
 class Spool:
     name: str
@@ -33,20 +37,21 @@ class Spool:
 
 @dataclass(frozen=True)
 class PlanSettings:
-    max_layers: int
-    layer_mm: float
+    max_height_mm: float
+    layer_mm: float  # the thinnest layer
+    first_layer_mm: float
     max_colors: int
     max_swaps: int
-    first_layer_mm: float = 0.16
     swap_penalty: float = 0.1
+
+    @property
+    def max_layers(self) -> int:
+        return 1 + int((self.max_height_mm - self.first_layer_mm) / self.layer_mm + 1e-6)
 
     def thickness(self) -> np.ndarray:
         t = np.full(self.max_layers, self.layer_mm)
         t[0] = self.first_layer_mm
         return t
-
-    def layer_top_mm(self, layer_index: int) -> float:
-        return round(self.first_layer_mm + self.layer_mm * layer_index, 6)
 
 
 @dataclass
@@ -269,12 +274,37 @@ def pick_plans(palette: Palette, library: Sequence[Spool], settings: PlanSetting
     return [c.plan for c in out[:top_n]]
 
 
-def trimmed(plan: Plan, used_layers: int) -> Plan:
-    """The plan cut to its bottom `used_layers` layers (runs above dropped)."""
-    runs, left = [], used_layers
-    for s, n in plan.runs:
-        if left <= 0:
+def join_layers(error: np.ndarray, layer_spools: np.ndarray, thickness: np.ndarray,
+                highest_mm: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Join thin layers of one filament where the picture does not need the steps between them.
+
+    `error` is the error of each picture colour (row) at the top of each layer
+    (column), and is used as working space. Returns the layers whose tops remain,
+    the height of each, and the remaining layer that suits each colour best. The
+    result is as if the layers between two remaining tops were printed as one.
+    The first layer never changes, and layers no colour needs at the top go.
+    """
+    allowed = error.min(axis=1) + JOIN_LOSS
+    heights = thickness.astype(float)
+    kept = list(range(error.shape[1]))
+    nearest = np.zeros((len(error), 2), dtype=np.intp)
+    changed = np.ones(len(error), dtype=bool)
+    while len(kept) > 1:
+        rows = np.flatnonzero(changed)
+        for i in range(0, len(rows), 65536):  # in parts, because a large photograph has millions of colours
+            part = rows[i:i+65536]
+            nearest[part] = np.argpartition(error[part], (0, 1), axis=1)[:, :2]
+        # How far each colour stays below its limit if its best layer top goes.
+        left = np.full(error.shape[1], JOIN_LOSS)
+        np.minimum.at(left, nearest[:, 0], allowed - error[np.arange(len(error)), nearest[:, 1]])
+        gone = max((i for i, above in zip(kept[1:], [*kept[2:], None]) if above is None or (
+                    layer_spools[i] == layer_spools[above] and heights[i] + heights[above] <= highest_mm + 1e-9)),
+                   key=left.__getitem__, default=None)
+        if gone is None or left[gone] < 0:
             break
-        runs.append((s, min(n, left)))
-        left -= n
-    return Plan(tuple(runs))
+        if gone != kept[-1]:
+            heights[kept[kept.index(gone) + 1]] += heights[gone]
+        kept.remove(gone)
+        error[:, gone] = np.inf
+        changed = (nearest == gone).any(axis=1)
+    return np.array(kept), heights[kept].round(6), np.searchsorted(kept, error.argmin(axis=1))

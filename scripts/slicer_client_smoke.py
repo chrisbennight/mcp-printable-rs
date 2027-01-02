@@ -25,17 +25,24 @@ def verify_camera_replay(actual, expected):
 
 
 def check_image_to_3d(call, project):
-    # A black and white split exercises the original PLA defaults and fixed slots.
-    check_picture(call, project, "picture",
+    # A black and white split exercises the 0.2 mm nozzle and fixed slots.
+    split = check_picture(call, project, "picture",
         "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAAAAABWESUoAAAAIUlEQVR4nGNkQAP/0fhMDATAqAIIGA0HCBgNBwgYHuEAAJNNAT/Se0INAAAAAElFTkSuQmCC",
         [{"name": "Black", "color": "#3D3D3C", "td": 0.6, "slot": 2},
-         {"name": "White", "color": "#ECEADE", "td": 5.6, "slot": 1}], size_mm=32.7, max_swaps=1)
+         {"name": "White", "color": "#ECEADE", "td": 5.6, "slot": 1}], nozzle_diameter=0.2, size_mm=15, max_swaps=1)
     # Five saturated bands need all five spools, with the black spool on a second AMS.
     trays = {"#FFFFFF": 2, "#0000FF": 0, "#00FF00": 3, "#FF0000": 1, "#000000": 7}
     plan = check_picture(call, project, "bands",
         "iVBORw0KGgoAAAANSUhEUgAAADIAAAAUCAIAAABAqPnNAAAAQ0lEQVR4nM3OsQ0AIBDDQOP9d4YF0DcU+ForUhajPdb1kPe4lSRJkiRJkiRJkiRJkiRJkiRJkiRJkiRJkiRJ8veBuwMn0gUlUZJhswAAAABJRU5ErkJggg==",
-        [{"name": c, "color": c, "td": 0.6, "mapping_id": i} for c, i in trays.items()],
-        size_mm=30, material="PETG", max_colors=5, max_layers=20)
+        [{"name": c, "color": c, "td": 3, "mapping_id": i} for c, i in trays.items()],
+        size_mm=20, material="PETG", max_colors=5)
+    # The checked toolpaths must include a filament change above a change of layer height.
+    for planned in (split, plan):
+        heights = planned["layer_heights_mm"]
+        last = planned["swaps"][-1]["top_z_mm"]
+        below = {h for i, h in enumerate(heights) if i and sum(heights[:i + 1]) < last - 1e-6}
+        if len(below) < 2:
+            raise ValueError(f"The filament changes have even layers below them: {heights}")
     if (not plan["filament_profile"].startswith("Bambu PETG HF ")
             or {s["color"]: s["mapping_id"] for s in plan["slots"].values()} != trays):
         raise ValueError("The PETG loading guide does not match the supplied trays")
@@ -43,7 +50,7 @@ def check_image_to_3d(call, project):
     # each line of filament, 0.22 mm and 0.42 mm wide.
     for nozzle, size, cells in ((0.2, 115, [1045, 18]), (0.4, 219, [1042, 18])):
         plan = check_picture(call, project, f"strip-{nozzle}", striped_strip(*cells),
-            [{"name": "Black"}, {"name": "White"}], nozzle_diameter=nozzle, size_mm=size, max_swaps=1, max_layers=10)
+            [{"name": "Black"}, {"name": "White"}], nozzle_diameter=nozzle, size_mm=size, max_swaps=1, max_height_mm=1)
         if plan["resolution_px"] != cells:
             raise ValueError(f"The {nozzle} mm strip was planned at {plan['resolution_px']} cells, not {cells}")
 
