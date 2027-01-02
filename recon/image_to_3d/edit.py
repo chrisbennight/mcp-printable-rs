@@ -77,11 +77,8 @@ def _stack(job, sections: list[tuple[int, float]]):
         raise ValueError("the plan needs at least one section")
     layers = [max(1, round(mm / layer)) for _, mm in sections]
     layers[0] = 1 + max(0, round((sections[0][1] - job.first_layer) / layer))
-    spools = np.repeat([spool for spool, _ in sections], layers)
-    high, reach = job.thickness(len(spools)).sum(), float(job.profile["printable_height"])
-    if high > reach:
-        raise ValueError(f"the print would be {high:g} mm high, and the printer reaches {reach:g} mm")
-    return job.fit(spools)
+    job.check_reach(job.first_layer + (sum(layers) - 1) * layer)
+    return job.fit(np.repeat([spool for spool, _ in sections], layers))
 
 
 def _sections(printed) -> list[tuple[int, float]]:
@@ -156,16 +153,21 @@ def _plan_again(job, printed, change):
     job.params = job.params | {k: change[k] for k in ("max_colors", "max_swaps") if k in change}
     job.params["max_height_mm"] = max(job.params["max_height_mm"], float(job.thickness(len(layers)).sum()))
     limits, most = job.limits()
-    known, locked = [], None
+    known, locked, highest, keep = [], None, 0.0, None
     if set(names) <= {row["name"] for row in job.rows}:
         known = [group(job.index([*layers, *[layers[-1]] * (most - len(layers))]))]
     if fixed.any():
         locked = np.full(most, -1)
         locked[:len(layers)][fixed] = job.index(layers[fixed])
+        # A section is only as high as the cells that reach its top.
+        top = np.flatnonzero(fixed)[-1]
+        highest = float(job.thickness(top + 1).sum())
+        keep = np.where(starts[1:][printed.height] > top, top, -1)
     for count in (1, 5):  # look further only if the best plan would not show a filament that must stay
         _, found = job.search(**limits, required=required, count=count, locked=locked, known=known)
         for candidate in found:
-            again = job.fit(candidate.plan.layer_spools(), required)
-            if set(job.index(required)) <= set(again.spools):
-                return again
+            for cells in (None, keep) if fixed.any() else (None,):
+                again = job.fit(candidate.plan.layer_spools(), required, cells)
+                if set(job.index(required)) <= set(again.spools) and again.heights.sum() > highest - 1e-6:
+                    return again
     raise ValueError("no plan within these limits shows everything that must stay")

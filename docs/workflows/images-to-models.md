@@ -268,7 +268,7 @@ as both are predicted to print. `plan.original` in the result has the original's
 | `swap` | `filament` or `section`, `with` | Prints another filament in place of one, everywhere or in one section. Every point keeps its height, so what was red becomes magenta. `with` takes the same fields as one of `filaments`, and its `mapping_id` or `slot` replaces the filament that had it |
 | `move` | `section`, `to` | Moves a section to another place in the order |
 | `thickness` | `section`, and `thickness_mm` or `add_layers` | Makes a section thicker or thinner, in steps of `layer_height`. `0` mm removes it |
-| `recolor` | `color`, and optionally `area`, `like`, `tolerance` | Gives part of the picture another colour, within the filaments of the plan. The rest keeps its heights |
+| `recolor` | `color`, and optionally `area`, `like`, `tolerance` | Gives part of the picture another colour, within the filaments of the plan. The rest keeps its heights, unless what is left of a raised part is too narrow to print |
 | `plan_again` | `keep_sections`, `keep_filaments`, `exclude`, `max_colors`, `max_swaps`, all optional | Chooses everything else again. A kept section keeps its filament, thickness and height in the print. A kept filament may move. Limits you leave out stay as they were |
 
 Sections are numbered from 1 at the bottom, as in `plan.sections`. After an edit

@@ -4,7 +4,6 @@ import copy
 import json
 import math
 from dataclasses import dataclass, replace
-from functools import cache
 from pathlib import Path
 
 import cv2
@@ -88,15 +87,17 @@ class _Picture:
                                       return_index=True, return_inverse=True)
         self.inverse = inverse.reshape(self.lab.shape[:2])
         self.colours = self.lab.reshape(-1, 3)[first]
+        self.palettes = {}
 
-    @cache
     def palette(self, colours):
-        return picture_palette(self.lab, colours, self.drawn)
+        if colours not in self.palettes:
+            self.palettes[colours] = picture_palette(self.lab, colours, self.drawn)
+        return self.palettes[colours]
 
     def fit(self, spools, thickness, library, highest_mm, required=(), keep=None):
         """Give every cell the height that suits it, and the print the layers that are needed for them.
 
-        `keep` has the layer a cell must keep, or -1.
+        `keep` has the layer a cell must keep, or -1. A cell still changes where the part around it would not print.
         """
         lab = rgb2lab(StackModel(library).tables(spools[None], thickness)[0])
         colours, rows, kept_layers = self.colours, self.inverse, []
@@ -176,6 +177,11 @@ class _Job:
         self.highest_mm = min(map(float, self.profile["max_layer_height"]))
         self.picture = _Picture(cells, line_width)
         self.use(given)
+
+    def check_reach(self, high):
+        reach = float(self.profile["printable_height"])
+        if high > reach + 1e-6:
+            raise ValueError(f"the print would be {high:g} mm high, and the printer reaches {reach:g} mm")
 
     def use(self, given):
         """Plan with these filaments. Their colours can depend on each other."""
@@ -345,6 +351,10 @@ def _restore(job, sections, height):
         raise ValueError("heights.png in the plan file has more layers than the sections")
     spools = job.index(section["filament"] for section in sections for _ in section["layer_heights_mm"])
     used = slice(height.max() + 1)
+    job.check_reach(float(heights[used].sum()))
+    a, b, c, d = height[:-1, :-1], height[:-1, 1:], height[1:, :-1], height[1:, 1:]
+    if ((np.minimum(a, d) > np.maximum(b, c)) | (np.minimum(b, c) > np.maximum(a, d))).any():
+        raise ValueError("heights.png in the plan file has raised parts that touch only at a corner")
     return Print(spools[used], heights[used], height)
 
 

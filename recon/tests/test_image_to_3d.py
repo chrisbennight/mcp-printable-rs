@@ -9,13 +9,14 @@ import tracemalloc
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest import mock
 from zipfile import ZipFile
 
 import cv2
 import numpy as np
 from PIL import Image
 
-from image_to_3d import _thin_features, edit_plan, plan
+from image_to_3d import _restore, _thin_features, edit_plan, plan
 from image_to_3d.detail import printable
 from image_to_3d.export import _print_settings
 from image_to_3d.filaments import candidates, outside_measured_conditions, resolve, select
@@ -430,6 +431,8 @@ class EditPlans(unittest.TestCase):
         self.assertEqual(report["sections"][0]["to_mm"], first["to_mm"])
         report, _, _ = self.edit({"edit": "thickness", "section": 2, "thickness_mm": 0})
         self.assertNotIn(second["filament"], [s["filament"] for s in report["sections"]])
+        with self.assertRaisesRegex(ValueError, "the printer reaches"):
+            self.edit({"edit": "thickness", "section": 2, "add_layers": 2_000_000_000})
         with self.assertRaisesRegex(ValueError, "no section 9"):
             self.edit({"edit": "move", "section": 9, "to": 1})
 
@@ -451,6 +454,12 @@ class EditPlans(unittest.TestCase):
             kept = self.original["sections"][number - 1]
             self.assertTrue(any(s["filament"] == kept["filament"] and s["from_mm"] <= kept["from_mm"] + 1e-6
                                 and s["to_mm"] >= kept["to_mm"] - 1e-6 for s in report["sections"]), number)
+        # A kept section stays as thick as it was, even if the picture no longer needs its upper layers.
+        last = len(self.names)
+        edits = [{"edit": "swap", "section": last, "with": {"name": "Grey", "color": "#808080", "td": 0.1}},
+                 {"edit": "plan_again", "keep_sections": list(range(1, last + 1))}]
+        report, _, _ = self.edit(*edits)
+        self.assertEqual([s["to_mm"] for s in report["sections"]], [s["to_mm"] for s in self.original["sections"]])
         report, _, _ = self.edit({"edit": "plan_again", "keep_filaments": ["White"], "exclude": ["Red"]})
         used = {s["filament"] for s in report["sections"]}
         self.assertEqual(used, {"Ink", "White"})
@@ -463,6 +472,11 @@ class EditPlans(unittest.TestCase):
                 archive.writestr(name, data[:60] if name == "heights.png" else data)
         with self.assertRaisesRegex(ValueError, "incomplete or damaged"):
             self.edit(file=broken)
+        heights = np.zeros((4, 4), np.uint16)
+        heights[:2, :2] = heights[2:, 2:] = 1
+        job = mock.Mock(first_layer=0.2, highest_mm=0.28)
+        with self.assertRaisesRegex(ValueError, "only at a corner"):
+            _restore(job, [{"filament": "White", "layer_heights_mm": [0.2, 0.08]}], heights)
 
 
 class ImageTo3D(unittest.TestCase):
