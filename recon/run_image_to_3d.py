@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
-from PIL import Image, UnidentifiedImageError
+from PIL import UnidentifiedImageError
 
 
 def check_package(package: Path, gcode: Path, plan: dict) -> None:
@@ -43,8 +43,8 @@ def run(request: dict) -> dict:
 
     try:
         result = plan(Path(request["image"]), Path.cwd(), request)
-    except (Image.DecompressionBombError, UnidentifiedImageError) as error:
-        raise ValueError("the input is too large or is not a supported image") from error
+    except UnidentifiedImageError as error:
+        raise ValueError("the input is not a supported image") from error
     # Override the slicer's defaults explicitly. A profile alone can change
     # the first layer height and shift every filament change in the project.
     result["prepare"] = {
@@ -73,7 +73,8 @@ def main() -> int:
         print(json.dumps({"error": {"code": "validation", "message": str(error)}}))
         return 2
     except MemoryError:
-        print(json.dumps({"error": {"code": "resource_limit", "message": "worker out of memory"}}))
+        print(json.dumps({"error": {"code": "resource_limit", "message": "the photograph worker ran out of memory. "
+                          "Raise PRINTABLE_RECON_MEMORY, or use a smaller size_mm or picture"}}))
         return 2
     print(json.dumps({"result": result}, allow_nan=False))
     return 0

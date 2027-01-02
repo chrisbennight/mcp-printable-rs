@@ -91,7 +91,8 @@ def verify(project_3mf: Path, gcode: Path, plan: dict) -> dict:
                     raise ValueError("Sliced layer has no model features")
                 if not count and slot != plan["start_slot"]:
                     raise ValueError("Missing initial AMS slot selection")
-                model = printed = False
+                # A layer can go on with the last layer's feature without naming it.
+                printed = False
                 count += 1
                 top = None
             elif line.startswith(("M620 S", "M621 S")):

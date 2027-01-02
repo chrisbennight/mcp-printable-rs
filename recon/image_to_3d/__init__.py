@@ -1,43 +1,45 @@
 """Plan a layered relief from an image and a list of available spools."""
 
 import json
+import math
 from pathlib import Path
 
 import cv2
 import numpy as np
 from PIL import Image, ImageOps
-from scipy.ndimage import grey_opening
 from skimage.color import deltaE_ciede2000, rgb2lab
 
-from .export import PrintPlan, _print_settings, write_3mf
+from .detail import LENGTH, LINE, printable
+from .export import PrintPlan, _print_settings, misfit, write_3mf
 from .filaments import outside_measured_conditions, resolve
+from .grid import to_grid
 from .mesh import square_steps
 from .picker import PlanSettings, StackModel, lab_palette, pick_plans, trimmed
 from .verification import verify
 
+Image.MAX_IMAGE_PIXELS = None  # the worker's memory is the only limit
+
+
 def _artwork(image, length, nozzle, printer, material, settings, temperature_key):
     with Image.open(image, formats=("JPEG", "PNG", "WEBP")) as source:
-        if source.width * source.height > Image.MAX_IMAGE_PIXELS:
-            raise ValueError("Image exceeds the decoder pixel limit")
-        rgb = ImageOps.exif_transpose(source).convert("RGBA")
-    size = tuple(length * n / max(rgb.size) for n in rgb.size)
-    if min(size) < nozzle:
-        raise ValueError("Image is narrower than the nozzle")
+        picture = ImageOps.exif_transpose(source).convert("RGBA")
+    size = tuple(length * n / max(picture.size) for n in picture.size)
     profile, _ = _print_settings(printer, nozzle, material, ["#808080"],
                                  settings.layer_mm, settings.first_layer_mm, size)
     if any(min(map(float, profile.get(key, [0]))) <= 0
            for key in (temperature_key, temperature_key + "_initial_layer")):
         raise ValueError(f"No {material} temperature for this build plate on {printer}. Select a compatible surface.")
-    # Limit the number of pixels before expanding each one to four mesh corners.
-    pitch = max(nozzle / 2, length / 1024)
-    dimensions = tuple(round(n / pitch) for n in size)
-    rgb = rgb.resize(dimensions, Image.Resampling.LANCZOS)
-    background = Image.new("RGB", dimensions, "white")
-    background.paste(rgb, mask=rgb.getchannel("A"))
-    return background, size, pitch
+    line = float(profile["outer_wall_line_width"])
+    if min(size) < line:
+        raise ValueError("Image is narrower than one line of filament")
+    background = Image.new("RGB", picture.size, "white")
+    background.paste(picture, mask=picture.getchannel("A"))
+    # Round down, because a cell narrower than half a line may not print.
+    cells, line_width = to_grid(np.asarray(background), tuple(int(n / line * LINE + 1e-9) for n in size))
+    return Image.fromarray(cells), line_width, size, profile
 
 
-def _choose(image, library, settings, quality, pitch, nozzle):
+def _choose(image, drawn, library, settings, quality):
     # Use a small sample to identify promising sequences. Compare the best
     # candidates again after assigning heights to every pixel at print scale.
     colors, refine, count = {"fast": (12, 4, 2), "standard": (24, 12, 4), "high": (36, 24, 8)}[quality]
@@ -62,17 +64,31 @@ def _choose(image, library, settings, quality, pitch, nozzle):
         for i in range(0, len(labels), 2048):
             a, b = np.broadcast_arrays(colours[i:i+2048, None, :], lab[None, :, :])
             levels[i:i+2048] = deltaE_ciede2000(a, b).argmin(axis=1)
-        height = levels[inverse]
-        # Remove raised islands thinner than a line of filament, so an
-        # isolated speck cannot introduce a whole extra layer or swap.
-        if pitch < nozzle:
-            height = grey_opening(height, size=2, mode="nearest")
+        height, adjusted = printable(levels[inverse], drawn)
         actual = trimmed(candidate, int(height.max()) + 1)
         error = float(deltaE_ciede2000(target, lab[height]).mean())
         score = error + settings.swap_penalty * (len(actual.runs) - 1)
         if best is None or score < best[0]:
-            best = score, actual, height, table[height], error
+            best = score, actual, height, adjusted, table[height], error
     return (*best[1:], len(candidates))
+
+
+def _thin_features(adjusted, line_width, size, profile, printer):
+    """How the print differs from the picture, and the size that would print its thin lines as drawn."""
+    changed = adjusted["changed"]
+    report = {"changed_percent": round(100 * float(changed.mean()), 2), "bridged": adjusted["bridged"],
+              "lengthened": adjusted["lengthened"]}
+    beside = cv2.dilate(changed.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    thin = (line_width > 0) & (line_width < LINE) & beside
+    _, label, box, _ = cv2.connectedComponentsWithStats(thin.astype(np.uint8), connectivity=8)
+    line = box[:, [cv2.CC_STAT_WIDTH, cv2.CC_STAT_HEIGHT]].max(1) >= 2 * LENGTH  # not the end of a wide line
+    line[0] = False
+    thin = line[label]
+    if thin.any():
+        needed = math.ceil(max(size) * LINE / float(np.percentile(line_width[thin], 25)) / 10) * 10
+        if not misfit(profile, printer, tuple(needed * s / max(size) for s in size)):
+            report["as_drawn_from_mm"] = needed
+    return report
 
 
 def plan(image: Path, output: Path, params: dict) -> dict:
@@ -86,22 +102,12 @@ def plan(image: Path, output: Path, params: dict) -> dict:
     colors = params["max_colors"]
     settings = PlanSettings(params["max_layers"], params["layer_height"], colors,
                             params.get("max_swaps", max(3, colors - 1)))
-    image, size, pitch = _artwork(image, params["size_mm"], nozzle, printer, material, settings,
-                                  params.get("temperature_key", "textured_plate_temp"))
-    original = image
-    while True:
-        winner, height, preview, error, count = _choose(image, library, settings, params["quality"], pitch, nozzle)
-        vertices, triangles = square_steps(settings.first_layer_mm + settings.layer_mm * height, size)
-        # Layout inspection reads 64 MiB of model XML. Bound each serialized
-        # vertex and triangle and leave room for the model and relationships.
-        mesh_bytes = len(vertices) * 64 + len(triangles) * 56
-        budget = 63 * 1024**2
-        if mesh_bytes <= budget:
-            break
-        del vertices, triangles
-        scale = min(0.9, (budget / mesh_bytes) ** 0.5)
-        image = original.resize(tuple(max(1, int(n * scale)) for n in image.size), Image.Resampling.BOX)
-        pitch = max(size) / max(image.size)
+    image, line_width, size, profile = _artwork(image, params["size_mm"], nozzle, printer, material, settings,
+                                                params.get("temperature_key", "textured_plate_temp"))
+    winner, height, adjusted, preview, error, count = _choose(image, line_width > 0, library, settings,
+                                                              params["quality"])
+    vertices, triangles = square_steps(height, settings.first_layer_mm + settings.layer_mm * np.arange(height.max() + 1),
+                                       size)
     start = library[winner.runs[0][0]].name
     swaps = []
     layer = 0
@@ -112,7 +118,8 @@ def plan(image: Path, output: Path, params: dict) -> dict:
     mesh = PrintPlan(vertices, triangles, settings.first_layer_mm, settings.layer_mm, start, tuple(swaps))
     spools = {f["name"]: f | {"color": spool.hex_color} for f, spool in zip(params["filaments"], library)}
     report = write_3mf(mesh, spools, output / "model.3mf", printer, nozzle, material, plate)
-    report.update(resolution_px=list(image.size), reduced_for_layout=image.size != original.size,
+    report.update(resolution_px=list(image.size),
+                  thin_features=_thin_features(adjusted, line_width, size, profile, printer),
                   layers=layer, candidates=count, predicted_mean_delta_e_2000=round(error, 3))
     report.update(colour_report, outside_measured_conditions=outside_measured_conditions(
         winner.runs, library, settings.thickness(), nozzle))

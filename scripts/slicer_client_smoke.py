@@ -8,6 +8,7 @@ import struct
 import time
 import uuid
 import zipfile
+import zlib
 
 
 def verify_camera_replay(actual, expected):
@@ -38,6 +39,23 @@ def check_image_to_3d(call, project):
     if (not plan["filament_profile"].startswith("Bambu PETG HF ")
             or {s["color"]: s["mapping_id"] for s in plan["slots"].values()} != trays):
         raise ValueError("The PETG loading guide does not match the supplied trays")
+    # A strip over a thousand cells long keeps the whole grid: two cells for
+    # each line of filament, 0.22 mm and 0.42 mm wide.
+    for nozzle, size, cells in ((0.2, 115, [1045, 18]), (0.4, 219, [1042, 18])):
+        plan = check_picture(call, project, f"strip-{nozzle}", striped_strip(*cells),
+            [{"name": "Black"}, {"name": "White"}], nozzle_diameter=nozzle, size_mm=size, max_swaps=1, max_layers=10)
+        if plan["resolution_px"] != cells:
+            raise ValueError(f"The {nozzle} mm strip was planned at {plan['resolution_px']} cells, not {cells}")
+
+
+def striped_strip(width, height):
+    """A PNG of black and white stripes, each up to 64 pixels wide."""
+    row = b"\0" + bytes(255 * (x // 64 % 2) for x in range(width))
+    chunks = ((b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)),
+              (b"IDAT", zlib.compress(row * height)), (b"IEND", b""))
+    return base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"".join(
+        struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        for kind, data in chunks)).decode("ascii")
 
 
 def check_picture(call, project, name, png, filaments, **settings):

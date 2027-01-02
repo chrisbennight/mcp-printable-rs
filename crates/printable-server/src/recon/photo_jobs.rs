@@ -675,7 +675,8 @@ impl ReconWorker {
                     &input,
                     snapshot,
                     false,
-                    crate::limits::limits().photo_bytes,
+                    // Each kind of job limits its own input.
+                    u64::MAX,
                 )?;
                 self.photo_jobs.persist(&record)?;
                 self.workspace.write_reserved_artifact(

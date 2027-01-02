@@ -1195,6 +1195,7 @@ impl SliceWorker {
                     .as_ref()
                     .map(|layout| layout.intended_interfaces.clone())
                     .unwrap_or_default(),
+                timeout_seconds: params.timeout_seconds,
                 ..Default::default()
             };
             let inspected = tokio::select! {
@@ -1370,7 +1371,10 @@ impl SliceWorker {
         std::fs::create_dir(&final_staging)?;
         let native_package = output.join("model.gcode.3mf");
         let native_package_sha256 = hash_file(&native_package)?;
-        let final_options = layout::InspectOptions::default();
+        let final_options = layout::InspectOptions {
+            timeout_seconds: params.timeout_seconds,
+            ..Default::default()
+        };
         let exported = tokio::select! {
             _ = cancel.cancelled() => return Err(slice_error("final layout inspection cancelled")),
             result = layout::run_worker(self,&native_package,&final_staging,&final_options,None) => result,
@@ -1409,7 +1413,7 @@ impl SliceWorker {
             .expect("comparison findings");
         let final_layout = json!({"state":preservation["state"],"findings":final_findings,
             "findings_count":final_findings.len(),
-            "unresolved":preservation["unresolved"],"authored_feature_preservation":preservation["authored_feature_preservation"],
+            "unresolved":preservation["unresolved"],"error":exported["error"],"authored_feature_preservation":preservation["authored_feature_preservation"],
             "material_assignment_preservation":preservation["material_assignment_preservation"],
             "report_artifact":final_artifact,"report_sha256":provenance::digest(&bytes),
             "native_package_sha256":native_package_sha256});
@@ -1749,6 +1753,7 @@ async fn native_failure(
     status: std::process::ExitStatus,
     active: &Mutex<Option<Active>>,
 ) -> ToolError {
+    use std::os::unix::process::ExitStatusExt;
     let result = tokio::fs::read(output.join("result.json"))
         .await
         .and_then(|bytes| Ok(serde_json::from_slice::<Value>(&bytes)?));
@@ -1787,6 +1792,15 @@ async fn native_failure(
         ),
         Some((code, _, _)) => {
             format!("OrcaSlicer refused the slice with return code {code}; inspect build-log.json")
+        }
+        // Only the kernel sends this signal to a slice that was not cancelled.
+        // The launcher reports it as an exit status of 128 plus the signal.
+        None if status.signal() == Some(libc::SIGKILL)
+            || status.code() == Some(128 + libc::SIGKILL) =>
+        {
+            format!(
+                "OrcaSlicer was stopped because the slicer ran out of memory. Raise PRINTABLE_SLICER_MEMORY, or print a smaller or simpler model ({status}; {unread}); inspect build-log.json"
+            )
         }
         None => format!(
             "OrcaSlicer exited without reporting a failure ({status}; {unread}), which usually means it crashed; inspect build-log.json"
