@@ -5515,6 +5515,8 @@ fn run_geometry_worker_process(
     parse_geometry_worker_output(status, &output)
 }
 
+const GEOMETRY_WORKER_STOPPED: &str = "geometry worker ran out of memory or stopped unexpectedly; PRINTABLE_GEOMETRY_WORKER_MEMORY_MIB sets its memory";
+
 pub(crate) fn parse_geometry_worker_output(
     status: std::process::ExitStatus,
     stdout: &[u8],
@@ -5523,7 +5525,7 @@ pub(crate) fn parse_geometry_worker_output(
         geometry_worker_error(
             "geometry_resource_limit",
             format!(
-                "geometry worker exceeded its memory budget or terminated unexpectedly ({status}); its error output is in this server's log"
+                "{GEOMETRY_WORKER_STOPPED} ({status}); its error output is in this server's log"
             ),
         )
     };

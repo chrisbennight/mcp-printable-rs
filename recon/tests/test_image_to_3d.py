@@ -9,11 +9,18 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from zipfile import ZipFile
 
+import cv2
 import numpy as np
 from PIL import Image
 
+from image_to_3d import _thin_features
+from image_to_3d.detail import printable
+from image_to_3d.export import _print_settings
 from image_to_3d.filaments import outside_measured_conditions, resolve
+from image_to_3d.grid import to_grid
+from image_to_3d.mesh import square_steps
 from image_to_3d.picker import Spool, StackModel
+from image_to_3d.verification import verify
 from run_image_to_3d import check_package
 
 
@@ -95,7 +102,168 @@ class Filaments(unittest.TestCase):
         self.assertEqual(outside_measured_conditions(((0, 12),), mine, thickness, 0.4), [])
 
 
+def sliced(plan, settings, bed):
+    """G-code for a plan, with a feature name only where the slicer starts a new feature."""
+    def select(slot):
+        return [f"M620 S{slot - 1}A", f"T{slot - 1}", f"M621 S{slot - 1}A"]
+
+    config = {"printer_settings_id": plan["printer_profile"], "print_settings_id": plan["process_profile"],
+              "curr_bed_type": plan["build_plate"], "filament_colour": ";".join(plan["colors"]),
+              "filament_type": ";".join([plan["material"]] * len(plan["colors"])),
+              "filament_settings_id": ";".join([plan["filament_profile"]] * len(plan["colors"])),
+              "filament_map": ",".join(settings["filament_map"]), "nozzle_diameter": plan["nozzle_mm"],
+              "layer_height": plan["layer_mm"], **plan["process_overrides"]}
+    for key in ("nozzle_temperature", plan["temperature_key"]):
+        for key in (key, key + "_initial_layer"):
+            config[key] = ",".join([settings[key][0]] * len(plan["colors"]))
+    text = ["M83", *select(plan["start_slot"])]
+    offset = map(float, settings["extruder_offset"][0].split("x"))
+    ends = [[(b - s) / 2 + 0.2 - o, (b + s) / 2 - 0.2 - o] for b, s, o in zip(bed, plan["size_mm"], offset)]
+    swaps = {swap["top_z_mm"]: swap["slot"] for swap in plan["swaps"]}
+    for layer in range(plan["layers"]):
+        top = round(plan["first_layer_mm"] + layer * plan["layer_mm"], 6)
+        suffix = "" if layer else "_initial_layer"
+        text += [f"; Z_HEIGHT: {top}", f"; LAYER_HEIGHT: {plan['layer_mm'] if layer else plan['first_layer_mm']}",
+                 f"M140 S{settings[plan['temperature_key'] + suffix][0]}",
+                 f"M104 S{settings['nozzle_temperature' + suffix][0]}"]
+        text += select(swaps[top]) if top in swaps else []
+        text += [f"G1 X{ends[0][0]} Y{ends[1][0]} Z{top}"] + ["; FEATURE: Outer wall"] * (not layer)
+        text += [f"G1 X{ends[0][1]} Y{ends[1][1]} E1"]
+    return "\n".join(text + [f"; {key} = {value}" for key, value in config.items()]) + "\n"
+
+
+def lines(size, gap, angle, width=1):
+    picture = np.zeros((size, size), np.uint8)
+    along = np.array([np.cos(np.radians(angle)), np.sin(np.radians(angle))])
+    for offset in range(-size, size, gap):
+        middle = size / 2 + offset * np.array([-along[1], along[0]])
+        ends = [np.round(middle + reach * along).astype(int).tolist() for reach in (-0.4 * size, 0.4 * size)]
+        cv2.line(picture, *ends, 1, width)
+    return picture
+
+
+class Detail(unittest.TestCase):
+    def check_printable(self, height, drawn=True):
+        """Every raised part is made of 2 x 2 squares and meets others along an edge. A drawn one is two lines long."""
+        for level in range(1, height.max() + 1):
+            part = (height >= level).astype(np.uint8)
+            square = np.ones((2, 2), np.uint8)
+            kept = cv2.dilate(cv2.erode(part, square, borderValue=0), square, anchor=(0, 0))
+            np.testing.assert_array_equal(kept, part)
+            _, label, box, _ = cv2.connectedComponentsWithStats(part, connectivity=4)
+            if drawn:
+                self.assertTrue(((box[:, 2:4].min(1) > 2) | (box[:, 2:4].max(1) >= 4)).all())
+            a, b, c, d = part[:-1, :-1], part[:-1, 1:], part[1:, :-1], part[1:, 1:]
+            self.assertFalse(((a & d & ~(b | c)) | (b & c & ~(a | d))).any())
+
+    def test_any_height_map_becomes_printable(self):
+        random = np.random.default_rng(0)
+        for levels in (2, 3, 9):
+            noise = random.integers(0, levels, (60, 80))
+            for drawn in (True, False):
+                self.check_printable(printable(noise, np.full(noise.shape, drawn))[0], drawn)
+
+    def test_thin_lines_stay_connected_at_any_angle(self):
+        for angle in range(0, 180, 5):
+            for gap in (100, 8, 4):
+                with self.subTest(angle=angle, gap=gap):
+                    drawn = lines(100, gap, angle)
+                    pieces = cv2.connectedComponents(drawn)[0]
+                    raised = printable(3 * drawn.astype(int), np.ones(drawn.shape, bool))[0]
+                    self.assertLess(((drawn > 0) & (raised < 3)).sum(), 0.01 * drawn.sum() + 1)
+                    self.assertLessEqual(cv2.connectedComponents((raised == 3).astype(np.uint8), connectivity=4)[0], pieces)
+                    recessed = printable(3 - 3 * drawn.astype(int), np.ones(drawn.shape, bool))[0]
+                    self.assertLess((recessed[drawn > 0] > 0).sum(), 0.01 * drawn.sum())
+
+    def test_a_line_widens_between_broad_parts_when_the_gaps_still_print(self):
+        for gap in (2, 3, 6):
+            height = np.ones((40, 2 * gap + 25), np.uint8)
+            height[:, 12:12 + gap] = height[:, 13 + gap:13 + 2 * gap] = 0
+            result = printable(height, np.ones(height.shape, bool))[0]
+            self.check_printable(result)
+            np.testing.assert_array_equal(result[:, 12 + gap], 1)
+            self.assertEqual(int(result[20, 12:13 + 2 * gap].sum()), 2)
+
+    def test_loose_pieces_are_bridged_or_lengthened(self):
+        height = np.zeros((40, 40), int)
+        height[10:12, 10:12] = height[10:12, 13:30] = 2  # a dot beside a bar
+        height[30, 30] = 2  # a dot alone
+        result, adjusted = printable(height, np.ones(height.shape, bool))
+        self.check_printable(result)
+        np.testing.assert_array_equal(result[height == 2], 2)
+        self.assertEqual((adjusted["bridged"], adjusted["lengthened"]), (1, 1))
+        height = np.zeros((20, 20), np.uint8)
+        height[5:7, 7:10] = height[5:7, 11:15] = 1  # one cell apart
+        result, adjusted = printable(height, np.ones(height.shape, bool))
+        self.assertEqual(result[5:7, 7:15].min(), 1)
+        self.assertEqual((adjusted["bridged"], adjusted["lengthened"]), (1, 0))
+
+    def test_photograph_noise_is_not_widened(self):
+        noise = np.rint(np.random.default_rng(0).normal(3, 0.3, (300, 300))).astype(int)
+        self.assertGreater((noise > 3).sum(), 4000)
+        self.assertLess((printable(noise, np.zeros(noise.shape, bool))[0] > 3).sum(), 10)
+
+    def test_hard_edges_and_lone_lines_keep_their_two_colours(self):
+        picture = np.full((700, 700, 3), (250, 240, 20), np.uint8)
+        ink = (20, 30, 90)
+        cv2.rectangle(picture, (100, 100), (400, 300), ink, -1)
+        cv2.line(picture, (40, 400), (660, 600), ink, 2)
+        for size in (97, 300):
+            cells, width = to_grid(picture, (size, size))
+            self.assertEqual({tuple(c) for c in cells.reshape(-1, 3).tolist()}, {(250, 240, 20), ink})
+            self.assertTrue((width > 0).any())
+            self.assertEqual(cv2.connectedComponents((cells[..., 0] < 128).astype(np.uint8))[0], 3)
+
+    def test_an_outline_between_two_colours_keeps_its_own(self):
+        picture = np.full((80, 160, 3), (255, 220, 0), np.uint8)
+        picture[:, 80:] = (0, 60, 200)
+        picture[:, 80:84] = 0  # one cell wide
+        for scale in (1, 4):
+            cells, width = to_grid(picture[::4 // scale, ::4 // scale], (40, 20))
+            np.testing.assert_array_equal(cells[:, 20], 0)
+            np.testing.assert_array_equal(cells[:, [19, 21]], [[(255, 220, 0), (0, 60, 200)]] * 20)
+
+    def test_strokes_too_dense_for_the_nozzle_keep_in_between_tones(self):
+        picture = np.full((400, 400, 3), 255, np.uint8)
+        picture[100:300, 100:300:12] = picture[100:300, 101:300:12] = 0  # a stroke every 1.2 cells
+        picture[100:300, 102:300:12] = 0
+        cells, _ = to_grid(picture, (40, 40))
+        self.assertTrue(((cells[12:28, 12:28] > 60) & (cells[12:28, 12:28] < 250)).mean() > 0.6)
+
+    def test_photographs_are_averaged(self):
+        x = np.linspace(0, 255, 600)
+        picture = np.stack(np.broadcast_arrays(x[None], x[:, None], 128), -1).astype(np.uint8)
+        cells, width = to_grid(picture, (150, 150))
+        self.assertFalse(width.any())
+        self.assertLess(np.abs(cells[75, :, 0] - (np.arange(150) + 0.5) * 255 / 150).max(), 2)
+
+    def test_mesh_is_closed_and_fills_the_steps(self):
+        random = np.random.default_rng(0)
+        for rows, cols in ((3, 50), (40, 30)):
+            levels = printable(random.integers(0, 6, (rows, cols)), np.zeros((rows, cols), bool))[0]
+            tops = 0.16 + 0.08 * np.arange(levels.max() + 1)
+            vertices, triangles = square_steps(levels, tops, (cols * 0.21, rows * 0.21))
+            edges = np.concatenate([triangles[:, [0, 1]], triangles[:, [1, 2]], triangles[:, [2, 0]]])
+            _, count = np.unique(edges, axis=0, return_counts=True)
+            self.assertTrue((count == 1).all())
+            _, count = np.unique(np.sort(edges), axis=0, return_counts=True)
+            self.assertTrue((count == 2).all())
+            a, b, c = (vertices[triangles[:, i]] for i in range(3))
+            self.assertGreater(np.linalg.norm(np.cross(b - a, c - a), axis=1).min(), 1e-6)
+            self.assertAlmostEqual(float((a * np.cross(b, c)).sum() / 6), float(tops[levels].sum() * 0.21**2), 6)
+
+
 class ImageTo3D(unittest.TestCase):
+    def test_suggested_size_fits_what_the_nozzle_reaches(self):
+        line_width = np.zeros((40, 40))
+        line_width[20, 5:35] = 1  # half a printed line, so twice the size is needed
+        adjusted = {"changed": line_width > 0, "bridged": 0, "lengthened": 0}
+        # The H2D's right nozzle reaches 300 mm of centred width and 320 mm of depth.
+        for size, suggested in (((150, 90), 300), ((160, 90), None), ((90, 160), 320), ((90, 170), None)):
+            profile, _ = _print_settings("H2D", 0.4, "PLA", ["#808080"], 0.08, 0.16, size)
+            report = _thin_features(adjusted, line_width, size, profile, "H2D")
+            self.assertEqual(report.get("as_drawn_from_mm"), suggested, size)
+
     def test_package_must_contain_the_checked_toolpath(self):
         with tempfile.TemporaryDirectory() as tmp:
             package = Path(tmp) / "model.gcode.3mf"
@@ -147,6 +315,8 @@ class ImageTo3D(unittest.TestCase):
             with Image.open(directory / "preview.png") as preview:
                 self.assertLess(preview.getpixel((0, 0))[0], preview.getpixel((preview.width - 1, 0))[0])
             with ZipFile(directory / "model.3mf") as archive:
+                # Written as ZIP64, which a model of more than 2 GiB needs.
+                self.assertEqual(archive.getinfo("3D/Objects/object_1.model").extract_version, 45)
                 settings = json.loads(archive.read("Metadata/project_settings.config"))
                 self.assertEqual(settings["filament_colour"], result["colors"])
                 self.assertEqual(settings["filament_type"], ["PLA"] * 3)
@@ -154,3 +324,10 @@ class ImageTo3D(unittest.TestCase):
                 change, = root.findall("plate/layer")
                 self.assertEqual(float(change.attrib["top_z"]), report["swaps"][0]["top_z_mm"])
                 self.assertEqual(int(change.attrib["extruder"]), report["swaps"][0]["slot"])
+            self.assertEqual(report["resolution_px"], [95, 47])
+            self.assertEqual(report["thin_features"], {"changed_percent": 0.0, "bridged": 0, "lengthened": 0})
+            # The slicer does not repeat a feature's name on the next layer.
+            gcode = directory / "plate_1.gcode"
+            gcode.write_text(sliced(report, settings, (256, 256)))
+            self.assertEqual(verify(directory / "model.3mf", gcode, report),
+                             {"ok": True, "layers": report["layers"], "filament_changes": 1})

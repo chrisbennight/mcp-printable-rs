@@ -3,20 +3,21 @@
 
 use std::{
     collections::BTreeSet,
-    io::Read,
+    io::{BufWriter, Read, Write},
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use printable_geom::{
-    AssemblyOptions, AssemblyRelation, analyze_assembly,
+    AssemblyOptions, AssemblyRelation, TriangleMesh, analyze_assembly,
     limit::WorkLimit,
     plate::{canonical_triangles, model_footprint},
 };
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer as _};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
 use crate::error::ToolError;
 
@@ -62,7 +63,7 @@ impl super::SliceWorker {
                 "source layout inspection requires a 3MF project".into(),
             ));
         }
-        let budget = Duration::from_secs(params.options.timeout_seconds + 5);
+        let budget = params.options.deadline();
         let limit = super::processing::ProcessingLimit {
             deadline: Instant::now() + budget,
             cancellation: tokio_util::sync::CancellationToken::new(),
@@ -215,20 +216,11 @@ pub(super) async fn run_worker(
                 "geometry worker did not confirm its layout report".into(),
             ));
         }
-        let mut report = tokio::fs::File::open(&report_path).await?;
-        let mut bytes = Vec::new();
-        (&mut report)
-            .take(64 * 1024 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .await?;
-        if bytes.len() > 64 * 1024 * 1024 {
-            return Err(ToolError::Validation(
-                "layout report exceeded its byte budget".into(),
-            ));
-        }
-        Ok(serde_json::from_slice(&bytes)?)
+        Ok(serde_json::from_slice(
+            &tokio::fs::read(&report_path).await?,
+        )?)
     };
-    tokio::time::timeout(Duration::from_secs(options.timeout_seconds + 5), work)
+    tokio::time::timeout(options.deadline(), work)
         .await
         .map_err(|_| {
             ToolError::Validation(
@@ -250,7 +242,9 @@ pub struct IntendedInterface {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct InspectOptions {
-    pub max_xml_bytes: u64,
+    /// Most XML to read. By default, the geometry worker's memory is the limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_xml_bytes: Option<u64>,
     pub max_mesh_instances: usize,
     pub max_pairs: usize,
     pub timeout_seconds: u64,
@@ -262,7 +256,7 @@ pub struct InspectOptions {
 impl Default for InspectOptions {
     fn default() -> Self {
         Self {
-            max_xml_bytes: 64 * 1024 * 1024,
+            max_xml_bytes: None,
             max_mesh_instances: 512,
             max_pairs: 4096,
             timeout_seconds: 30,
@@ -273,16 +267,22 @@ impl Default for InspectOptions {
 }
 
 impl InspectOptions {
+    /// The time allowed, and a little longer for the worker to report that it ran out.
+    fn deadline(&self) -> Duration {
+        Duration::from_secs(self.timeout_seconds.saturating_add(5))
+    }
+
     pub fn validate(&self) -> Result<(), ToolError> {
-        if !(1..=256 * 1024 * 1024).contains(&self.max_xml_bytes)
+        if self.max_xml_bytes == Some(0)
             || !(1..=2048).contains(&self.max_mesh_instances)
             || !(1..=100_000).contains(&self.max_pairs)
-            || !(1..=300).contains(&self.timeout_seconds)
+            || self.timeout_seconds == 0
+            || Instant::now().checked_add(self.deadline()).is_none()
             || !self.minimum_gap_mm.is_finite()
             || !(0. ..=1000.).contains(&self.minimum_gap_mm)
             || self.intended_interfaces.len() > 1024
         {
-            return Err(ToolError::Validation("layout inspection requires bounded positive budgets and a finite gap from zero to 1000 mm".into()));
+            return Err(ToolError::Validation("layout inspection requires positive budgets, at most 2048 instances and 100000 pairs, and a finite gap from zero to 1000 mm".into()));
         }
         let mut pairs = BTreeSet::new();
         for interface in &self.intended_interfaces {
@@ -297,6 +297,29 @@ impl InspectOptions {
         }
         Ok(())
     }
+}
+
+/// SHA-256 of the canonical triangles as JSON, whose text is too large to hold.
+fn geometry_signature(mesh: &TriangleMesh) -> Result<String, ToolError> {
+    struct Hash(Sha256);
+    impl Write for Hash {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut text = BufWriter::new(Hash(Sha256::new()));
+    serde_json::Serializer::new(&mut text).collect_seq(canonical_triangles(mesh)?)?;
+    let hash = text.into_inner().map_err(|error| error.into_error())?;
+    Ok(hash
+        .0
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 /// Entry point for the memory-limited geometry executable. Keep this function
@@ -335,16 +358,13 @@ pub fn inspect_source(path: &Path, options: &InspectOptions) -> Result<Value, To
                 .find(|instance|instance.object_id==Some(item.component.object_id) && instance.instance_id==Some(item.copy))
                 .and_then(|instance|instance.identify_id).filter(|id|*id>0);
             let local = &archive.documents[&mesh.resource.model].objects[&mesh.resource.object_id].mesh;
-            let signature = |mesh| -> Result<String,ToolError> {
-                Ok(crate::provenance::digest(&serde_json::to_vec(&canonical_triangles(mesh)?)?))
-            };
             instances.push(json!({"build_index":mesh.build_index,"copy":mesh.copy,
                 "build_object_id":build[mesh.build_index].component.object_id,
                 "native_plate":plate_for(mesh.build_index),
                 "native_identify_id":identify_id,
                 "resource":mesh.resource,"component_path":mesh.component_path,
                 "object_type":mesh.object_type,"build_transform_3mf":item.component.transform,"resource_transform_3mf":mesh.transform,
-                "local_geometry_sha256":signature(local)?,"world_geometry_sha256":signature(&mesh.mesh)?,
+                "local_geometry_sha256":geometry_signature(local)?,"world_geometry_sha256":geometry_signature(&mesh.mesh)?,
                 "geometry_coordinate_grid_mm":0.0001,"triangles":mesh.mesh.triangles.len(),
                 "property_groups":archive.documents[&mesh.resource.model].objects[&mesh.resource.object_id].property_groups,
                 "property_indices":archive.documents[&mesh.resource.model].objects[&mesh.resource.object_id].property_indices,
@@ -794,7 +814,6 @@ pub(super) fn check_requested_towers(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     fn cubes(offsets: &[f64], component_pair: bool) -> tempfile::NamedTempFile {
         cubes_with_reflection(offsets, component_pair, false)

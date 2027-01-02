@@ -101,12 +101,12 @@ pub(super) fn read(
         ..Default::default()
     };
     if let Some(name) = names.get("metadata/model_settings.config") {
-        let bytes = model_entry(archive, name, remaining, continue_work)?;
+        let bytes = with_entry(archive, name, remaining, read_all)?;
         native = parse(&bytes, continue_work)?;
         native.model_settings_sha256 = Some(crate::provenance::digest(&bytes));
     }
     if let Some(name) = names.get("metadata/project_settings.config") {
-        let bytes = model_entry(archive, name, remaining, continue_work)?;
+        let bytes = with_entry(archive, name, remaining, read_all)?;
         let settings: BTreeMap<String, Value> = serde_json::from_slice(&bytes)
             .map_err(|_| invalid("unreadable native project settings"))?;
         native.project_settings = settings
@@ -116,6 +116,12 @@ pub(super) fn read(
         native.project_settings_sha256 = Some(crate::provenance::digest(&bytes));
     }
     Ok(native)
+}
+
+fn read_all(source: &mut dyn BufRead) -> Result<Vec<u8>, ToolError> {
+    let mut bytes = Vec::new();
+    source.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 fn parse(

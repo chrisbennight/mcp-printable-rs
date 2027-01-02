@@ -64,37 +64,44 @@ def _area(corners: list[str] | None) -> tuple[np.ndarray, np.ndarray] | None:
     return points.min(axis=0), points.max(axis=0)
 
 
-def _print_settings(printer: str, nozzle_mm: float, material: str, colours: list[str],
-                    layer_mm: float, first_layer_mm: float,
-                    size_mm: tuple[float, float]) -> tuple[dict, tuple[float, float]]:
-    """Project settings and bed size, after checking that they suit the plan and the centred print fits."""
-    settings = profiles.load_project_settings(printer, nozzle_mm, material, colours, layer_mm, first_layer_mm)
+def misfit(settings: dict, printer: str, size_mm: tuple[float, float]) -> str | None:
+    """Why a centred print of this size does not fit what the printer can reach; None if it fits."""
     bed = profiles.bed_size_mm(settings)
     if size_mm[0] > bed[0] + SIZE_TOLERANCE_MM or size_mm[1] > bed[1] + SIZE_TOLERANCE_MM:
-        raise ValueError(f"the print is {size_mm[0]:.1f} x {size_mm[1]:.1f} mm, larger than the {printer} bed "
-                         f"({bed[0]:g} x {bed[1]:g} mm)")
+        return (f"the print is {size_mm[0]:.1f} x {size_mm[1]:.1f} mm, larger than the {printer} bed "
+                f"({bed[0]:g} x {bed[1]:g} mm)")
     low = np.array([(b - s) / 2 for b, s in zip(bed, size_mm)])
     high = low + size_mm
     kept_clear = _area(settings.get("bed_exclude_area"))
     if kept_clear and (low < kept_clear[1]).all() and (high > kept_clear[0]).all():
         x, y = kept_clear[1]
-        raise ValueError(f"the print is {size_mm[0]:.1f} x {size_mm[1]:.1f} mm; centred on the {printer} bed it would "
-                         f"cover the corner the printer keeps clear ({x:g} x {y:g} mm). Make the print smaller")
+        return (f"the print is {size_mm[0]:.1f} x {size_mm[1]:.1f} mm; centred on the {printer} bed it would "
+                f"cover the corner the printer keeps clear ({x:g} x {y:g} mm). Make the print smaller")
     # On a printer with two nozzles, each reaches only part of the bed.
     areas = settings.get("extruder_printable_area") or []
     for nozzle in sorted({int(n) for n in settings.get("filament_map") or []}):
         reach = _area(areas[nozzle - 1].split(",")) if nozzle <= len(areas) else None
         if reach and ((low < reach[0] - SIZE_TOLERANCE_MM).any() or (high > reach[1] + SIZE_TOLERANCE_MM).any()):
             x0, y0, x1, y1 = (*reach[0], *reach[1])
-            raise ValueError(f"the print is {size_mm[0]:.1f} x {size_mm[1]:.1f} mm; centred on the {printer} bed it "
-                             f"leaves the part its nozzle reaches (x {x0:g} to {x1:g} mm, y {y0:g} to {y1:g} mm). "
-                             "Make the print smaller")
+            return (f"the print is {size_mm[0]:.1f} x {size_mm[1]:.1f} mm; centred on the {printer} bed it "
+                    f"leaves the part its nozzle reaches (x {x0:g} to {x1:g} mm, y {y0:g} to {y1:g} mm). "
+                    "Make the print smaller")
+    return None
+
+
+def _print_settings(printer: str, nozzle_mm: float, material: str, colours: list[str],
+                    layer_mm: float, first_layer_mm: float,
+                    size_mm: tuple[float, float]) -> tuple[dict, tuple[float, float]]:
+    """Project settings and bed size, after checking that they suit the plan and the centred print fits."""
+    settings = profiles.load_project_settings(printer, nozzle_mm, material, colours, layer_mm, first_layer_mm)
+    if problem := misfit(settings, printer, size_mm):
+        raise ValueError(problem)
     for key, value in (("layer_height", layer_mm), ("initial_layer_print_height", first_layer_mm)):
         if abs(float(settings[key]) - value) > 1e-6:
             raise ValueError(f"the {printer} settings have {key} {settings[key]}, but the plan needs {value}")
     if len(settings["filament_colour"]) != len(colours):
         raise ValueError(f"the {printer} settings list {len(settings['filament_colour'])} filaments, not {len(colours)}")
-    return settings, bed
+    return settings, profiles.bed_size_mm(settings)
 
 
 def _xml(root: ET.Element) -> bytes:
@@ -115,7 +122,8 @@ def _write_mesh(zf: zipfile.ZipFile, vertices: np.ndarray, triangles: np.ndarray
     """Stream numeric mesh data instead of keeping millions of XML nodes."""
     import io
 
-    with zf.open(OBJECT_PATH.lstrip("/"), "w") as raw, io.BufferedWriter(raw) as stream:
+    # The size is unknown until the end, so allow for more than 2 GiB from the start.
+    with zf.open(OBJECT_PATH.lstrip("/"), "w", force_zip64=True) as raw, io.BufferedWriter(raw) as stream:
         stream.write((
             f'<model xmlns="{CORE_NS}" xmlns:p="{PROD_NS}" xmlns:BambuStudio="{BAMBU_NS}" '
             f'unit="millimeter" xml:lang="en-US" requiredextensions="p">'
