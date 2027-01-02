@@ -86,6 +86,19 @@ class ProcessTests(unittest.TestCase):
                 kill.assert_called_once_with(child.pid, signal.SIGKILL)
                 self.assertEqual(child.returncode, 0)
 
+    def test_a_failed_child_states_its_output(self):
+        child = Child()
+        child.returncode = 1
+
+        def launch(_command, **kwargs):
+            kwargs["stdout"].write(b"Error: cannot read model.blend")
+            kwargs["stdout"].flush()
+            return child
+
+        with patch("printable_bridge.project_process.subprocess.Popen", side_effect=launch):
+            with self.assertRaisesRegex(ProjectPackingError, "exit code 1.*cannot read model.blend"):
+                self.invoke()
+
     def test_failed_child_or_missing_metadata_cannot_claim_completion(self):
         module = "printable_bridge.project_process"
         for code in (1, 0):

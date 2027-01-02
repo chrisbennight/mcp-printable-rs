@@ -775,9 +775,11 @@ impl ServerHandler for PrintableServer {
                     action == Some("prepare_download") && draft::supports(&ctx.meta, "download");
                 if action == Some("prepare_upload") && draft::supports(&ctx.meta, "upload") {
                     if args.len() != 2 {
-                        return Err(draft::invalid());
+                        return Err(draft::invalid("only `action` and `params` are accepted"));
                     }
-                    let body = args.get_mut("params").ok_or_else(draft::invalid)?;
+                    let body = args
+                        .get_mut("params")
+                        .ok_or_else(|| draft::invalid("`params` is missing"))?;
                     let file = draft::Upload::parse(owner, body)?;
                     if let Some(state) = params.request_state.take() {
                         let reference = file.resume(&state)?;
@@ -785,7 +787,7 @@ impl ServerHandler for PrintableServer {
                             .settings
                             .s3
                             .as_ref()
-                            .ok_or_else(draft::invalid)?
+                            .ok_or_else(|| draft::invalid("file storage is not configured"))?
                             .for_subject(owner);
                         if let Err(error) = storage.confirm(&reference).await {
                             return Ok(error_result(&params.name, &error).into());
@@ -800,7 +802,9 @@ impl ServerHandler for PrintableServer {
                 }
             }
             if params.request_state.is_some() {
-                return Err(draft::invalid());
+                return Err(draft::invalid(
+                    "a request state is only accepted when a file upload continues",
+                ));
             }
             // Estimate expiry conservatively from before signing.
             let started = std::time::SystemTime::now();

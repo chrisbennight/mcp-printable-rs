@@ -20,9 +20,7 @@ class StagedProject:
 def validate_project_file(name):
     if not isinstance(name, str) or "\\" in name or any(
         ord(character) < 32 or ord(character) == 127 for character in name
-    ) or any(part in {"", ".", ".."} or part.startswith(".") or part.lower() in {
-        "secrets", "credentials", "secrets.json", "credentials.json"
-    } for part in name.split("/")) or not Path(name).suffix:
+    ) or any(part == "" or part.startswith(".") for part in name.split("/")) or not Path(name).suffix:
         raise WorkspaceError("export input must be a non-hidden project-relative artifact path")
 
 

@@ -52,8 +52,8 @@ fn upload_schema() -> Value {
             "digest":{"type":"object","required":["algorithm","value"],"properties":{"algorithm":{"const":"sha-256"},"value":{"type":"string"}}}}}}})
 }
 
-pub fn invalid() -> ErrorData {
-    ErrorData::invalid_params("Invalid file or expired upload state", None)
+pub fn invalid(cause: impl std::fmt::Display) -> ErrorData {
+    ErrorData::invalid_params(format!("Invalid file or upload state: {cause}"), None)
 }
 
 fn metadata(data: Value) -> MetaObject {
@@ -102,32 +102,42 @@ impl Upload {
         let id = file["id"]
             .as_str()
             .filter(|s| (1..=128).contains(&s.chars().count()))
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid("`file.id` must be text of 1 to 128 characters"))?;
         let size = file["size"]
             .as_f64()
             .filter(|n| n.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(n))
-            .ok_or_else(invalid)? as u64;
+            .ok_or_else(|| invalid("`file.size` must be a whole number of bytes"))?
+            as u64;
         let digest = &file["digest"];
         let hash = URL_SAFE_NO_PAD
-            .decode(digest["value"].as_str().ok_or_else(invalid)?)
-            .map_err(|_| invalid())?;
-        if hash.len() != 32
-            || digest["algorithm"] != "sha-256"
-            || args.as_object().map(|o| o.len()) != Some(1)
+            .decode(
+                digest["value"]
+                    .as_str()
+                    .ok_or_else(|| invalid("`file.digest.value` must be text"))?,
+            )
+            .map_err(|error| invalid(format!("`file.digest.value` is not base64url: {error}")))?;
+        if hash.len() != 32 || digest["algorithm"] != "sha-256" {
+            return Err(invalid(
+                "`file.digest` must be a sha-256 digest of 32 bytes",
+            ));
+        }
+        if args.as_object().map(|o| o.len()) != Some(1)
             || file.as_object().map(|o| o.len()) != Some(5)
         {
-            return Err(invalid());
+            return Err(invalid(
+                "only `file` with `id`, `name`, `mimeType`, `size` and `digest` is accepted",
+            ));
         }
         let mut normalized = args.clone();
         normalized["file"]["size"] = json!(size);
         normalized.sort_all_objects();
         let binding =
-            serde_json::to_vec(&(owner, "prepare_upload", normalized)).map_err(|_| invalid())?;
+            serde_json::to_vec(&(owner, "prepare_upload", normalized)).map_err(invalid)?;
         let sha256: String = hash.iter().map(|b| format!("{b:02x}")).collect();
         let mime = file["mimeType"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid("`file.mimeType` must be text"))?;
         Ok(Self {
             id: id.into(),
             binding,
@@ -136,9 +146,7 @@ impl Upload {
     }
 
     pub fn resume(&self, state: &str) -> Result<Value, ErrorData> {
-        CODEC
-            .open_json_with(state, &self.binding)
-            .map_err(|_| invalid())
+        CODEC.open_json_with(state, &self.binding).map_err(invalid)
     }
 
     pub fn begin(&self, value: &Value, started: SystemTime) -> Result<CallToolResponse, ErrorData> {
@@ -149,7 +157,7 @@ impl Upload {
             .ttl(Duration::from_secs(3900));
         let state = CODEC
             .seal_json_with(&value["file"], &options)
-            .map_err(|_| invalid())?;
+            .map_err(invalid)?;
         Ok(InputRequiredResult::from_request_state(state)
             .with_meta(metadata(json!({"uploads":[put]})))
             .into())

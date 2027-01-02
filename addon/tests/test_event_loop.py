@@ -7,10 +7,12 @@ import unittest
 from unittest.mock import Mock, patch
 
 from printable_bridge.config import ConfigError, blender_mode
+from printable_bridge.handlers import HandlerError
 from printable_bridge.lifecycle import RequestPhase, WorkItem
 from printable_bridge.runtime import BridgeRuntime
 from printable_bridge.supervisor import main as supervisor_main
 from printable_bridge.watchdog import NoopExecutionWatchdog
+from printable_bridge.workspace import WorkspaceError
 from tests.test_bridge import config, request
 
 
@@ -51,6 +53,20 @@ class EventLoopTests(unittest.TestCase):
             "Blender command failed: RuntimeError: no mesh data",
         )
         self.assertIn("Traceback", logs.output[0])
+
+    def test_a_reply_states_the_causes_of_an_error_once(self) -> None:
+        outer = HandlerError("render watchdog is unavailable")
+        outer.__cause__ = WorkspaceError("cannot notify: disk is full")
+        outer.__cause__.__cause__ = OSError("disk is full")
+        item = WorkItem.with_budget(request(), 1.0)
+        self.runtime._work_queue.put_nowait(item)
+        self.runtime._handlers.dispatch.side_effect = outer
+        self.runtime._handlers.scene_state = {}
+        self.runtime._ui_tick()
+        self.assertEqual(
+            item.await_response()["error"],
+            "render watchdog is unavailable: WorkspaceError: cannot notify: disk is full",
+        )
 
     def test_idle_tick_never_waits_and_stalled_ui_is_unhealthy(self) -> None:
         self.runtime._pump_wakeup = Mock()

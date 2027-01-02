@@ -106,11 +106,9 @@ impl AuthenticatorSecret {
                 .collect::<String>(),
         );
         let invalid = LibraryError::InvalidConfiguration("authenticator secret".into());
-        let decoded = Zeroizing::new(
-            BASE32_NOPAD
-                .decode(normalized.as_bytes())
-                .map_err(|_| invalid.clone())?,
-        );
+        let decoded = Zeroizing::new(BASE32_NOPAD.decode(normalized.as_bytes()).map_err(
+            |error| LibraryError::InvalidConfiguration(format!("authenticator secret: {error}")),
+        )?);
         if decoded.len() < MINIMUM_SECRET_BYTES {
             return Err(invalid);
         }

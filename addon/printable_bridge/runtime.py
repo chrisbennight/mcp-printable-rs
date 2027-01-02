@@ -15,7 +15,7 @@ from typing import Any
 
 from . import VERSION
 from .config import BridgeConfig, owned_display_pid
-from .envelope import failure, success
+from .envelope import failure, success, with_causes
 from .handlers import BlenderHandlers, HandlerError, HandlerStartupError
 from .lifecycle import WorkItem
 from .server import BridgeServer
@@ -197,17 +197,17 @@ class BridgeRuntime:
                     result = {**result, "scene_state": handlers.scene_state}
                 response = success(item.request.request_id, result)
             except SceneStateError as error:
-                response = failure(item.request.request_id, str(error))
+                response = failure(item.request.request_id, with_causes(error))
                 response["error_code"] = error.code
                 response["scene_state"] = handlers.scene_state
             except (HandlerError, WorkspaceError) as error:
-                response = failure(item.request.request_id, str(error))
+                response = failure(item.request.request_id, with_causes(error))
                 response["scene_state"] = handlers.scene_state
             except Exception as error:
                 LOG.exception("Blender command %s failed", item.request.command)
                 response = failure(
                     item.request.request_id,
-                    f"Blender command failed: {type(error).__name__}: {error}",
+                    f"Blender command failed: {type(error).__name__}: {with_causes(error)}",
                 )
                 response["scene_state"] = handlers.scene_state
             if self._shutdown_requested:

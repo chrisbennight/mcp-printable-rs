@@ -273,10 +273,9 @@ instances, pairs and time. XML size has no limit unless the request sets
 `max_xml_bytes`. A timed-out child is killed. Generated
 deposition, toolhead sweeps and bed exclusions remain separate final-G-code
 checks with their own coverage and assumptions.
-Inline preflight state holds every retained finding. Of the footprint geometry it holds
-the first 32 `items` and `separations` per plate; counts and
-`*_inline_truncated` say when there are more. The complete report artifact has
-them all; verify its SHA-256.
+Inline preflight state holds the whole report, including every finding and all
+`items` and `separations` of the footprint geometry. The report artifact holds
+the same content; verify its SHA-256.
 
 Terminal states record `finished_unix_ms`. When a slice completes, the worker
 also writes `summary.json` next to the outputs, and `status` returns it as

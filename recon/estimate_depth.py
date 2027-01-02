@@ -85,10 +85,10 @@ def main(argv: list[str]) -> int:
             result["normals"] = write_normals(normals.numpy(), normals_path)
     except marigold.ModelError as error:
         return _fail("checkpoints", str(error))
-    except torch.cuda.OutOfMemoryError:
-        return _fail("resource_limit", "the GPU ran out of memory; lower max_side or free GPU memory")
-    except MemoryError:
-        return _fail("resource_limit", "the worker ran out of memory")
+    except torch.cuda.OutOfMemoryError as error:
+        return _fail("resource_limit", f"the GPU ran out of memory; lower max_side or free GPU memory: {error}")
+    except MemoryError as error:
+        return _fail("resource_limit", f"the worker ran out of memory: {error!r}")
     result["device"] = device
     result["seconds"] = round(time.monotonic() - started, 3)
     if device == "cuda":
