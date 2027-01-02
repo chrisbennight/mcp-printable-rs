@@ -6257,46 +6257,50 @@ async fn scad_cross_section(
         product_profile.is_some(),
     )
     .await?;
-    let (permit, model_output, projection_output) = if let Some(cross_section) =
-        job.cross_section.as_ref()
-    {
-        let deadline = tokio::time::Instant::now()
-            .checked_add(budget)
-            .ok_or_else(|| {
-                ToolError::Validation(
-                    "timeout_seconds exceeds the supported monotonic clock range".to_string(),
-                )
-            })?;
-        let model_args = printable_scad::compile_args(
-            &cross_section.model_path.to_string_lossy(),
-            &job.source_path.to_string_lossy(),
-            definitions.argv(),
-        );
-        let (permit, model_output) = permit.run(model_args, budget, u64::MAX).await?;
-        let model_path = cross_section.model_path.clone();
-        blocking(move || generated_file_size(&model_path)).await?;
-        let remaining = deadline
-            .checked_duration_since(tokio::time::Instant::now())
-            .filter(|remaining| !remaining.is_zero())
-            .ok_or(printable_scad::ScadError::Timeout {
-                output: String::new(),
-            })?;
-        let projection_args = printable_scad::compile_args(
-            &job.output_path.to_string_lossy(),
-            &cross_section.projection_source_path.to_string_lossy(),
-            &[],
-        );
-        let (permit, projection_output) = permit.run(projection_args, remaining, u64::MAX).await?;
-        (permit, model_output, Some(projection_output))
-    } else {
-        let args = printable_scad::compile_args(
-            &job.output_path.to_string_lossy(),
-            &job.source_path.to_string_lossy(),
-            definitions.argv(),
-        );
-        let (permit, output) = permit.run(args, budget, u64::MAX).await?;
-        (permit, output, None)
-    };
+    let (permit, model_output, projection_output) =
+        if let Some(cross_section) = job.cross_section.as_ref() {
+            let deadline = tokio::time::Instant::now()
+                .checked_add(budget)
+                .ok_or_else(|| {
+                    ToolError::Validation(
+                        "timeout_seconds exceeds the supported monotonic clock range".to_string(),
+                    )
+                })?;
+            let model_args = printable_scad::compile_args(
+                &cross_section.model_path.to_string_lossy(),
+                &job.source_path.to_string_lossy(),
+                definitions.argv(),
+            );
+            let (permit, model_output) = permit.run(model_args, budget, u64::MAX).await?;
+            let model_path = cross_section.model_path.clone();
+            blocking(move || generated_file_size(&model_path)).await?;
+            let remaining = deadline
+                .checked_duration_since(tokio::time::Instant::now())
+                .filter(|remaining| !remaining.is_zero())
+                .ok_or_else(|| {
+                    model_output.add_to(printable_scad::ScadError::Timeout {
+                        output: String::new(),
+                    })
+                })?;
+            let projection_args = printable_scad::compile_args(
+                &job.output_path.to_string_lossy(),
+                &cross_section.projection_source_path.to_string_lossy(),
+                &[],
+            );
+            let (permit, projection_output) = permit
+                .run(projection_args, remaining, u64::MAX)
+                .await
+                .map_err(|error| model_output.add_to(error))?;
+            (permit, model_output, Some(projection_output))
+        } else {
+            let args = printable_scad::compile_args(
+                &job.output_path.to_string_lossy(),
+                &job.source_path.to_string_lossy(),
+                definitions.argv(),
+            );
+            let (permit, output) = permit.run(args, budget, u64::MAX).await?;
+            (permit, output, None)
+        };
     blocking(move || {
         let _permit = permit;
         let bytes = read_generated_file(&job.output_path)?;

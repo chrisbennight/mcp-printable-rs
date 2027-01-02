@@ -43,6 +43,11 @@ pub enum ScadError {
     Timeout { output: String },
     #[error("OpenSCAD failed with status {status}: {diagnostic}")]
     Failed { status: String, diagnostic: String },
+    #[error("{error}; the output of the run before it was: {output}")]
+    LaterRun {
+        error: Box<ScadError>,
+        output: String,
+    },
 }
 
 impl ScadError {
@@ -53,6 +58,7 @@ impl ScadError {
             Self::Wait(_) | Self::Cleanup(_) | Self::Output(_) | Self::Task(_) => "openscad_io",
             Self::Timeout { .. } => "openscad_timeout",
             Self::Failed { .. } => "openscad_failed",
+            Self::LaterRun { error, .. } => error.code(),
         }
     }
 }
@@ -63,6 +69,19 @@ pub struct RunOutput {
     pub stderr: String,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
+}
+
+impl RunOutput {
+    /// Add what this run wrote to the error of a later run of the same job.
+    pub fn add_to(&self, error: ScadError) -> ScadError {
+        match both_streams(&self.stdout, &self.stderr) {
+            output if output.is_empty() => error,
+            output => ScadError::LaterRun {
+                error: Box::new(error),
+                output,
+            },
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -332,7 +351,7 @@ async fn run_process(
                 .code()
                 .map(|code| code.to_string())
                 .unwrap_or_else(|| "signal".to_string()),
-            diagnostic: both_streams(&stdout, &stderr),
+            diagnostic: captured_text(&stdout, &stderr),
         });
     }
 
@@ -380,7 +399,7 @@ async fn terminate_and_reap(
     // open all the same.
     let output = tokio::time::timeout(Duration::from_secs(5), &mut *output_task).await;
     Ok(match output {
-        Ok(Ok(Ok((stdout, stderr)))) => match both_streams(&stdout, &stderr) {
+        Ok(Ok(Ok((stdout, stderr)))) => match captured_text(&stdout, &stderr) {
             text if text.is_empty() => text,
             text => format!("; its output was: {text}"),
         },
@@ -394,10 +413,15 @@ async fn terminate_and_reap(
     })
 }
 
+fn captured_text(stdout: &Captured, stderr: &Captured) -> String {
+    both_streams(
+        &String::from_utf8_lossy(&stdout.bytes),
+        &String::from_utf8_lossy(&stderr.bytes),
+    )
+}
+
 /// Everything the tool wrote; the streams are named when both have text.
-fn both_streams(stdout: &Captured, stderr: &Captured) -> String {
-    let stdout = String::from_utf8_lossy(&stdout.bytes);
-    let stderr = String::from_utf8_lossy(&stderr.bytes);
+fn both_streams(stdout: &str, stderr: &str) -> String {
     if stdout.is_empty() || stderr.is_empty() {
         format!("{stderr}{stdout}")
     } else {
