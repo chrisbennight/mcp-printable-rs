@@ -92,13 +92,13 @@ fn nozzle() -> f64 {
     0.4
 }
 fn layer() -> f64 {
-    0.08
+    0.04
 }
 fn colors() -> u8 {
     4
 }
-fn layers() -> u8 {
-    32
+fn height() -> f64 {
+    2.6
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -112,13 +112,14 @@ pub struct ImageTo3dRequest {
     pub output_dir: String,
     printer: Printer,
     /// Long side in millimetres, subject to the printer's usable area.
-    #[schemars(range(min = 10, max = 350))]
+    #[schemars(range(max = 350), extend("exclusiveMinimum" = 0))]
     size_mm: f64,
     /// Nozzle diameter in millimetres, 0.4 or 0.2.
     #[serde(default = "nozzle")]
     nozzle_diameter: f64,
-    /// Layer height in millimetres, 0.08, 0.10 or 0.12.
+    /// Thinnest layer in millimetres. Layers are thicker where colours allow.
     #[serde(default = "layer")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
     layer_height: f64,
     #[serde(default)]
     material: Material,
@@ -128,9 +129,10 @@ pub struct ImageTo3dRequest {
     #[serde(default = "colors")]
     #[schemars(range(min = 1, max = 32))]
     max_colors: u8,
-    #[serde(default = "layers")]
-    #[schemars(range(min = 4, max = 64))]
-    max_layers: u8,
+    /// Greatest print height in millimetres.
+    #[serde(default = "height")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    max_height_mm: f64,
     /// Defaults to three or max_colors minus one, whichever is greater.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(max = 63))]
@@ -154,21 +156,20 @@ impl ImageTo3dRequest {
         {
             return Err(invalid("image must be a JPEG, PNG or WebP workspace file"));
         }
-        if !(10.0..=350.0).contains(&self.size_mm)
+        if !(self.size_mm > 0.0 && self.size_mm <= 350.0)
             || ![0.2, 0.4].contains(&self.nozzle_diameter)
-            || ![0.08, 0.10, 0.12].contains(&self.layer_height)
+            || !(self.layer_height > 0.0 && self.max_height_mm > 0.0)
         {
             return Err(invalid(
-                "use a long side of 10 to 350 mm, a 0.2 or 0.4 mm nozzle and a 0.08, 0.10 or 0.12 mm layer",
+                "use a long side above 0 and up to 350 mm, a 0.2 or 0.4 mm nozzle and a layer_height and max_height_mm above 0",
             ));
         }
         if !(1..=32).contains(&self.max_colors)
-            || !(4..=64).contains(&self.max_layers)
             || self.max_swaps.is_some_and(|n| n > 63)
             || !(1..=32).contains(&self.filaments.len())
         {
             return Err(invalid(
-                "give 1 to 32 spools, 1 to 32 colours, 4 to 64 layers and at most 63 changes",
+                "give 1 to 32 spools, 1 to 32 colours and at most 63 changes",
             ));
         }
         let mut names = HashSet::new();
@@ -538,7 +539,7 @@ if "project_3mf" in job:
     print(json.dumps({"result": {"ok": True}}))
 else:
     assert Path(job["image"]).read_bytes() == b"image bytes"
-    assert job["nozzle_diameter"] == 0.4 and job["layer_height"] == 0.08
+    assert job["nozzle_diameter"] == 0.4 and job["layer_height"] == 0.04 and job["max_height_mm"] == 2.6
     Path("model.3mf").write_bytes(b"model")
     Path("preview.png").write_bytes(b"preview")
     Path("report.json").write_bytes(b"{}")

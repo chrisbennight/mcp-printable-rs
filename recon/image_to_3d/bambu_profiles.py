@@ -50,7 +50,6 @@ PROCESS_04 = {
     "inner_wall_speed": "120",
     "sparse_infill_speed": "150",
     "internal_solid_infill_speed": "150",
-    "top_surface_speed": "200",
     "initial_layer_speed": "50",
     "initial_layer_infill_speed": "105",
 }
@@ -181,30 +180,37 @@ def _purge_matrix(colours: list[str], machine: dict, filament: dict) -> list[str
     return [str(v) for v in volumes]
 
 
-def _mm(value: float) -> str:
+def mm(value: float) -> str:
     return f"{value:.6f}".rstrip("0").rstrip(".")
 
 
 def load_project_settings(printer: str, nozzle_mm: float, material: str, colours: list[str],
-                          layer_mm: float, first_layer_mm: float) -> dict:
-    """Studio settings for a single material family in 3MF filament order."""
+                          layer_mm: float) -> dict:
+    """Studio settings for a single material family in 3MF filament order.
+
+    `layer_mm` must be the thinnest planned layer: the slicer looks up the next
+    layer's height up to half of it above the last layer, so a larger value can
+    skip a thin layer.
+    """
     template = _template(printer, nozzle_mm, material)
     machine, process, filament, presets = (template[k] for k in ("machine", "process", "filament", "presets"))
     highest = min(float(v) for v in machine["max_layer_height"])
     if not 0 < layer_mm <= highest:
         raise ValueError(f"layer height {layer_mm} mm; supported: above 0, up to {highest} mm with a {nozzle_mm} mm nozzle")
-    if not 0 < first_layer_mm <= nozzle_mm:
-        raise ValueError(f"first layer {first_layer_mm} mm; supported: above 0, up to the nozzle's {nozzle_mm} mm")
 
     changes = {**PROCESS, **(PROCESS_04 if nozzle_mm == 0.4 else {}),
-               "layer_height": _mm(layer_mm), "initial_layer_print_height": _mm(first_layer_mm)}
+               "layer_height": mm(layer_mm)}
     preset = {**STUDIO_DEFAULTS, **process}
     changes = {k: [v] * len(preset[k]) if isinstance(preset.get(k), list) else v for k, v in changes.items()}
     changed = sorted(k for k, v in changes.items() if preset.get(k) != v)
 
+    # The project's own minimum must allow its layers.
+    lowest = [mm(min(float(v), layer_mm)) for v in machine["min_layer_height"]]
+    machine_changed = "min_layer_height" if lowest != machine["min_layer_height"] else ""
+
     n, nozzles = len(colours), len(machine["nozzle_diameter"])
     settings = {
-        **machine, **process, **changes,
+        **machine, "min_layer_height": lowest, **process, **changes,
         **{k: v * n if isinstance(v, list) else v for k, v in filament.items()},
         "name": "project_settings",
         "from": "project",
@@ -213,7 +219,7 @@ def load_project_settings(printer: str, nozzle_mm: float, material: str, colours
         "print_settings_id": presets["process"],
         "filament_settings_id": [presets["filament"]] * n,
         "print_compatible_printers": [presets["machine"]],
-        "different_settings_to_system": [";".join(changed)] + [""] * (n + 1),
+        "different_settings_to_system": [";".join(changed)] + [""] * n + [machine_changed],
         "filament_ids": [FILAMENT_IDS[material]] * n,
         "filament_colour": colours,
         "default_filament_colour": [""] * n,
