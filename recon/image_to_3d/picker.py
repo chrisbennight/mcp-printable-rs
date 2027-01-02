@@ -1,8 +1,9 @@
 """Choose filaments, their order and their thicknesses for one picture.
 
 A plan is scored by how far its colours are from the picture's, both where the
-picture has most area and in every distinct colour it contains, plus a small
-cost for each filament and change. The search builds stacks from the bottom,
+picture has most area and in every distinct colour it contains, and by edges it
+would print where the picture has none, plus a small cost for each filament and
+change. The search builds stacks from the bottom,
 keeps the most promising at every filament change, and then improves the best
 ones step by step. `pick_plans` does both. Another way to lay out filaments
 needs only a function that returns candidates like it.
@@ -31,6 +32,10 @@ JOIN_LOSS = 1.0
 # What a filament change, and a filament, must at least improve the score by.
 CHANGE_COST = 0.1
 FILAMENT_COST = 0.1
+# What an edge that the picture does not have costs: this times the square of the extra difference in Lab,
+# which counts up to MOST_EDGE. Small steps in a gradient are hard to see, and beyond that an edge is plain.
+EDGE_COST = 0.1
+MOST_EDGE = 25
 # The slicer's MAXIMUM_EXTRUDER_NUMBER.
 MOST_FILAMENTS = 64
 # Steps along each side of the sRGB cube for which colour errors are looked up.
@@ -67,18 +72,35 @@ class PlanSettings:
 
 
 @dataclass
+class Borders:
+    """Pairs of palette colours that touch in the picture without a visible edge, as in a shaded face."""
+
+    pairs: np.ndarray  # two palette colours in each row
+    share: np.ndarray  # of all such borders
+    chroma: np.ndarray  # how much a difference in a and b counts, which is less between vivid colours
+    difference: np.ndarray  # in the picture
+
+    def false_edges(self, lab: np.ndarray) -> np.ndarray:
+        """The cost of edges that appear when the palette colours (second to last axis) are printed as `lab`."""
+        d = (lab[..., self.pairs[:, 0], :] - lab[..., self.pairs[:, 1], :]) ** 2
+        printed = np.sqrt(d[..., 0] + self.chroma ** 2 * (d[..., 1] + d[..., 2]))
+        return EDGE_COST * ((printed - self.difference).clip(0, MOST_EDGE) ** 2 @ self.share)
+
+
+@dataclass
 class Palette:
     lab: np.ndarray
     area: np.ndarray  # share of the picture nearest to each colour
     weight: np.ndarray  # what an error in each colour counts
+    borders: Borders | None = None
 
     @cached_property
-    def lookup(self) -> np.ndarray:
-        """The error of each colour (column) for evenly spaced sRGB colours, to look up instead of calculating."""
+    def lookup(self) -> tuple[np.ndarray, np.ndarray]:
+        """Evenly spaced sRGB colours in Lab, and the error of each palette colour (column) for them."""
         steps = np.linspace(0, 1, CUBE)
         cube = rgb2lab(np.stack(np.meshgrid(steps, steps, steps, indexing="ij"), -1).reshape(-1, 3)).astype(np.float32)
-        return np.stack([deltaE_ciede2000(np.broadcast_to(c, cube.shape), cube)
-                         for c in self.lab.astype(np.float32)], axis=1)
+        return cube, np.stack([deltaE_ciede2000(np.broadcast_to(c, cube.shape), cube)
+                               for c in self.lab.astype(np.float32)], axis=1)
 
 
 def picture_palette(lab: np.ndarray, n_colors: int) -> Palette:
@@ -89,7 +111,7 @@ def picture_palette(lab: np.ndarray, n_colors: int) -> Palette:
     their area. They come from places where neighbouring cells are alike,
     because blends along an edge are not colours of their own.
     """
-    lab = lab.astype(np.float32)
+    picture = lab = lab.astype(np.float32)
     near = np.ones((3, 3), np.uint8)
     even = (cv2.dilate(lab, near) - cv2.erode(lab, near)).max(axis=2).ravel() < 12
     lab = lab.reshape(-1, 3)
@@ -100,13 +122,13 @@ def picture_palette(lab: np.ndarray, n_colors: int) -> Palette:
     count = count[found]
     means = np.stack([np.bincount(cube, c)[found] for c in lab.T], axis=1) / count[:, None]
     evenly = np.bincount(cube[even], minlength=found[-1] + 1)[found]
-    areas = evenly >= max(4, 2e-4 * len(lab))
+    areas = evenly >= max(4, min(50, 2e-4 * len(lab)))
     if not areas.any():
         areas[:] = True
     k = min(n_colors, int(areas.sum()))
     cv2.setRNGSeed(0)
     criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 0.1)
-    _, group, _ = cv2.kmeans(means[areas].astype(np.float32), k, None, criteria, 3, cv2.KMEANS_PP_CENTERS)
+    _, group, _ = cv2.kmeans(means[areas].astype(np.float32)[:, None], k, None, criteria, 3, cv2.KMEANS_PP_CENTERS)
     group = group.ravel()
     size = np.bincount(group, count[areas], minlength=k)
     colours = np.stack([np.bincount(group, count[areas] * c, minlength=k) for c in means[areas].T], axis=1) / size[:, None]
@@ -114,7 +136,29 @@ def picture_palette(lab: np.ndarray, n_colors: int) -> Palette:
     area = np.bincount(nearest, count, minlength=k) / len(lab)
     apart = deltaE_ciede2000(*np.broadcast_arrays(colours[:, None], colours[None]))
     distinct = 1 / np.exp(-(apart / 14) ** 2).sum(axis=1)
-    return Palette(colours, area, 0.3 * area + 0.7 * distinct / distinct.sum())
+    colour_of = np.zeros(found[-1] + 1, dtype=np.intp)
+    colour_of[found] = nearest
+    borders = _borders(picture, colour_of[cube].reshape(picture.shape[:2]), colours)
+    return Palette(colours, area, 0.3 * area + 0.7 * distinct / distinct.sum(), borders)
+
+
+def _borders(picture: np.ndarray, colour: np.ndarray, palette: np.ndarray) -> Borders | None:
+    """Count where neighbouring cells look alike but belong to different palette colours."""
+    k = len(palette)
+    count = np.zeros(k * k)
+    for a, b in ((np.s_[1:], np.s_[:-1]), (np.s_[:, 1:], np.s_[:, :-1])):
+        alike = (((picture[a] - picture[b]) ** 2).sum(axis=2) < 8 ** 2) & (colour[a] != colour[b])
+        low, high = np.minimum(colour[a], colour[b])[alike], np.maximum(colour[a], colour[b])[alike]
+        count += np.bincount(low * k + high, minlength=k * k)
+    found = np.flatnonzero(count)
+    if not len(found):
+        return None
+    pairs = np.stack(np.divmod(found, k), axis=1)
+    chroma = 1 / (1 + 0.045 * np.hypot(*palette[pairs].mean(axis=1)[:, 1:].T))
+    d = (palette[pairs[:, 0]] - palette[pairs[:, 1]]) ** 2
+    difference = np.sqrt(d[:, 0] + chroma ** 2 * (d[:, 1] + d[:, 2]))
+    return Borders(pairs, (count[found] / count.sum()).astype(np.float32), chroma.astype(np.float32),
+                   difference.astype(np.float32))
 
 
 @dataclass(frozen=True)
@@ -202,12 +246,17 @@ class Scorer:
         self.area, self.weight = palette.area.astype(np.float32), palette.weight.astype(np.float32)
         lab = rgb2lab(np.array([list(bytes.fromhex(f.hex_color[1:])) for f in library]) / 255.0)
         self.alike = deltaE_ciede2000(*np.broadcast_arrays(lab[:, None], lab[None])) < 6
-        self.lookup = palette.lookup
+        self.borders = palette.borders
+        self.cube, self.lookup = palette.lookup
+
+    def place(self, srgb: np.ndarray) -> np.ndarray:
+        """Where to look up each colour."""
+        r, g, b = np.moveaxis(np.rint(srgb.clip(0, 1) * (CUBE - 1)).astype(np.intp), -1, 0)
+        return (r * CUBE + g) * CUBE + b
 
     def errors(self, srgb: np.ndarray) -> np.ndarray:
         """The error of each palette colour (last axis) for each given colour."""
-        r, g, b = np.moveaxis(np.rint(srgb.clip(0, 1) * (CUBE - 1)).astype(np.intp), -1, 0)
-        return self.lookup[(r * CUBE + g) * CUBE + b]
+        return self.lookup[self.place(srgb)]
 
     def mismatch(self, errors: np.ndarray) -> np.ndarray:
         """Combine palette errors so that one large error counts more than several small ones."""
@@ -219,13 +268,17 @@ class Scorer:
         for start in range(0, len(plans), 256):
             batch = plans[start:start + 256]
             layers = np.stack([p.layer_spools() for p in batch])
-            errors = self.errors(self.model.tables(layers, thickness))
-            best = errors.min(axis=1)
+            place = self.place(self.model.tables(layers, thickness))
+            errors = self.lookup[place]
+            nearest = errors.argmin(axis=1)
+            best = np.take_along_axis(errors, nearest[:, None], axis=1)[:, 0]
             score = self.mismatch(best) + [CHANGE_COST * (len(p.runs) - 1) + FILAMENT_COST * len(set(p.spools()))
                                            for p in batch]
+            if self.borders:
+                score += self.borders.false_edges(self.cube[np.take_along_axis(place, nearest, axis=1)])
             if self.required:
                 # A filament above the highest layer any colour needs is not printed.
-                top = errors.argmin(axis=1).max(axis=1)
+                top = nearest.max(axis=1)
                 score[[not self.required <= set(row[:t + 1]) for row, t in zip(layers, top)]] = np.inf
             rated += map(Candidate, batch, score.tolist(), (best @ self.area).tolist())
         return rated
@@ -255,8 +308,11 @@ def build_stacks(scorer: Scorer, width: int, variants: int) -> list[Candidate]:
     # The bottom filament fills whatever height the others leave, so start from a thick one.
     state = model.add(model.bare((n,)), spools, settings.layer_mm * max(1, most // 2))
     errors = scorer.errors(model.colours(state))
-    runs = [((s, 0),) for s in range(n)]
-    used, has = np.zeros(n, dtype=int), np.eye(n, dtype=bool)
+    # Starting from the best ones keeps the memory for a long list of filaments small.
+    start = np.sort(np.argsort(np.where(required, -1, scorer.mismatch(errors)))[:max(width, 128, len(scorer.required))])
+    state, errors = state[start], errors[start]
+    runs = [((int(s), 0),) for s in start]
+    used, has = np.zeros(len(start), dtype=int), np.eye(n, dtype=bool)[start]
     found = {}
     best, since = np.inf, 0
     for changes in range(settings.max_swaps + 1):
@@ -284,17 +340,18 @@ def build_stacks(scorer: Scorer, width: int, variants: int) -> list[Candidate]:
                 states.append(below)
                 reaches.append(reached)
         value = np.stack(rows, axis=2)
-        after = has[:, None] | np.eye(n, dtype=bool)
-        missing = (required & ~after).sum(axis=2)
-        value += (FILAMENT_COST * after.sum(axis=2) + missing)[..., None]  # a push towards the required ones
-        value[((after | required).sum(axis=2) > settings.max_colors) | (missing > settings.max_swaps - changes - 1)] = np.inf
+        # Count what each row would have with each filament added.
+        held, wanted = (rows.sum(axis=1, keepdims=True) + ~rows for rows in (has, has | required))
+        missing = wanted - held
+        value += (FILAMENT_COST * held + missing)[..., None]  # a push towards the required ones
+        value[(wanted > settings.max_colors) | (missing > settings.max_swaps - changes - 1)] = np.inf
         value[np.arange(len(runs)), [r[-1][0] for r in runs]] = np.inf
         kept, alike = [], {}
         for flat in np.argsort(value, axis=None)[:width * 12]:
             i, s, k = map(int, np.unravel_index(flat, value.shape))
             if not np.isfinite(value[i, s, k]):
                 break
-            kind = after[i, s].tobytes(), s
+            kind = (has[i] | (spools == s)).tobytes(), s
             if alike.get(kind, 0) < variants:
                 alike[kind] = alike.get(kind, 0) + 1
                 kept.append((i, s, k))
@@ -305,7 +362,7 @@ def build_stacks(scorer: Scorer, width: int, variants: int) -> list[Candidate]:
         state = np.stack([states[k][i, s] for i, s, k in kept])
         errors = np.stack([reaches[k][i, s] for i, s, k in kept])
         used = np.array([used[i] + sizes[k] for i, _, k in kept])
-        has = np.stack([after[i, s] for i, s, _ in kept])
+        has = np.stack([has[i] | (spools == s) for i, s, _ in kept])
         runs = [(*runs[i], (s, int(sizes[k]))) for i, s, k in kept]
     return scorer.rate(sorted(found, key=found.get))
 

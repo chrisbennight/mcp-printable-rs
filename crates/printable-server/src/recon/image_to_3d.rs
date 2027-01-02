@@ -138,8 +138,8 @@ pub struct ImageTo3dRequest {
     #[serde(default)]
     material: Material,
     /// Candidate spools of the chosen material.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    filaments: Vec<Spool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filaments: Option<Vec<Spool>>,
     /// Candidates instead of filaments: the whole table (default), measured ones, or cyan, magenta, yellow, black and white.
     #[serde(skip_serializing_if = "Option::is_none")]
     filament_set: Option<FilamentSet>,
@@ -194,13 +194,18 @@ impl ImageTo3dRequest {
         if self.max_colors == Some(0) || self.plans == 0 {
             return Err(invalid("max_colors and plans must be at least 1"));
         }
-        if self.filament_set.is_some() && !self.filaments.is_empty() {
+        if self.filament_set.is_some() && self.filaments.is_some() {
             return Err(invalid("give either filaments or filament_set"));
+        }
+        if self.filaments.as_ref().is_some_and(Vec::is_empty) {
+            return Err(invalid(
+                "filaments is empty. List at least one spool, or leave it out to choose from the whole table",
+            ));
         }
         let mut names = HashSet::new();
         let mut slots = HashSet::new();
         let mut trays = HashSet::new();
-        for spool in &self.filaments {
+        for spool in self.filaments.iter().flatten() {
             if spool.name.trim().is_empty()
                 || spool.name.chars().count() > 80
                 || spool.name.chars().any(char::is_control)
@@ -676,19 +681,23 @@ else:
         bad.output_dir = "../escape".into();
         assert!(worker.submit_image_to_3d(bad).is_err());
         let mut bad = request();
-        bad.filaments.push(Spool {
+        let spools = bad.filaments.as_mut().unwrap();
+        spools.push(Spool {
             name: "Red".into(),
-            ..bad.filaments[0].clone()
+            ..spools[0].clone()
         });
         assert!(worker.submit_image_to_3d(bad).is_err());
         let mut bad = request();
-        bad.filaments[1].measured = Some(Measured {
+        bad.filaments.as_mut().unwrap()[1].measured = Some(Measured {
             solid: [0.5, 0.5, 1.5],
             absorption: [1.0; 3],
         });
         assert!(worker.submit_image_to_3d(bad).is_err());
         let mut bad = request();
         bad.filament_set = Some(FilamentSet::Table);
+        assert!(worker.submit_image_to_3d(bad).is_err());
+        let mut bad = request();
+        bad.filaments = Some(vec![]);
         assert!(worker.submit_image_to_3d(bad).is_err());
         let done = finish(&worker, request()).await;
         assert_eq!(done["state"], "succeeded", "{done}");

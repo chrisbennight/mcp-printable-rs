@@ -149,6 +149,7 @@ def plan(image: Path, output: Path, params: dict) -> dict:
     most_layers = PlanSettings(params["max_height_mm"], params["layer_height"], first_layer, 1, 0).max_layers
     limits = {"filaments": min(params.get("max_colors") or MOST_FILAMENTS, MOST_FILAMENTS, len(library)),
               "changes": most_layers - 1 if params.get("max_swaps") is None else min(params["max_swaps"], most_layers - 1)}
+    highest_mm = min(map(float, profile["max_layer_height"]))
     picture = _Picture(image, line_width > 0)
     colours, effort = SEARCH[params["quality"]]
     palette = picture_palette(picture.lab, colours)
@@ -159,7 +160,9 @@ def plan(image: Path, output: Path, params: dict) -> dict:
 
     def deliver(settings, candidate, spools, spool_rows, requested, needed, folder):
         actual, heights, height, adjusted, preview, error = picture.fit(
-            candidate.plan, spools, settings, min(map(float, profile["max_layer_height"])), needed)
+            candidate.plan, spools, settings, highest_mm, needed)
+        if not needed <= set(actual.spools()):
+            return  # no part of the print would show a required filament
         tops = np.cumsum(heights).round(6)
         vertices, triangles = square_steps(height, tops, size)
         swaps, layer = [], 0
@@ -181,26 +184,33 @@ def plan(image: Path, output: Path, params: dict) -> dict:
             outside_measured_conditions=outside_measured_conditions(actual.runs, spools, heights, nozzle),
             temperature_key=params.get("temperature_key", "textured_plate_temp"))
         Image.fromarray(np.rint(preview * 255).astype(np.uint8)).save(folder / "preview.png")
-        return report
+        reports.append(report | {"directory": folder.relative_to(output).as_posix().strip(".")})
+        plans.append(candidate.plan)
 
-    settings, found = search(**limits, count=params.get("plans", 1))
-    if not found:
-        raise ValueError("No plan within these limits shows every required filament")
-    reports = []
-    for number, candidate in enumerate(found, 1):
-        directory = f"plan-{number}" if number > 1 else ""
-        (output / directory).mkdir(exist_ok=True)
-        reports.append(deliver(settings, candidate, library, rows, given, required, output / directory) | {"directory": directory})
+    reports, plans, wanted = [], [], params.get("plans", 1)
+    for count in (wanted, wanted + 4):  # look further only if no plan could be delivered
+        settings, found = search(**limits, count=count)
+        for candidate in found:
+            folder = output / f"plan-{len(reports) + 1}" if reports else output
+            folder.mkdir(exist_ok=True)
+            deliver(settings, candidate, library, rows, given, required, folder)
+            if len(reports) == wanted:
+                break
+        if reports:
+            break
+    else:
+        raise ValueError("No plan was found within these limits that shows every required filament")
     best = reports[0]
     best["candidates"] = len(library)
     best["gains"] = {}
-    used = {"filaments": len(set(found[0].plan.spools())), "changes": len(found[0].plan.runs) - 1}
+    used = {"filaments": len(set(plans[0].spools())), "changes": len(plans[0].runs) - 1}
     for limit, more, highest in (("filaments", 1, min(MOST_FILAMENTS, len(library))), ("changes", 4, most_layers - 1)):
         if used[limit] < limits[limit]:
             gain = 0.0  # the plan does not use all it may
         elif limits[limit] < highest:
-            _, wider = search(**limits | {limit: min(limits[limit] + more, highest)})
-            gain = max([0.0, *(found[0].error - w.error for w in wider)])
+            wider, more_plans = search(**limits | {limit: min(limits[limit] + more, highest)})
+            errors = [picture.fit(w.plan, library, wider, highest_mm, required)[-1] for w in more_plans]
+            gain = max(0.0, best["predicted_mean_delta_e_2000"] - min(errors, default=math.inf))
         else:
             continue
         best["gains"][f"{more}_more_{limit}"] = round(gain, 2)
@@ -212,8 +222,7 @@ def plan(image: Path, output: Path, params: dict) -> dict:
             settings, found = search(**limits, spools=spools, needed=needed)
             for candidate in found:
                 (output / "measured").mkdir()
-                reports.append(deliver(settings, candidate, spools, spool_rows, requested, needed, output / "measured")
-                               | {"directory": "measured"})
+                deliver(settings, candidate, spools, spool_rows, requested, needed, output / "measured")
     for report in reports:
         (output / report["directory"] / "report.json").write_text(
             json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")

@@ -138,6 +138,10 @@ Choose A1, A1 mini, P1P, P1S, P2S, X1 Carbon, X1E, H2S or H2D (right nozzle)
 with a 0.4 or 0.2 mm nozzle. The `quality` setting controls how much search to do
 (`fast`, `standard` or `high`).
 
+The planner compares plans by how close their colours come to the picture, in
+large areas and in small ones with a colour of their own. It also avoids hard edges
+where the picture changes smoothly, as in a shaded face.
+
 The planner chooses the height of every layer. It starts with layers of
 `layer_height` (default 0.04 mm) up to `max_height_mm` (default 2.6 mm), and then
 joins layers of one filament into thicker ones, up to the nozzle profile's

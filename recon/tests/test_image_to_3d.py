@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -144,6 +145,37 @@ class Search(unittest.TestCase):
         green = palette.lab[:, 1] < -20
         self.assertLess(palette.area[green].sum(), 0.005)
         self.assertGreater(palette.weight[green].sum(), 0.2)
+
+        large = np.full((1000, 1000, 3), (45, 15, 25), np.float32)
+        large[40:50, 40:50] = 60, -30, 40  # the size of the part counts, not its share
+        self.assertTrue((picture_palette(large, 24).lab[:, 1] < -20).any())
+
+    def test_a_smooth_shadow_prints_without_a_hard_edge(self):
+        shade = np.linspace(0, 1, 120)[None, :, None]
+        face = np.repeat((1 - shade) * (72, 22, 24) + shade * (30, 16, 20), 40, axis=0).astype(np.float32)
+        palette = picture_palette(face, 24)
+        library, _ = resolve(candidates("table", "PLA"), "PLA", "auto")
+        settings = PlanSettings(2.6, 0.04, 0.2, 8, 4)
+        edges = []
+        for borders in (None, palette.borders):
+            scorer = Scorer(Palette(palette.lab, palette.area, palette.weight, borders), library, settings)
+            found = pick_plans(scorer, width=48, variants=2, starts=5)[0].plan
+            place = scorer.place(scorer.model.tables(found.layer_spools()[None], settings.thickness()))[0]
+            printed = scorer.cube[place[scorer.lookup[place].argmin(axis=0)]]
+            edges.append(float(palette.borders.false_edges(printed)))
+        self.assertLess(edges[1], 0.7 * edges[0])
+        plain = picture_palette(np.full((20, 20, 3), 50, np.float32), 24)
+        self.assertEqual((len(plain.lab), plain.borders), (1, None))
+
+    def test_a_long_list_of_filaments_needs_little_memory(self):
+        share = np.full(len(self.colours), 1 / len(self.colours))
+        scorer = Scorer(Palette(self.colours, share, share), list(self.library) * 400,
+                        PlanSettings(1, 0.2, 0.2, 2, 1))
+        tracemalloc.start()
+        pick_plans(scorer, width=8, variants=1, starts=1)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        self.assertLess(peak, 2e8)
 
     def test_the_search_is_nearly_as_good_as_trying_everything(self):
         for changes in (1, 2, 3):
