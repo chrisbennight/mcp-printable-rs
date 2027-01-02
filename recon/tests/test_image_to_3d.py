@@ -488,6 +488,11 @@ class EditPlans(unittest.TestCase):
                 archive.writestr(name, data[:60] if name == "heights.png" else data)
         with self.assertRaisesRegex(ValueError, "incomplete or damaged"):
             self.edit(file=broken)
+        with ZipFile(self.root / "plan.zip") as archive:
+            saved = json.loads(archive.read("plan.json"))
+        with self.assertRaisesRegex(ValueError, "narrower than half a line"):
+            edit_plan(self.root / "plan.zip", self.root, saved["settings"] | {
+                "print_size_mm": [6, 6], "sections": saved["sections"], "edits": []})
         heights = np.zeros((4, 4), np.uint16)
         heights[:2, :2] = heights[2:, 2:] = 1
         job = mock.Mock(first_layer=0.2, highest_mm=0.28, params={"layer_height": 0.08})

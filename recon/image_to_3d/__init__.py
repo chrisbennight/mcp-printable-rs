@@ -369,6 +369,9 @@ def edit_plan(file: Path, output: Path, params: dict) -> dict:
     size = tuple(params["print_size_mm"])
     cells, line_width, height = plan_file.load_images(file)
     job = _Job(params, cells, line_width, size, params["filaments"])
+    line = float(job.profile["outer_wall_line_width"])
+    if any(n > mm / line * LINE + 1e-6 for n, mm in zip(height.shape[::-1], size)):
+        raise ValueError(f"the cells in the plan file are narrower than half a line of filament, {line / LINE:g} mm")
     original = _restore(job, params["sections"], height)
     printed, before = original, job.picture.predict(original, job.library)
     for number, change in enumerate(params["edits"], 1):

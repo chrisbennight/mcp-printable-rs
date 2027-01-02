@@ -409,6 +409,10 @@ impl EditImagePlanRequest {
                         ));
                     }
                 }
+                PlanEdit::PlanAgain {
+                    max_colors: Some(0),
+                    ..
+                } => return Err(invalid("max_colors must be at least 1")),
                 PlanEdit::Move { .. } | PlanEdit::PlanAgain { .. } => {}
             }
         }
@@ -426,8 +430,11 @@ impl EditImagePlanRequest {
         let member = archive
             .by_name("plan.json")
             .map_err(|error| invalid(error.to_string()))?;
-        let document: Value = serde_json::from_reader(std::io::BufReader::new(member))
-            .map_err(|error| invalid(error.to_string()))?;
+        // The most layers a plan can have take less than 2 MiB.
+        let document: Value = serde_json::from_reader(std::io::BufReader::new(
+            std::io::Read::take(member, 16 << 20),
+        ))
+        .map_err(|error| invalid(error.to_string()))?;
         if document["format"] != "printable-image-plan" || document["version"] != 1 {
             return Err(invalid(
                 "plan.json needs the format printable-image-plan, version 1".into(),
@@ -1064,7 +1071,11 @@ else:
         ] {
             assert!(worker.submit_edit_image_plan(edit(params)).is_err());
         }
-        let changes: [fn(&mut Value); 6] = [
+        let mut none = edit(swap.clone());
+        none.edits = serde_json::from_value(json!([{"edit":"plan_again","max_colors":0}])).unwrap();
+        assert!(none.validate().is_err());
+        let changes: [fn(&mut Value); 7] = [
+            |plan| plan["sections"][0]["filament"] = json!("x".repeat(17 << 20)),
             |plan| plan["version"] = json!(2),
             |plan| plan["sections"] = json!([]),
             |plan| plan["sections"][0]["layer_heights_mm"][1] = json!(-1),
