@@ -478,9 +478,10 @@ def execute_code(
                 for name, stream in (("stdout", stdout), ("stderr", stderr))
                 if stream.value()
             )
+            # The text already states the cause, up to the configured size.
             raise CodeExecutionError(
                 f"{described.value()}{captured}"
-            ) from execution_error
+            ) from None
         response = {
             "result": normalized_result,
             "stdout": stdout.value(),
