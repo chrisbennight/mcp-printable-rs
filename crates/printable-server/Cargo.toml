@@ -37,7 +37,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 httpdate = "1"
 # Reads the print start times Bambuddy reports.
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 # preserve_order keeps response object keys in declared/insertion order for
 # stable wire output; schemars is rmcp's (same major) for #[derive(JsonSchema)].
 serde_json = { version = "1", features = ["preserve_order"] }

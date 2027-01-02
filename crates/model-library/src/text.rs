@@ -55,7 +55,11 @@ pub(crate) fn from_html(value: &str) -> String {
         rest = &tag[end + 1..];
         if matches!(name.as_str(), "script" | "style") {
             let closing = format!("</{name}");
-            rest = match rest.to_ascii_lowercase().find(&closing) {
+            let found = rest
+                .as_bytes()
+                .windows(closing.len())
+                .position(|part| part.eq_ignore_ascii_case(closing.as_bytes()));
+            rest = match found {
                 Some(position) => rest[position..]
                     .find('>')
                     .map_or("", |close| &rest[position + close + 1..]),
@@ -73,7 +77,8 @@ fn decode_references(value: &str) -> String {
     while let Some(start) = rest.find('&') {
         decoded.push_str(&rest[..start]);
         let candidate = &rest[start..];
-        let Some(end) = candidate.find(';').filter(|end| *end <= 10) else {
+        // Only as far as a reference can reach, so a long text stays cheap.
+        let Some(end) = candidate.bytes().take(11).position(|byte| byte == b';') else {
             decoded.push('&');
             rest = &candidate[1..];
             continue;
@@ -148,5 +153,8 @@ mod tests {
         );
         assert_eq!(from_html("<p>unterminated <b"), "unterminated");
         assert_eq!(from_html("x<SCRIPT >y</Script >z"), "x z");
+        // Takes minutes if each reference or script searches the whole rest.
+        assert_eq!(from_html(&"&".repeat(4 << 20)).len(), 4 << 20);
+        assert_eq!(from_html(&"<script></script>".repeat(1 << 18)), "");
     }
 }
