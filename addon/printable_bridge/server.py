@@ -208,7 +208,7 @@ class BridgeServer:
             if item is not None:
                 response = item.await_response()
             connection.settimeout(self._config.request_timeout_seconds)
-            send_json(connection, response, self._config.max_frame_bytes)
+            send_json(connection, response, self._config.max_reply_bytes)
         except (EnvelopeError, FrameError) as error:
             self._send_error(connection, request_id, str(error))
         except OSError as error:
@@ -236,7 +236,7 @@ class BridgeServer:
             send_json(
                 connection,
                 failure(request_id, message),
-                self._config.max_frame_bytes,
+                self._config.max_reply_bytes,
             )
         except (FrameError, OSError) as error:
             LOG.warning(

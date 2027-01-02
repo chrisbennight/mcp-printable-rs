@@ -52,7 +52,7 @@ fn default_timeout() -> u64 {
     30
 }
 
-/// Every finding is inline. The raw footprint geometry lists its first entries
+/// Every retained finding is inline. The raw footprint geometry lists its first entries
 /// and the number there are; the preflight artifact holds the rest.
 pub(super) fn compact(mut report: Value) -> Value {
     if let Some(plates) = report["plates"].as_object_mut() {
@@ -207,6 +207,7 @@ fn planned_checks(
         "scope":"Generated paths in the slicer's coordinate frame, including bounded arc segments. Deposition coverage starts at the first layer. Internal firmware motion is excluded.",
         "arc_error_limit_mm":print_collision::MAX_ARC_ERROR_MM,
         "potential_findings":plan.potential_findings,
+        "potential_findings_truncated":plan.potential_findings_truncated,
         "checks":{
             "bed": measured(plan.bed, deposits && bed_exclusions_known && checked.bed > 0),
             "tower_interference": measured(plan.tower_interference,
@@ -226,9 +227,11 @@ fn combined_findings(
     report: &CollisionReport,
     additional_plan: Option<&CollisionReport>,
     reach: &Value,
-) -> Vec<Value> {
+) -> (Vec<Value>, bool) {
     let mut findings = report.findings.iter().map(|f| json!(f)).collect::<Vec<_>>();
+    let mut truncated = report.findings_truncated;
     if let Some(plan) = additional_plan {
+        truncated |= plan.findings_truncated;
         for finding in &plan.findings {
             if report.findings.iter().any(|existing| {
                 existing.kind == finding.kind
@@ -246,7 +249,7 @@ fn combined_findings(
     if reach["status"] == "failed" {
         findings.push(reach["finding"].clone());
     }
-    findings
+    (findings, truncated)
 }
 
 fn analyze_inner(
@@ -279,17 +282,29 @@ fn analyze_inner(
     let volumes_configured = printer["bed_exclusion_volumes_configured"].as_bool() == Some(true);
     let bed_exclusions_known = planar_exclusions_known && !volumes_configured;
     let continue_work = || Instant::now() < deadline && !cancel.is_cancelled();
+    let max_findings = crate::limits::limits().collision_findings;
     let definite_moves = parsed.definite_moves();
     let definite = definite_moves.as_ref();
-    let mut report =
-        print_collision::check_print_paths(definite, plate.as_ref(), &boxes, continue_work)
-            .map_err(|error| invalid(&error.to_string()))?;
+    let mut report = print_collision::check_print_paths(
+        definite,
+        plate.as_ref(),
+        &boxes,
+        max_findings,
+        continue_work,
+    )
+    .map_err(|error| invalid(&error.to_string()))?;
     let mut unresolved = parsed.unresolved.clone();
     // Check paths with known state first. When firmware obscures execution,
     // the independent plan can still reveal layout conflicts.
     let planned_moves = parsed.planned_moves();
     let planned = planned_moves.map(|moves| {
-        print_collision::check_print_paths(moves, plate.as_ref(), &boxes, continue_work)
+        print_collision::check_print_paths(
+            moves,
+            plate.as_ref(),
+            &boxes,
+            max_findings,
+            continue_work,
+        )
     });
     let paths_complete = parsed.complete && parsed.planned_complete;
     let motion_complete = parsed.complete && parsed.planned_motion_complete;
@@ -314,7 +329,7 @@ fn analyze_inner(
         paths_complete,
         continue_work,
     );
-    let findings = combined_findings(
+    let (findings, findings_truncated) = combined_findings(
         &report,
         planned.as_ref().and_then(|p| p.as_ref().ok()),
         &nozzle_reach,
@@ -361,6 +376,7 @@ fn analyze_inner(
         && nozzle_reach["reason"] != "analysis_interrupted";
     let coverage_complete = processing_complete
         && motion_complete
+        && !findings_truncated
         && (nozzle_reach["status"] == "unsupported" || nozzle_reach["reason"].is_null())
         && unresolved.is_empty()
         && !report.missing_deposition_dimensions
@@ -406,7 +422,7 @@ fn analyze_inner(
         "checked_paths":report.checked_paths,
         "planned_geometry":planned_geometry,
         "nozzle_reach":nozzle_reach,
-        "findings":findings,"unresolved":unresolved,
+        "findings":findings,"findings_truncated":findings_truncated, "unresolved":unresolved,
         "missing_deposition_dimensions":report.missing_deposition_dimensions,
         "machine_envelopes":options.machine_envelopes,
         "initial_position":options.initial_position,

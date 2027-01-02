@@ -83,7 +83,7 @@ impl PrintableServer {
             Arc::new(BlenderClient::new(
                 host.clone(),
                 settings.render_worker_port,
-                printable_blender::ClientOptions::default(),
+                crate::limits::blender_options(),
             ))
         });
         let jobs = Arc::new(JobRegistry::new_with_render_worker(

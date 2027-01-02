@@ -3443,12 +3443,12 @@ async fn encode_video(
     let outcome = tokio::select! {
         status = child.wait() => status.map_err(io_failure),
         () = cancel.cancelled() => {
-            terminate_encoder(&mut child, diagnostics, "cancellation").await?;
-            return Err(RunFailure::new("cancelled", "video encoding was cancelled"));
+            let output = terminate_encoder(&mut child, diagnostics, "cancellation").await?;
+            return Err(RunFailure::new("cancelled", format!("video encoding was cancelled{output}")));
         }
         () = &mut timeout => {
-            terminate_encoder(&mut child, diagnostics, "timeout").await?;
-            return Err(RunFailure::new("encoder_timeout", "FFmpeg exceeded the caller-selected encoding budget"));
+            let output = terminate_encoder(&mut child, diagnostics, "timeout").await?;
+            return Err(RunFailure::new("encoder_timeout", format!("FFmpeg exceeded the caller-selected encoding budget{output}")));
         }
     }?;
     let diagnostic_bytes = diagnostics
@@ -3587,12 +3587,12 @@ async fn validate_decodable_video(
     let outcome = tokio::select! {
         status = child.wait() => status.map_err(io_failure),
         () = cancel.cancelled() => {
-            terminate_video_validation(&mut child, progress, diagnostics, "cancellation").await?;
-            return Err(RunFailure::new("cancelled", "video validation was cancelled"));
+            let output = terminate_video_validation(&mut child, progress, diagnostics, "cancellation").await?;
+            return Err(RunFailure::new("cancelled", format!("video validation was cancelled{output}")));
         }
         () = &mut timeout => {
-            terminate_video_validation(&mut child, progress, diagnostics, "timeout").await?;
-            return Err(RunFailure::new("encoder_timeout", "FFmpeg video validation exceeded the caller-selected encoding budget"));
+            let output = terminate_video_validation(&mut child, progress, diagnostics, "timeout").await?;
+            return Err(RunFailure::new("encoder_timeout", format!("FFmpeg video validation exceeded the caller-selected encoding budget{output}")));
         }
     }?;
     let progress = progress
@@ -3619,12 +3619,21 @@ async fn validate_decodable_video(
     validate_video_progress(&progress, expected_frames, frames_per_second)
 }
 
+/// What FFmpeg wrote before it was stopped, to append to the failure.
+fn last_output(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    match text.trim() {
+        "" => String::new(),
+        text => format!("; its output was: {text}"),
+    }
+}
+
 async fn terminate_video_validation(
     child: &mut tokio::process::Child,
     progress: tokio::task::JoinHandle<std::io::Result<Vec<u8>>>,
     diagnostics: tokio::task::JoinHandle<std::io::Result<Vec<u8>>>,
     reason: &str,
-) -> Result<(), RunFailure> {
+) -> Result<String, RunFailure> {
     if let Err(error) = child.start_kill()
         && error.kind() != std::io::ErrorKind::InvalidInput
     {
@@ -3653,7 +3662,7 @@ async fn terminate_video_validation(
                 format!("failed to drain FFmpeg validation progress after {reason}: {error}"),
             )
         })?;
-    diagnostics
+    let bytes = diagnostics
         .await
         .map_err(|error| {
             RunFailure::new(
@@ -3667,7 +3676,7 @@ async fn terminate_video_validation(
                 format!("failed to drain FFmpeg validation diagnostics after {reason}: {error}"),
             )
         })?;
-    Ok(())
+    Ok(last_output(&bytes))
 }
 
 fn validate_video_progress(
@@ -3730,7 +3739,7 @@ async fn terminate_encoder(
     child: &mut tokio::process::Child,
     diagnostics: tokio::task::JoinHandle<std::io::Result<Vec<u8>>>,
     reason: &str,
-) -> Result<(), RunFailure> {
+) -> Result<String, RunFailure> {
     if let Err(error) = child.start_kill()
         && error.kind() != std::io::ErrorKind::InvalidInput
     {
@@ -3745,7 +3754,7 @@ async fn terminate_encoder(
             format!("failed to reap FFmpeg after {reason}: {error}"),
         )
     })?;
-    diagnostics
+    let bytes = diagnostics
         .await
         .map_err(|error| {
             RunFailure::new(
@@ -3759,7 +3768,7 @@ async fn terminate_encoder(
                 format!("failed to drain FFmpeg diagnostics after {reason}: {error}"),
             )
         })?;
-    Ok(())
+    Ok(last_output(&bytes))
 }
 
 fn validate_mp4(path: &std::path::Path, max_bytes: u64) -> Result<(), RunFailure> {

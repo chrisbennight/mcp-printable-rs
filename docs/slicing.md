@@ -272,7 +272,7 @@ honors `PRINTABLE_GEOMETRY_WORKER_BIN` and
 expanded instances, pairs and time. A timed-out child is killed. Generated
 deposition, toolhead sweeps and bed exclusions remain separate final-G-code
 checks with their own coverage and assumptions.
-Inline preflight state holds every finding. Of the footprint geometry it holds
+Inline preflight state holds every retained finding. Of the footprint geometry it holds
 the first 32 `items` and `separations` per plate; counts and
 `*_inline_truncated` say when there are more. The complete report artifact has
 them all; verify its SHA-256.
@@ -517,7 +517,11 @@ branch ran. Later XYZ coordinates alone cannot restore physical extrusion
 history. The report keeps earlier findings and identifies gaps in coverage.
 An absolute extrusion move without a known E origin also leaves that material's
 retraction debt uncertain. Later numerical E resets do not establish physical
-extrusion; those moves cannot create definite deposited obstacles.
+extrusion; those moves cannot create definite deposited obstacles. Each analysis
+keeps at most `PRINTABLE_COLLISION_FINDINGS_MAX` collision findings (default
+512), then stops with `findings_truncated: true` and incomplete coverage.
+Established findings remain blocked. `potential_findings_truncated: true` means
+that more possible overlaps were left out while the analysis went on.
 Unsupported motion remains explicit; the preview's sampled arcs do not certify
 clearance. Warping, loose components and nozzle buildup can cause physical
 contact outside the model. No collision report establishes adhesion, strength or

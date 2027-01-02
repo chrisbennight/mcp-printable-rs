@@ -12,12 +12,15 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+from printable_bridge.config import BridgeConfig
 from printable_bridge.execution import (
     MAX_RESULT_BYTES,
     WATCHDOG_RESTART_EXIT_CODE,
     CodeExecutionError,
     execute_code,
 )
+from printable_bridge.framing import encode_json
+from printable_bridge.envelope import failure, success
 from printable_bridge.watchdog import NoopExecutionWatchdog
 
 
@@ -182,6 +185,33 @@ result = "finished"
             response["stdout"],
         )
         self.assertTrue(response["stdout_truncated"])
+
+    def test_the_longest_kept_output_fits_the_reply(self) -> None:
+        kept = 1024 * 1024
+        config = BridgeConfig.from_env(
+            {
+                "PRINTABLE_TOOL_LOG_MAX_MIB": "1",
+                "PRINTABLE_BLENDER_MAX_FRAME_BYTES": "1024",
+            }
+        )
+        fill = (
+            f"import sys\ntext = '\\x01' * {2 * kept}\n"
+            "sys.stdout.write(text)\nsys.stderr.write(text)\n"
+        )
+        response = self.execute(
+            fill + f"result = 'x' * {MAX_RESULT_BYTES - 2}",
+            timeout_seconds=30.0,
+            max_output_bytes=kept,
+        )
+        self.assertTrue(response["stdout"].startswith("\x01" * kept))
+        encode_json(success("id", response), config.max_reply_bytes)
+        with self.assertRaises(CodeExecutionError) as raised:
+            self.execute(
+                fill + "raise ValueError(text)",
+                timeout_seconds=30.0,
+                max_output_bytes=kept,
+            )
+        encode_json(failure("id", str(raised.exception)), config.max_reply_bytes)
 
     def test_background_python_thread_forces_process_recovery(self) -> None:
         completed = self.execute_subprocess(

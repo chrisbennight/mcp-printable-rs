@@ -471,13 +471,15 @@ def execute_code(
                     "code left background processes running; wait for them before returning"
                 )
         if execution_error is not None:
+            described = _BoundedText(max_output_bytes)
+            described.write(str(execution_error))
             captured = "".join(
                 f"\n{name}:\n{stream.value()}"
                 for name, stream in (("stdout", stdout), ("stderr", stderr))
                 if stream.value()
             )
             raise CodeExecutionError(
-                f"{execution_error}{captured}"
+                f"{described.value()}{captured}"
             ) from execution_error
         response = {
             "result": normalized_result,

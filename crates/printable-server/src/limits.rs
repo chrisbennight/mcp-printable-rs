@@ -20,6 +20,8 @@ pub struct Limits {
     pub geometry_time: Duration,
     /// Model library requests served at once.
     pub library_requests: usize,
+    /// Collision findings one check of a toolpath keeps in memory.
+    pub collision_findings: usize,
     /// How much of one output stream of a tool run is kept.
     pub tool_log_bytes: u64,
     /// How long an upload may stay open without `begin`, `chunk` or `commit`.
@@ -45,6 +47,7 @@ impl Limits {
             compare_bytes: bytes("PRINTABLE_COMPARE_MAX_MIB", 128)?,
             geometry_time: seconds("PRINTABLE_GEOMETRY_TIMEOUT_SECONDS", 600)?,
             library_requests: value("PRINTABLE_LIBRARY_CONCURRENCY", 2)?,
+            collision_findings: value("PRINTABLE_COLLISION_FINDINGS_MAX", 512)?,
             tool_log_bytes: bytes(printable_scad::LOG_SETTING, 8)?,
             upload_idle: seconds("PRINTABLE_UPLOAD_IDLE_SECONDS", 300)?,
         })
@@ -64,6 +67,23 @@ impl Limits {
     /// Use these limits for the whole process. The first call decides.
     pub fn apply(self) {
         let _ = CONFIGURED.set(self);
+    }
+}
+
+/// Options for a connection to Blender. A reply may always be large enough for
+/// the whole kept output of executed code: an error text and two output
+/// streams, where JSON can write one byte as six, and 2 MiB for the code's
+/// result and the other fields. The bridge states the length in four bytes.
+pub(crate) fn blender_options() -> printable_blender::ClientOptions {
+    let output = limits()
+        .tool_log_bytes
+        .saturating_mul(18)
+        .saturating_add(2 << 20)
+        .min(u64::from(u32::MAX));
+    let defaults = printable_blender::ClientOptions::default();
+    printable_blender::ClientOptions {
+        max_frame_length: defaults.max_frame_length.max(output as usize),
+        ..defaults
     }
 }
 

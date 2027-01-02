@@ -99,6 +99,17 @@ class BridgeConfig:
     # EEVEE samples for bridge renders; None keeps each scene's own setting.
     eevee_samples: int | None = None
 
+    @property
+    def max_reply_bytes(self) -> int:
+        """Largest reply: always enough for the whole kept output of executed code.
+
+        That is an error text and two output streams, where JSON can write one
+        byte as six, and 2 MiB for the code's result and the other fields.
+        """
+        return max(
+            self.max_frame_bytes, 18 * self.tool_log_max_bytes + 2 * 1024 * 1024
+        )
+
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> BridgeConfig:
         values = os.environ if env is None else env
@@ -166,8 +177,10 @@ class BridgeConfig:
             workspace_root=workspace_root,
             render_device=render_device,
             role=role,
+            # The bridge states a reply's length in four bytes; above 227 MiB
+            # the longest reply would not fit.
             tool_log_max_bytes=_integer(
-                values, "PRINTABLE_TOOL_LOG_MAX_MIB", 8, 1, 1024
+                values, "PRINTABLE_TOOL_LOG_MAX_MIB", 8, 1, 227
             )
             * 1024
             * 1024,

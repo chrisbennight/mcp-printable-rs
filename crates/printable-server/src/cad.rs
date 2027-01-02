@@ -398,7 +398,9 @@ impl CadWorker {
                 Ok(()) => result,
                 Err(error) => {
                     tracing::error!(code = error.code(), error = %error, "could not persist terminal CAD state");
-                    Err(ToolError::Cad("CAD completion could not be recorded; inspect status and retained outputs before retrying".into()))
+                    Err(ToolError::Cad(format!(
+                        "CAD completion could not be recorded: {error}; inspect status and retained outputs before retrying"
+                    )))
                 }
             };
             *active = None;
