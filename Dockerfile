@@ -85,7 +85,7 @@ FROM scratch AS smoke-export
 COPY --from=smoke-build /app/target/release/printable-smoke /printable-smoke
 
 # Keep the same CPython ABI as Orca's embedded interpreter.
-FROM python:3.12.16-slim-trixie@sha256:05a994d2344eb364cc186910f4fc8786a38215f39f00d0acc25bff33a08f4177 AS slicer-python
+FROM python:3.12.16-slim-trixie@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd AS slicer-python
 RUN install -D /usr/local/bin/python3.12 /orca-python/bin/python3.12 \
  && install -D /usr/local/lib/libpython3.12.so.1.0 /orca-python/lib/libpython3.12.so.1.0 \
  && install -m 0644 /usr/local/lib/libpython3.so /orca-python/lib/libpython3.so \
