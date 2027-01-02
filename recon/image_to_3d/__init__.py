@@ -34,6 +34,8 @@ def _profile(params, size):
         raise ValueError(f"No {material} temperature for this build plate on {printer}. Select a compatible surface.")
     if min(size) < float(profile["outer_wall_line_width"]) - 1e-9:
         raise ValueError("Image is narrower than one line of filament")
+    if round(params["layer_height"], 6) <= 0:
+        raise ValueError("layer_height is too small to write to the print file, which has six decimals")
     first_layer, reach = float(profile["initial_layer_print_height"]), float(profile["printable_height"])
     if not first_layer <= params["max_height_mm"] <= reach:
         raise ValueError(f"max_height_mm must be from {first_layer:g} mm, the first layer, to {reach:g} mm, "

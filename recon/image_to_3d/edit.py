@@ -63,6 +63,9 @@ def _swap(job, printed, change):
         shared = [key for key in ("slot", "mapping_id") if key in spool and other.get(key) == spool[key]]
         if shared and other["name"] in others - {spool["name"]}:
             raise ValueError(f"{shared[0]} {spool[shared[0]]} holds {other['name']}, which the plan still uses")
+        if other["name"] in others and other["name"].strip() == spool["name"].strip() and any(
+                other.get(key) != spool.get(key) for key in ("color", "td", "measured", "filament_id")):
+            raise ValueError(f"another section still uses {other['name']}, so give the new filament another name")
         if not shared and other["name"].strip() != spool["name"].strip():
             given.append(other)
     job.use([*given, spool])

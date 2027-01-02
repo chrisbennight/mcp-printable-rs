@@ -269,7 +269,7 @@ as both are predicted to print. `plan.original` in the result has the original's
 | `move` | `section`, `to` | Moves a section to another place in the order |
 | `thickness` | `section`, and `thickness_mm` or `add_layers` | Makes a section thicker or thinner, in steps of `layer_height`. `0` mm removes it |
 | `recolor` | `color`, and optionally `area`, `like`, `tolerance` | Gives part of the picture another colour, within the filaments of the plan. The rest keeps its heights, unless what is left of a raised part is too narrow to print |
-| `plan_again` | `keep_sections`, `keep_filaments`, `exclude`, `max_colors`, `max_swaps`, all optional | Chooses everything else again. A kept section keeps its filament, thickness and height in the print. A kept filament may move. Limits you leave out stay as they were |
+| `plan_again` | `keep_sections`, `keep_filaments`, `exclude`, `max_colors`, `max_swaps`, all optional | Chooses everything else again. Every layer of a kept section stays where it is, with its filament. More layers of the same filament can be added directly below or above it. A kept filament may move. Limits you leave out stay as they were |
 
 Sections are numbered from 1 at the bottom, as in `plan.sections`. After an edit
 that adds, removes or moves one, later edits in the same list use the new numbers.

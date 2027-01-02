@@ -16,7 +16,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from image_to_3d import _restore, _thin_features, edit_plan, plan
+from image_to_3d import _profile, _restore, _thin_features, edit_plan, plan
 from image_to_3d.detail import printable
 from image_to_3d.export import _print_settings
 from image_to_3d.filaments import candidates, outside_measured_conditions, resolve, select
@@ -423,6 +423,10 @@ class EditPlans(unittest.TestCase):
         with ZipFile(output / "plan.zip") as archive:
             names = [f["name"].strip() for f in json.loads(archive.read("plan.json"))["settings"]["filaments"]]
         self.assertEqual(names.count("Ink"), 1)
+        # A change to one section leaves another with the same filament alone.
+        with self.assertRaisesRegex(ValueError, "another section still uses White"):
+            self.edit({"edit": "swap", "section": 3, "with": {"name": "White"}},
+                      {"edit": "swap", "section": 1, "with": {"name": "White", "color": "#FFEECC"}})
         with self.assertRaisesRegex(ValueError, "edit 1, swap: mapping_id 1 holds Ink"):
             self.edit({"edit": "swap", "filament": "Red", "with": {"name": "Cyan", "mapping_id": 1}})
 
@@ -475,6 +479,8 @@ class EditPlans(unittest.TestCase):
         self.assertEqual(used, {"Ink", "White"})
 
     def test_a_damaged_plan_file_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "layer_height is too small"):
+            _profile({"printer": "P1S", "nozzle_diameter": 0.4, "layer_height": 1e-10}, (12, 12))
         broken = self.root / "broken.zip"
         with ZipFile(self.root / "plan.zip") as source, ZipFile(broken, "w") as archive:
             for name in source.namelist():
