@@ -303,6 +303,8 @@ class ImageTo3D(unittest.TestCase):
             with Image.open(directory / "preview.png") as preview:
                 self.assertLess(preview.getpixel((0, 0))[0], preview.getpixel((preview.width - 1, 0))[0])
             with ZipFile(directory / "model.3mf") as archive:
+                # Written as ZIP64, which a model of more than 2 GiB needs.
+                self.assertEqual(archive.getinfo("3D/Objects/object_1.model").extract_version, 45)
                 settings = json.loads(archive.read("Metadata/project_settings.config"))
                 self.assertEqual(settings["filament_colour"], result["colors"])
                 self.assertEqual(settings["filament_type"], ["PLA"] * 3)

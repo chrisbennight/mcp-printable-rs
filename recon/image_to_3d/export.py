@@ -115,7 +115,8 @@ def _write_mesh(zf: zipfile.ZipFile, vertices: np.ndarray, triangles: np.ndarray
     """Stream numeric mesh data instead of keeping millions of XML nodes."""
     import io
 
-    with zf.open(OBJECT_PATH.lstrip("/"), "w") as raw, io.BufferedWriter(raw) as stream:
+    # The size is unknown until the end, so allow for more than 2 GiB from the start.
+    with zf.open(OBJECT_PATH.lstrip("/"), "w", force_zip64=True) as raw, io.BufferedWriter(raw) as stream:
         stream.write((
             f'<model xmlns="{CORE_NS}" xmlns:p="{PROD_NS}" xmlns:BambuStudio="{BAMBU_NS}" '
             f'unit="millimeter" xml:lang="en-US" requiredextensions="p">'
