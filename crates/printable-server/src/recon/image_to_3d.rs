@@ -342,6 +342,12 @@ pub struct EditImagePlanRequest {
     build_plate: Option<BuildPlate>,
 }
 
+/// The most of `plan.json` that is read. `heights.png` has room for 65,536 layers,
+/// which take about 1.2 MiB. A candidate spool takes about 0.5 KiB with every
+/// field filled in and 1.4 KiB with the longest name, so the rest has room for
+/// over 10,000 of those. The whole built-in filament table takes under 10 KiB.
+const MAX_PLAN_JSON: u64 = 16 << 20;
+
 /// The sections of a saved plan, as the planner reads them.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -430,11 +436,20 @@ impl EditImagePlanRequest {
         let member = archive
             .by_name("plan.json")
             .map_err(|error| invalid(error.to_string()))?;
-        // The most layers a plan can have take less than 2 MiB.
-        let document: Value = serde_json::from_reader(std::io::BufReader::new(
-            std::io::Read::take(member, 16 << 20),
-        ))
+        let mut text = Vec::new();
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(member, MAX_PLAN_JSON + 1),
+            &mut text,
+        )
         .map_err(|error| invalid(error.to_string()))?;
+        if text.len() as u64 > MAX_PLAN_JSON {
+            return Err(invalid(format!(
+                "its plan.json is larger than {} MiB, which is more than any print needs",
+                MAX_PLAN_JSON >> 20
+            )));
+        }
+        let document: Value =
+            serde_json::from_slice(&text).map_err(|error| invalid(error.to_string()))?;
         if document["format"] != "printable-image-plan" || document["version"] != 1 {
             return Err(invalid(
                 "plan.json needs the format printable-image-plan, version 1".into(),
@@ -1074,8 +1089,7 @@ else:
         let mut none = edit(swap.clone());
         none.edits = serde_json::from_value(json!([{"edit":"plan_again","max_colors":0}])).unwrap();
         assert!(none.validate().is_err());
-        let changes: [fn(&mut Value); 7] = [
-            |plan| plan["sections"][0]["filament"] = json!("x".repeat(17 << 20)),
+        let changes: [fn(&mut Value); 6] = [
             |plan| plan["version"] = json!(2),
             |plan| plan["sections"] = json!([]),
             |plan| plan["sections"][0]["layer_heights_mm"][1] = json!(-1),
@@ -1090,6 +1104,16 @@ else:
                 .unwrap_err();
             assert!(error.to_string().contains("not a usable plan"), "{error}");
         }
+        save_plan(&worker, |plan| {
+            plan["sections"][0]["filament"] = json!("x".repeat(17 << 20))
+        });
+        let error = worker.submit_edit_image_plan(edit(swap)).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("plan.json is larger than 16 MiB"),
+            "{error}"
+        );
     }
 
     #[tokio::test]
