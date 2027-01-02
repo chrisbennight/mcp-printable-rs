@@ -39,8 +39,8 @@ pub enum ScadError {
     Output(std::io::Error),
     #[error("OpenSCAD process task failed: {0}")]
     Task(String),
-    #[error("OpenSCAD exceeded the caller-selected work budget")]
-    Timeout,
+    #[error("OpenSCAD exceeded the caller-selected work budget{output}")]
+    Timeout { output: String },
     #[error("OpenSCAD failed with status {status}: {diagnostic}")]
     Failed { status: String, diagnostic: String },
 }
@@ -51,7 +51,7 @@ impl ScadError {
             Self::Unavailable | Self::Spawn(_) => "openscad_unavailable",
             Self::InvalidBudget | Self::InvalidOutputLimit => "validation",
             Self::Wait(_) | Self::Cleanup(_) | Self::Output(_) | Self::Task(_) => "openscad_io",
-            Self::Timeout => "openscad_timeout",
+            Self::Timeout { .. } => "openscad_timeout",
             Self::Failed { .. } => "openscad_failed",
         }
     }
@@ -308,8 +308,8 @@ async fn run_process(
             return Err(ScadError::Wait(error));
         }
         Err(_) => {
-            terminate_and_reap(cleanup_target, &mut child, &mut output_task).await?;
-            return Err(ScadError::Timeout);
+            let output = terminate_and_reap(cleanup_target, &mut child, &mut output_task).await?;
+            return Err(ScadError::Timeout { output });
         }
     };
     let (stdout, stderr) = match output {
@@ -327,17 +327,12 @@ async fn run_process(
     };
 
     if !status.success() {
-        let diagnostic = if stderr.bytes.is_empty() {
-            String::from_utf8_lossy(&stdout.bytes).into_owned()
-        } else {
-            String::from_utf8_lossy(&stderr.bytes).into_owned()
-        };
         return Err(ScadError::Failed {
             status: status
                 .code()
                 .map(|code| code.to_string())
                 .unwrap_or_else(|| "signal".to_string()),
-            diagnostic,
+            diagnostic: both_streams(&stdout, &stderr),
         });
     }
 
@@ -365,11 +360,12 @@ struct ProcessCleanupTarget(Pid);
 #[derive(Clone, Copy)]
 struct ProcessCleanupTarget;
 
+/// Stop the process and return what it had written, to append to the error.
 async fn terminate_and_reap(
     cleanup_target: ProcessCleanupTarget,
     child: &mut Child,
     output_task: &mut JoinHandle<Result<(Captured, Captured), std::io::Error>>,
-) -> Result<(), ScadError> {
+) -> Result<String, ScadError> {
     #[cfg(unix)]
     tolerate_missing_process(kill_process_group(cleanup_target.0, Signal::KILL))?;
     #[cfg(not(unix))]
@@ -380,9 +376,33 @@ async fn terminate_and_reap(
     if child.id().is_some() {
         child.wait().await.map_err(ScadError::Wait)?;
     }
-    output_task.abort();
-    let _ = output_task.await;
-    Ok(())
+    // The pipes close with the process group; do not wait for one that stays
+    // open all the same.
+    let output = tokio::time::timeout(Duration::from_secs(5), &mut *output_task).await;
+    Ok(match output {
+        Ok(Ok(Ok((stdout, stderr)))) => match both_streams(&stdout, &stderr) {
+            text if text.is_empty() => text,
+            text => format!("; its output was: {text}"),
+        },
+        Ok(Ok(Err(error))) => format!("; its output could not be read: {error}"),
+        Ok(Err(error)) => format!("; its output could not be read: {error}"),
+        Err(_) => {
+            output_task.abort();
+            let _ = output_task.await;
+            "; its output could not be read: a process kept it open".into()
+        }
+    })
+}
+
+/// Everything the tool wrote; the streams are named when both have text.
+fn both_streams(stdout: &Captured, stderr: &Captured) -> String {
+    let stdout = String::from_utf8_lossy(&stdout.bytes);
+    let stderr = String::from_utf8_lossy(&stderr.bytes);
+    if stdout.is_empty() || stderr.is_empty() {
+        format!("{stderr}{stdout}")
+    } else {
+        format!("stderr:\n{stderr}\nstdout:\n{stdout}")
+    }
 }
 
 #[cfg(unix)]
@@ -409,23 +429,30 @@ async fn capture(
 
 /// Read a tool's output to its end and keep the first `limit` bytes, so that a
 /// runaway tool cannot use up the memory. Returns whether the log is longer
-/// than that, which the kept text then says too.
+/// than that, which the kept text then says too, also when the reading is
+/// stopped before the end.
 pub async fn read_log(
     mut reader: impl AsyncRead + Unpin,
     output: &mut Vec<u8>,
     limit: u64,
 ) -> Result<bool, std::io::Error> {
     (&mut reader).take(limit).read_to_end(output).await?;
-    let rest = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?;
-    if rest > 0 {
-        output.extend_from_slice(
-            format!(
-                "\n[{rest} more bytes were not kept anywhere; {LOG_SETTING} sets how much is]\n"
-            )
-            .as_bytes(),
-        );
+    let mut next = [0];
+    if reader.read(&mut next).await? == 0 {
+        return Ok(false);
     }
-    Ok(rest > 0)
+    let kept = output.len();
+    output.extend_from_slice(
+        format!("\n[more bytes were not kept anywhere; {LOG_SETTING} sets how much is]\n")
+            .as_bytes(),
+    );
+    let rest = 1 + tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?;
+    output.truncate(kept);
+    output.extend_from_slice(
+        format!("\n[{rest} more bytes were not kept anywhere; {LOG_SETTING} sets how much is]\n")
+            .as_bytes(),
+    );
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -447,6 +474,40 @@ mod tests {
 
     fn shell_runner() -> Arc<ScadRunner> {
         Arc::new(ScadRunner::discover(Some(PathBuf::from("/bin/sh")), 1))
+    }
+
+    #[tokio::test]
+    async fn a_log_cut_while_the_tool_still_runs_says_so() {
+        let (mut tool, log) = tokio::io::duplex(64);
+        tokio::io::AsyncWriteExt::write_all(&mut tool, b"0123456789")
+            .await
+            .expect("write");
+        let mut kept = Vec::new();
+        let read = tokio::time::timeout(Duration::from_millis(50), read_log(log, &mut kept, 4));
+        assert!(read.await.is_err(), "the tool has not closed its output");
+        let kept = String::from_utf8(kept).expect("text");
+        assert!(
+            kept.starts_with("0123\n[more bytes were not kept"),
+            "{kept}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failure_and_a_timeout_return_both_streams() {
+        for (body, budget) in [
+            ("echo one; echo two >&2; exit 3", RUN_TIMEOUT),
+            ("echo one; echo two >&2; sleep 60", Duration::from_secs(2)),
+        ] {
+            let (_directory, script_path) = script(body);
+            let permit = shell_runner().acquire().await.expect("permit");
+            let args = vec![script_path.display().to_string()];
+            let error = permit.run(args, budget, 1024).await.expect_err("must fail");
+            let message = error.to_string();
+            assert!(
+                message.contains("stderr:\ntwo") && message.contains("stdout:\none"),
+                "{message}"
+            );
+        }
     }
 
     #[tokio::test]

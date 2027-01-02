@@ -118,6 +118,8 @@ fn the_slicers_report_is_kept_as_it_is_with_every_substitution() {
     assert_eq!(keys.as_array().unwrap().len(), 41);
     assert_eq!(keys[0], "setting_00");
     assert!(keys[40].as_str().unwrap().contains("no key"));
+    let messages = read(&json!({"warnings":warnings}).to_string()).0["messages"].clone();
+    assert_eq!(messages, json!(["from a to b", "no key"]));
     for state in [read("{").0, read("{").1] {
         assert_eq!(state["state"], "unavailable");
         assert!(state["reason"].as_str().unwrap().contains("not valid JSON"));
@@ -204,8 +206,8 @@ shutil.copyfile(root/'fixture.gcode',output/'plate_1.gcode')
     .unwrap();
     assert_eq!(retained.data["preflight"], state["preflight"]);
     assert_eq!(
-        state["settings_substitutions"],
-        json!({"state":"reported","keys":["ironing_type"]})
+        state["settings_substitutions"]["keys"],
+        json!(["ironing_type"])
     );
     assert_eq!(
         state["native_warnings"],

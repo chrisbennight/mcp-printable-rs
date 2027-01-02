@@ -6278,7 +6278,9 @@ async fn scad_cross_section(
         let remaining = deadline
             .checked_duration_since(tokio::time::Instant::now())
             .filter(|remaining| !remaining.is_zero())
-            .ok_or(printable_scad::ScadError::Timeout)?;
+            .ok_or(printable_scad::ScadError::Timeout {
+                output: String::new(),
+            })?;
         let projection_args = printable_scad::compile_args(
             &job.output_path.to_string_lossy(),
             &cross_section.projection_source_path.to_string_lossy(),

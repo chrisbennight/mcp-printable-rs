@@ -129,8 +129,8 @@ suggestions do not restrict numeric values. Complex serialization, unresolved
 definitions and combinations retain native validation; a failed slice repeats
 Orca's reason. When the engine reports structured warnings, completed status
 and retained slice provenance include `settings_substitutions`. In the
-`reported` state, `keys` lists the settings the engine replaced. The
-`unavailable` state reports an invalid native report with its cause. Older runs
+`reported` state, `keys` lists the settings the engine replaced and `messages`
+holds its own text for them. The `unavailable` state reports an invalid native report with its cause. Older runs
 and engines may omit the field. The engine's own `result.json` is retained as
 written.
 

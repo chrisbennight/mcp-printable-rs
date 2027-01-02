@@ -312,8 +312,9 @@ with tempfile.TemporaryDirectory() as directory:
                 log = project / model / "build-log.json"
                 raise RuntimeError(f"slice failed: {state}; {log.read_text() if log.exists() else 'no log'}")
             if model == "x1c":
-                assert state["settings_substitutions"] == {
-                    "state": "reported", "keys": ["ironing_type"]}
+                substitutions = state["settings_substitutions"]
+                assert substitutions["state"] == "reported" and substitutions["keys"] == ["ironing_type"], substitutions
+                assert substitutions["messages"], substitutions
                 retained_result = json.loads((project / model / "result.json").read_text())
                 assert any(warning.get("key") == "ironing_type"
                            for warning in retained_result["warnings"]), retained_result["warnings"]

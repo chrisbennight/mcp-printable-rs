@@ -335,8 +335,15 @@ struct SliceOutputs {
 #[derive(Serialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub(crate) enum SettingsSubstitutions {
-    Reported { keys: Vec<String> },
-    Unavailable { reason: String },
+    Reported {
+        keys: Vec<String>,
+        /// The slicer's own text for each replacement.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        messages: Vec<String>,
+    },
+    Unavailable {
+        reason: String,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1692,20 +1699,25 @@ fn public_native_result(path: &Path) -> Result<PublicNativeResult, ToolError> {
     Ok((bytes, substitutions, NativeWarnings::read(&report)))
 }
 
-/// The setting each substitution names, or the whole warning when it names none.
+/// The setting and the text of each substitution, or the whole warning where it
+/// has none.
 fn settings_substitutions(warnings: &[Value]) -> SettingsSubstitutions {
-    SettingsSubstitutions::Reported {
-        keys: warnings
+    let each = |field: &str| {
+        warnings
             .iter()
             .filter(|warning| warning["class"] == "config_value_substituted")
             .map(|warning| {
-                warning["key"]
+                warning[field]
                     .as_str()
                     .map_or_else(|| warning.to_string(), str::to_owned)
             })
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .collect(),
+            .collect()
+    };
+    SettingsSubstitutions::Reported {
+        keys: each("key"),
+        messages: each("text"),
     }
 }
 
