@@ -25,8 +25,8 @@ pub enum ToolError {
     #[error(transparent)]
     Printer(#[from] bambuddy_api::ApiError),
     /// `data_base64` was not valid base64.
-    #[error("data_base64 is not valid base64")]
-    InvalidBase64,
+    #[error("data_base64 is not valid base64: {0}")]
+    InvalidBase64(base64::DecodeError),
     /// A single request's decoded payload exceeds the per-request limit. Large
     /// artifacts must use the chunked upload tools instead of one buffered body.
     #[error(
@@ -114,7 +114,7 @@ impl ToolError {
             }
             ToolError::Printer(bambuddy_api::ApiError::Rejected(_)) => "printer_rejected",
             ToolError::Printer(_) => "printer",
-            ToolError::InvalidBase64 => "invalid_base64",
+            ToolError::InvalidBase64(_) => "invalid_base64",
             ToolError::PayloadTooLarge(_) => "payload_too_large",
             ToolError::UploadNotFound => "upload_not_found",
             ToolError::TooManyUploads(_) => "too_many_uploads",

@@ -11,9 +11,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{GeometryError, TriangleMesh};
 
-/// Regions smaller than this share of the check's whole area are not
-/// reported on their own.
-const MIN_REGION_SHARE: f64 = 0.01;
 /// Faces within this distance of the lowest point, as a fraction of the
 /// mesh's largest extent, rest on the build plate.
 const BED_TOLERANCE: f64 = 1e-6;
@@ -38,8 +35,7 @@ pub struct PrintChecks {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SurfaceFinding {
     pub area_mm2: f64,
-    /// The connected regions, largest first. Small regions are
-    /// counted in `area_mm2` but not listed.
+    /// Every connected region with an area, largest first.
     pub regions: Vec<SurfaceRegion>,
 }
 
@@ -200,7 +196,12 @@ fn finding(mesh: &TriangleMesh, flagged: &[bool], head: &[(u32, [f64; 3])]) -> S
         }
     }
     totals.sort_by(|a, b| b.1.total_cmp(&a.1));
-    totals.retain(|(_, area, _)| *area >= MIN_REGION_SHARE * area_mm2 && *area > 0.0);
+    // A region without area has no centre to report.
+    totals.retain(|(_, area, _)| *area > 0.0);
+    slot.fill(usize::MAX);
+    for (index, (region, _, _)) in totals.iter().enumerate() {
+        slot[*region] = index;
+    }
     // Move each centre onto its region: to the nearest centre of its faces.
     let targets: Vec<[f64; 3]> = totals
         .iter()
@@ -211,10 +212,10 @@ fn finding(mesh: &TriangleMesh, flagged: &[bool], head: &[(u32, [f64; 3])]) -> S
         if !flagged[face] {
             continue;
         }
-        let region = root(&mut parent, face);
-        let Some(index) = totals.iter().position(|(root, _, _)| *root == region) else {
+        let index = slot[root(&mut parent, face)];
+        if index == usize::MAX {
             continue;
-        };
+        }
         let centre = centroid(triangle.map(|index| mesh.vertices[index as usize]));
         let distance = squared_distance(centre, targets[index]);
         if distance < nearest[index].0 {
@@ -395,7 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn regions_are_listed_largest_first_and_small_ones_left_out() {
+    fn every_region_is_listed_largest_first() {
         // Two separate overhanging shelves of different sizes, and a speck.
         let mut mesh = cuboid([0.0, 0.0, 10.0], [10.0, 10.0, 11.0]);
         for (low, high) in [
@@ -414,8 +415,13 @@ mod tests {
         }
         let found = overhang(&mesh, 45.0, &[(0, [0.0; 3])]);
         let areas: Vec<f64> = found.regions.iter().map(|region| region.area_mm2).collect();
-        assert_eq!(areas.len(), 2, "{found:?}");
+        assert_eq!(areas.len(), 3, "{found:?}");
         assert!((areas[0] - 400.0).abs() < 1e-9 && (areas[1] - 100.0).abs() < 1e-9);
+        assert!((areas[2] - 0.01).abs() < 1e-9);
+        assert!(
+            (found.regions[2].centre_mm[0] - 50.05).abs() < 0.05,
+            "{found:?}"
+        );
         assert!((found.area_mm2 - 500.01).abs() < 1e-9);
     }
 }

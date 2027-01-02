@@ -6376,7 +6376,7 @@ fn decode_bounded(data_base64: &str) -> Result<Vec<u8>, ToolError> {
     }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data_base64.as_bytes())
-        .map_err(|_| ToolError::InvalidBase64)?;
+        .map_err(ToolError::InvalidBase64)?;
     if bytes.len() > CHUNK_MAX_DECODED {
         return Err(ToolError::PayloadTooLarge(CHUNK_MAX_DECODED));
     }

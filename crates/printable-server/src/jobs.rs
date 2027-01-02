@@ -1385,10 +1385,21 @@ async fn probe_encoder(binary: PathBuf) -> Value {
         .arg("-")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
+    let mut output = Vec::new();
     match command.spawn() {
-        Ok(mut child) => match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
+        Ok(mut child) => match tokio::time::timeout(Duration::from_secs(5), async {
+            let stderr = child.stderr.take().expect("piped stderr");
+            let (status, read) = tokio::join!(
+                child.wait(),
+                crate::limits::read_tool_log(stderr, &mut output)
+            );
+            read?;
+            status
+        })
+        .await
+        {
             Ok(Ok(status)) if status.success() => json!({
                 "available": true,
                 "binary": binary,
@@ -1398,7 +1409,10 @@ async fn probe_encoder(binary: PathBuf) -> Value {
                 "available": false,
                 "binary": binary,
                 "encoder": "libx264",
-                "error": format!("FFmpeg libx264 encode probe exited with {status}"),
+                "error": format!(
+                    "FFmpeg libx264 encode probe exited with {status}{}",
+                    last_output(&output)
+                ),
             }),
             Ok(Err(error)) => json!({
                 "available": false,
@@ -1408,10 +1422,11 @@ async fn probe_encoder(binary: PathBuf) -> Value {
             }),
             Err(_) => {
                 let cleanup = terminate_encoder_probe(&mut child).await;
+                let output = last_output(&output);
                 let error = match cleanup {
-                    Ok(()) => "FFmpeg libx264 encode probe timed out".to_string(),
+                    Ok(()) => format!("FFmpeg libx264 encode probe timed out{output}"),
                     Err(cleanup) => format!(
-                        "FFmpeg libx264 encode probe timed out and cleanup failed: {cleanup}"
+                        "FFmpeg libx264 encode probe timed out and cleanup failed: {cleanup}{output}"
                     ),
                 };
                 json!({
@@ -7775,7 +7790,7 @@ printf '%s' '{"report":{"fixed":{"vertices":8,"triangles":12,"bounds":{"minimum_
         let version_only = temp.path().join("version-only-ffmpeg");
         std::fs::write(
             &version_only,
-            "#!/bin/sh\n[ \"$1\" = \"-version\" ] && exit 0\nexit 9\n",
+            "#!/bin/sh\n[ \"$1\" = \"-version\" ] && exit 0\necho 'Unknown encoder' >&2\nexit 9\n",
         )
         .expect("write version-only fake");
         for binary in [&capable, &version_only] {
@@ -7789,11 +7804,10 @@ printf '%s' '{"report":{"fixed":{"vertices":8,"triangles":12,"bounds":{"minimum_
         assert_eq!(available["encoder"], json!("libx264"));
         let unavailable = probe_encoder(version_only).await;
         assert_eq!(unavailable["available"], json!(false));
+        let error = unavailable["error"].as_str().expect("probe error");
         assert!(
-            unavailable["error"]
-                .as_str()
-                .expect("probe error")
-                .contains("libx264 encode probe")
+            error.contains("libx264 encode probe") && error.contains("Unknown encoder"),
+            "{error}"
         );
     }
 

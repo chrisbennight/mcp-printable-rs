@@ -771,6 +771,36 @@ async fn cancellation_releases_admission_and_unknown_running_state_is_interrupte
     );
 }
 
+#[tokio::test]
+async fn a_final_record_that_cannot_be_saved_keeps_its_outcome_and_the_cause() {
+    let directory = tempfile::tempdir().unwrap();
+    let worker = fixture(directory.path(), true);
+    worker.prepare(params()).await.unwrap();
+    // A directory in the record's place makes saving it fail.
+    let record = directory.path().join("projects/part/slice/state.json");
+    std::fs::remove_file(&record).unwrap();
+    std::fs::create_dir(&record).unwrap();
+    worker.status(handle(), true).await.unwrap();
+    let state = terminal(&worker).await;
+    assert_eq!(state["status"], "cancelled");
+    assert_eq!(state["error"], "slice cancelled");
+    let cause = worker
+        .workspace
+        .write_generated_bytes("projects/part/slice/state.json", b"{}", true)
+        .unwrap_err()
+        .to_string();
+    let reported = state["persistence_error"].as_str().unwrap();
+    assert!(reported.contains(&cause), "{reported} lacks {cause}");
+    assert_eq!(worker.admission.available_permits(), 1);
+    // A new slice in the same place replaces the kept record.
+    std::fs::remove_dir_all(record.parent().unwrap()).unwrap();
+    worker.prepare(params()).await.unwrap();
+    worker.status(handle(), true).await.unwrap();
+    let state = terminal(&worker).await;
+    assert_eq!(state["status"], "cancelled");
+    assert!(state.get("persistence_error").is_none(), "{state}");
+}
+
 /// Replace the fake slicer with one that exports a plate preview after
 /// `delay` seconds, and otherwise slices as the fixture's does.
 fn fake_preview(root: &Path, delay: f64) -> Vec<u8> {

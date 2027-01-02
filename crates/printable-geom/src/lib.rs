@@ -406,7 +406,7 @@ fn prepare_mesh(
         mesh.triangles.clone(),
         TriMeshFlags::CONNECTED_COMPONENTS,
     )
-    .map_err(|_| GeometryError::EmptyMesh)?;
+    .map_err(|error| GeometryError::Kernel(error.to_string()))?;
     let component_signed_volumes =
         trimesh
             .connected_components()

@@ -1921,8 +1921,11 @@ async fn workspace_write_refuses_overwrite_and_bad_base64() {
     )
     .await
     .expect_err("bad base64 rejected");
-    assert!(matches!(err, ToolError::InvalidBase64));
-    assert_eq!(err.to_string(), "data_base64 is not valid base64");
+    assert!(matches!(err, ToolError::InvalidBase64(_)));
+    assert_eq!(
+        err.to_string(),
+        "data_base64 is not valid base64: Invalid symbol 32, offset 3."
+    );
 }
 
 #[tokio::test]

@@ -709,7 +709,7 @@ pub async fn upload(
             status.into_response()
         })
         .await
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        .unwrap_or_else(task_failed);
     }
     tokio::spawn(async move {
         let result = receive(body, transfer.expected_size, transfer.expected_digest, &transfer.cancellation, files.max_bytes, Arc::clone(&files.workspace)).await;
@@ -740,12 +740,21 @@ pub async fn upload(
                     rejected.into_response()
                 }
             }
-        }).await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
-    }).await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        }).await.unwrap_or_else(task_failed)
+    }).await.unwrap_or_else(task_failed)
 }
 
 /// Why a file was not received: the status for the upload route, and the cause.
 type Rejected = (StatusCode, String);
+
+fn task_failed(error: tokio::task::JoinError) -> Response {
+    tracing::error!(%error, "upload task failed");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("the upload task failed: {error}"),
+    )
+        .into_response()
+}
 
 fn unwritable(error: impl std::fmt::Display) -> Rejected {
     (

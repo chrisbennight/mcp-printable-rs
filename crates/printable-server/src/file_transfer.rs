@@ -298,7 +298,14 @@ pub async fn download(
         let entry = entries.remove(&id).expect("authorized entry exists");
         let stream = match snapshot_stream(entry.snapshot, ()) {
             Ok(stream) => stream,
-            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            Err(error) => {
+                tracing::error!(%error, "published file could not be opened");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("the published file could not be opened: {error}"),
+                )
+                    .into_response();
+            }
         };
         (stream, entry.file.mime_type, entry.file.size)
     };

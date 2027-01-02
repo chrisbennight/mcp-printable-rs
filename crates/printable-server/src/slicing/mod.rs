@@ -366,6 +366,8 @@ pub struct SliceWorker {
     geometry_worker_memory_bytes: u64,
     admission: Arc<Semaphore>,
     active: Mutex<Option<Active>>,
+    /// Final records that could not be saved, by output directory.
+    unsaved: std::sync::Mutex<BTreeMap<String, Value>>,
     /// True while a plate preview holds admission. A preview takes admission
     /// and sets this under its lock, and an interactive request tries
     /// admission and reads it under the same lock, so the request never sees
@@ -454,6 +456,7 @@ impl SliceWorker {
             geometry_worker_memory_bytes: 1024 * 1024 * 1024,
             admission: Arc::new(Semaphore::new(1)),
             active: Mutex::new(None),
+            unsaved: std::sync::Mutex::default(),
             previewing: Arc::new(std::sync::Mutex::new(false)),
         }
     }
@@ -831,6 +834,9 @@ impl SliceWorker {
         // Retained state needs no lock; summarising an older slice can take a
         // while and must not delay the active slice's progress or controls.
         drop(active);
+        if let Some(state) = self.unsaved.lock().expect("unsaved records").get(&output) {
+            return Ok(state.clone());
+        }
         let (_, bytes) = self
             .workspace
             .read_generated_bytes(&format!("{output}/state.json"))?;
@@ -1019,6 +1025,10 @@ impl SliceWorker {
             &serde_json::to_vec(&state)?,
             false,
         )?;
+        self.unsaved
+            .lock()
+            .expect("unsaved records")
+            .remove(&output);
         let cancel = CancellationToken::new();
         *self.active.lock().await = Some(Active {
             output: output.clone(),
@@ -1118,8 +1128,17 @@ impl SliceWorker {
                 Err(error) => {
                     tracing::error!(
                         code = error.code(),
+                        %error,
                         "could not persist terminal slice state"
                     );
+                    terminal["persistence_error"] = json!(format!(
+                        "the final slice record could not be saved: {error}"
+                    ));
+                    worker
+                        .unsaved
+                        .lock()
+                        .expect("unsaved records")
+                        .insert(output.clone(), terminal.clone());
                     false
                 }
             };
@@ -1139,9 +1158,10 @@ impl SliceWorker {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => tracing::warn!(
                         code = error.code(),
+                        %error,
                         "could not record slice summary; status computes it on request"
                     ),
-                    Err(_) => tracing::warn!("slice summary task did not complete"),
+                    Err(error) => tracing::warn!(%error, "slice summary task did not complete"),
                 }
             }
         });
