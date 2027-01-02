@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use printable_workspace::{ArtifactMeta, Workspace, WsError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{Project, get, pictures};
@@ -589,6 +589,32 @@ fn slices(
     let mut newest: Option<(u64, &str, Value, u64)> = None;
     for meta in states {
         let state = match read_json(workspace, &meta.path) {
+            // The preflight evidence of many plates can make a slice's state
+            // larger than one file transfer. Only a completed slice has a
+            // summary, and that states what the card needs.
+            Err(error @ ToolError::Workspace(WsError::ReadTooLarge)) => {
+                let directory = meta
+                    .path
+                    .strip_suffix("state.json")
+                    .expect("filtered by suffix");
+                match read_json(workspace, &format!("{directory}{}", summary::FILE)) {
+                    Ok(summary) if summary["slice"].is_object() => Ok(json!({
+                        "status": "completed",
+                        "slice": summary["slice"],
+                        "finished_unix_ms": summary["finished_unix_ms"],
+                    })),
+                    Ok(_) => Err(ToolError::Validation(format!(
+                        "{error}; the summary beside it does not name its slice"
+                    ))),
+                    Err(ToolError::Workspace(WsError::NotFound(_))) => Err(error),
+                    Err(damaged) => Err(ToolError::Validation(format!(
+                        "{error}; the summary beside it could not be read: {damaged}"
+                    ))),
+                }
+            }
+            other => other,
+        };
+        let state = match state {
             Ok(state) => state,
             Err(error) => {
                 notes.add(&meta.path, &error);
@@ -985,7 +1011,6 @@ pub(crate) mod tests {
     use super::*;
     use crate::projects::{CreateParams, ProjectRequest, UpdateParams, dispatch};
     use crate::slicing::package::fixture;
-    use serde_json::json;
 
     pub(crate) fn create(workspace: &Workspace, id: &str, name: &str, description: &str) {
         dispatch(
@@ -1065,6 +1090,7 @@ pub(crate) mod tests {
                 &format!("{output}/summary.json"),
                 &serde_json::to_vec(&json!({
                     "format_version": 1, "finished_unix_ms": finished, "finished_estimated": false,
+                    "slice": {"project_id": id, "output_dir": output},
                     "package": format!("{output}/model.gcode.3mf"),
                     "printer": {"name": "Bambu Lab P1S 0.4 nozzle", "printer_model": ["Bambu Lab P1S"]},
                     "process": "0.20mm Standard @BBL P1S", "plate_count": 2,
@@ -1083,6 +1109,50 @@ pub(crate) mod tests {
         let root = tempfile::tempdir().unwrap();
         let workspace = Workspace::open(Some(root.path()), None).unwrap();
         (root, workspace)
+    }
+
+    #[test]
+    fn a_slice_state_larger_than_one_transfer_still_counts() {
+        let (_root, workspace) = workspace();
+        create(&workspace, "desk", "Desk organizer", "");
+        slice(&workspace, "desk", "slice-1", 5_000);
+        slice(&workspace, "desk", "slice-2", 6_000);
+        let path = "projects/desk/slice-2/state.json";
+        let mut state = read_json(&workspace, path).unwrap();
+        let bytes = usize::try_from(printable_workspace::MAX_TRANSFER_BYTES).unwrap();
+        state["preflight"] = json!("x".repeat(bytes));
+        workspace
+            .write_generated_bytes(path, &serde_json::to_vec(&state).unwrap(), true)
+            .unwrap();
+        // A large file without a summary is not a slice the card can count.
+        workspace
+            .write_generated_bytes(
+                "projects/desk/notes/state.json",
+                &serde_json::to_vec(&state).unwrap(),
+                false,
+            )
+            .unwrap();
+        let card = card(&workspace, "desk").unwrap();
+        assert_eq!(card.slices.count, 2);
+        assert_eq!(
+            card.slices.newest.unwrap().output_dir,
+            "projects/desk/slice-2"
+        );
+
+        // An unusable summary is explained on the state it stands in for.
+        for (summary, cause) in [
+            (&b"{not json"[..], "could not be read: "),
+            (&b"{}"[..], "does not name its slice"),
+        ] {
+            workspace
+                .write_generated_bytes("projects/desk/slice-2/summary.json", summary, true)
+                .unwrap();
+            let card = super::card(&workspace, "desk").unwrap();
+            assert_eq!(card.slices.count, 1);
+            let note = card.unreadable.iter().find(|note| note.path == path);
+            assert!(note.unwrap().error.contains(cause));
+            assert_eq!(card.unreadable.len(), 2);
+        }
     }
 
     #[test]

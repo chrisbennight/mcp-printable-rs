@@ -76,10 +76,10 @@ def main(argv: list[str]) -> int:
         geometry = run(rgb)
     except geometry_models.ModelLoadError as error:
         return _fail("checkpoints", str(error))
-    except torch.cuda.OutOfMemoryError:
-        return _fail("resource_limit", f"the GPU ran out of memory running {entry} at {side} px")
-    except MemoryError:
-        return _fail("resource_limit", "the worker ran out of memory")
+    except torch.cuda.OutOfMemoryError as error:
+        return _fail("resource_limit", f"the GPU ran out of memory running {entry} at {side} px: {error}")
+    except MemoryError as error:
+        return _fail("resource_limit", f"the worker ran out of memory: {error!r}")
     finished = time.monotonic()
 
     result = {"entry": entry, "device": device_name, "width": int(rgb.shape[1]), "height": int(rgb.shape[0]),

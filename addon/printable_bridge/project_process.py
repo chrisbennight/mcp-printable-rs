@@ -40,9 +40,10 @@ def prepare_in_child(binary: str, original_root: Path, staged_root: Path,
         # Child credentials and private service configuration are not inherited.
         environment = {"PATH": os.defpath, "TMPDIR": str(control), "LANG": "C.UTF-8"}
         deadline = time.monotonic() + timeout_seconds
-        with subprocess.Popen(command, env=environment, cwd=control,
-                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, start_new_session=True) as child:
+        output = control / "output.log"
+        with output.open("wb") as log, subprocess.Popen(
+                command, env=environment, cwd=control, stdin=subprocess.DEVNULL,
+                stdout=log, stderr=subprocess.STDOUT, start_new_session=True) as child:
             try:
                 while child.poll() is None:
                     if cancelled():
@@ -55,7 +56,9 @@ def prepare_in_child(binary: str, original_root: Path, staged_root: Path,
                     except subprocess.TimeoutExpired:
                         continue
                 if child.returncode != 0:
-                    raise ProjectPackingError("native preparation failed; no output was committed")
+                    raise ProjectPackingError(
+                        f"native preparation failed with exit code {child.returncode}; no output "
+                        f"was committed: {output.read_text(encoding='utf-8', errors='replace')}")
             finally:
                 if child.poll() is None:
                     try:
@@ -64,12 +67,16 @@ def prepare_in_child(binary: str, original_root: Path, staged_root: Path,
                         pass
                     child.wait()
         if not response.is_file():
-            raise ProjectPackingError("native preparation returned no metadata")
+            raise ProjectPackingError(
+                "native preparation returned no metadata: "
+                f"{output.read_text(encoding='utf-8', errors='replace')}")
         result = json.loads(response.read_text(encoding="utf-8"))
         if not isinstance(result, dict):
             raise ProjectPackingError("native preparation returned invalid metadata")
         if "error" in result:
-            raise ProjectPackingError(result["error"])
+            raise ProjectPackingError(
+                f"{result['error']}; Blender's output: "
+                f"{output.read_text(encoding='utf-8', errors='replace')}")
         if result.get("entrypoint") != entrypoint or result.get("registered_external_files") != 0:
             raise ProjectPackingError("native preparation did not confirm the selected entrypoint")
         return result

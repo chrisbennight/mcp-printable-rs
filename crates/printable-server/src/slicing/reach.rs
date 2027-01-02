@@ -90,14 +90,18 @@ pub(super) fn analyze(
     let map = if ranges.len() == 2 {
         match nozzles::toolpath_map(source, &mut continue_work) {
             Ok(Some(map)) => map,
-            Ok(None) | Err(_) => {
+            answer => {
                 let reason = if continue_work() {
                     "filament_map_unavailable"
                 } else {
                     "analysis_interrupted"
                 };
-                return json!({"status":"unmeasured","printer_model":model,
-                "checked_paths":0,"reason":reason});
+                let mut unmeasured = json!({"status":"unmeasured","printer_model":model,
+                    "checked_paths":0,"reason":reason});
+                if let Err(error) = answer {
+                    unmeasured["error"] = json!(error.to_string());
+                }
+                return unmeasured;
             }
         }
     } else {

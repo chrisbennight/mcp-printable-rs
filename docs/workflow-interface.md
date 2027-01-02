@@ -595,10 +595,9 @@ libraries, textures, caches, OpenSCAD imports, or CAD dependencies. Include the
 necessary sources, inputs and settings deliberately; native dependency packing
 requires a separate verified preparation step.
 
-Hidden paths, common credential filenames, traversal, symlinks, duplicate
-selections and the output itself are rejected. Nothing is collected from other
-projects, server metadata, or environment configuration. File contents are not
-a secret-detection boundary: do not select files containing credentials, private
+Hidden paths, traversal, symlinks, duplicate selections and the output itself
+are rejected. Nothing is collected from other projects, server metadata, or
+environment configuration. File contents are not a secret-detection boundary: do not select files containing credentials, private
 service configuration, or transient transfer grants for delivery.
 
 Use the returned artifact path with `artifact.publish` for existing governed

@@ -1550,7 +1550,7 @@ impl SliceWorker {
             } else {
                 "unresolved"
             };
-            let preflight = json!({"format_version":1,"status":status,
+            let mut preflight = json!({"format_version":1,"status":status,
                 "engine":{"name":"OrcaSlicer","version":ENGINE_VERSION,"source_revision":ENGINE_SOURCE_REVISION},
                 "tower_context":tower_context,"source_layout":source_layout,
                 "native_solids":native_solids,"source_conflicts_resolved_by_verified_native_layout":source_conflicts_resolved,
@@ -1565,7 +1565,6 @@ impl SliceWorker {
                 "preflight.json".into(),
                 json!({"artifact":artifact,"sha256":provenance::digest(&bytes)}),
             );
-            let mut preflight = preflight::compact(preflight);
             preflight["report_artifact"] = artifacts["preflight.json"]["artifact"].clone();
             preflight["report_sha256"] = json!(provenance::digest(&bytes));
             Ok(SliceOutputs {

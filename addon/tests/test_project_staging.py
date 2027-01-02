@@ -49,7 +49,7 @@ class StagingTests(unittest.TestCase):
 
     def test_invalid_missing_symlink_and_cross_project_inputs_are_refused(self):
         (self.project / "link.png").symlink_to(self.project / "textures/leaf.png")
-        for selection in [[], ["../other/model.blend"], [".hidden.json"], ["credentials.json"],
+        for selection in [[], ["../other/model.blend"], [".hidden.json"],
                           ["/model.blend"], ["model.blend", "model.blend"],
                           ["model.blend", "missing.png"], ["link.png"]]:
             with self.subTest(selection=selection), self.assertRaises(WorkspaceError):

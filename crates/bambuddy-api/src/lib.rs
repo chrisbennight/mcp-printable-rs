@@ -87,7 +87,7 @@ pub(crate) fn connection(error: reqwest::Error) -> String {
     text
 }
 
-/// Printer metadata safe for agent discovery. Network and device credentials are discarded.
+/// A printer's record as Bambuddy sends it.
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema, PartialEq, Eq)]
 pub struct Printer {
     pub id: u64,
@@ -95,6 +95,9 @@ pub struct Printer {
     pub model: Option<String>,
     pub location: Option<String>,
     pub is_active: bool,
+    /// Every other field of the record.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Direct print-state transition supported by the adapter.
@@ -357,27 +360,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn printer_list_projects_out_network_and_device_secrets() {
+    async fn printer_list_keeps_every_field_of_the_record() {
+        let record = json!({
+            "id": 7,
+            "name": "P1S",
+            "model": "P1S",
+            "location": "workshop",
+            "is_active": true,
+            "serial_number": "01P00A000000000",
+            "ip_address": "192.0.2.7",
+            "wled_config": {"enabled": false}
+        });
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/api/v1/printers/"))
             .and(header("X-API-Key", "bb_test_key"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
-                "id": 7,
-                "name": "P1S",
-                "model": "P1S",
-                "location": "workshop",
-                "is_active": true,
-                "serial_number": "SENTINEL_SERIAL",
-                "ip_address": "SENTINEL_ADDRESS"
-            }])))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([record])))
             .expect(1)
             .mount(&server)
             .await;
 
         let printers = client(&server).printers().await.expect("printers");
         assert_eq!(printers[0].name, "P1S");
-        assert!(!format!("{printers:?}").contains("SENTINEL"));
+        assert_eq!(serde_json::to_value(&printers[0]).expect("record"), record);
     }
 
     #[tokio::test]

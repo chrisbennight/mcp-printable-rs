@@ -101,12 +101,12 @@ def main(argv: list[str]) -> int:
         return _fail("validation", str(error))
     except (OSError, ValueError, KeyError) as error:
         return _fail("validation", f"an input could not be read: {error}")
-    except MemoryError:
-        return _fail("resource_limit", "the worker ran out of memory")
+    except MemoryError as error:
+        return _fail("resource_limit", f"the worker ran out of memory: {error!r}")
     try:
         answer = json.dumps({"result": {"results": results, "files": files}}, allow_nan=False)
-    except ValueError:
-        return _fail("failed", "a measure was not a finite number; check the inputs' values")
+    except ValueError as error:
+        return _fail("failed", f"a measure was not a finite number; check the inputs' values: {error}")
     print(answer)
     return 0
 

@@ -44,7 +44,7 @@ def run(request: dict) -> dict:
     try:
         result = plan(Path(request["image"]), Path.cwd(), request)
     except UnidentifiedImageError as error:
-        raise ValueError("the input is not a supported image") from error
+        raise ValueError(f"the input is not a supported image: {error}") from error
     # Override the slicer's defaults explicitly. A profile alone can change
     # the layer heights and shift every filament change in the project.
     for option in (result, *result["alternatives"]):
@@ -73,9 +73,9 @@ def main() -> int:
     except (ValueError, BadZipFile) as error:
         print(json.dumps({"error": {"code": "validation", "message": str(error)}}))
         return 2
-    except MemoryError:
+    except MemoryError as error:
         print(json.dumps({"error": {"code": "resource_limit", "message": "the photograph worker ran out of memory. "
-                          "Raise PRINTABLE_RECON_MEMORY, or use a smaller size_mm or picture"}}))
+                          f"Raise PRINTABLE_RECON_MEMORY, or use a smaller size_mm or picture: {error!r}"}}))
         return 2
     print(json.dumps({"result": result}, allow_nan=False))
     return 0

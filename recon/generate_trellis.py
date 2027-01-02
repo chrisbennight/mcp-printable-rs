@@ -126,7 +126,7 @@ def main(argv):
         print(json.dumps({"error": {"code": "no_shape" if isinstance(error, NoShapeError) else "unavailable", "message": str(error)}}))
         return 2
     except GpuMemoryError as error:
-        print(json.dumps({"error": {"code": "resource_limit", "message": str(error)}}))
+        print(json.dumps({"error": {"code": "resource_limit", "message": f"{error} Cause: {error.__cause__}"}}))
         return 2
     except (OSError, ValueError, KeyError, MemoryError, RuntimeError) as error:
         traceback.print_exc()

@@ -52,25 +52,6 @@ fn default_timeout() -> u64 {
     30
 }
 
-/// Every retained finding is inline. The raw footprint geometry lists its first entries
-/// and the number there are; the preflight artifact holds the rest.
-pub(super) fn compact(mut report: Value) -> Value {
-    if let Some(plates) = report["plates"].as_object_mut() {
-        for plate in plates.values_mut() {
-            let value = &mut plate["deposited_footprints"];
-            for key in ["items", "separations"] {
-                if let Some(items) = value.get_mut(key).and_then(Value::as_array_mut) {
-                    let count = items.len();
-                    items.truncate(32);
-                    value[format!("{key}_count")] = json!(count);
-                    value[format!("{key}_inline_truncated")] = json!(count > 32);
-                }
-            }
-        }
-    }
-    report
-}
-
 impl Default for PreflightOptions {
     fn default() -> Self {
         Self {
@@ -888,9 +869,7 @@ mod tests {
             ("G3 X17 Y10 I2 J0 E1", true),
         ] {
             let gcode = source(&format!("{program}{command}\n"));
-            let report = analyze(gcode.path(), &json!({}), &options, options.deadline());
-            let compact = compact(json!({"plates":{"plate_2.gcode":report}}));
-            let plate = &compact["plates"]["plate_2.gcode"];
+            let plate = analyze(gcode.path(), &json!({}), &options, options.deadline());
             assert_eq!(plate["status"], "unresolved");
             let analysis = &plate["coverage"]["arc_analysis"];
             assert_eq!(analysis["first_radius_mismatch"]["source_line"], 8);
@@ -1067,32 +1046,6 @@ mod tests {
                     .any(|r| r == "absolute_extrusion_origin_unknown")
             );
             assert_eq!(report["coverage_complete"], false);
-        }
-    }
-
-    #[test]
-    fn every_finding_is_inline_and_long_geometry_lists_give_their_length() {
-        let many = || vec![json!({}); 100];
-        let plates = (0..40)
-            .map(|i| {
-                let plate = json!({"findings":many(),"planned_geometry":{"potential_findings":many()},
-                    "deposited_footprints":{"items":many(),"separations":many()}});
-                (format!("plate_{i}.gcode"), plate)
-            })
-            .collect::<serde_json::Map<_, _>>();
-        let compact = compact(json!({"plates":plates}));
-        assert_eq!(compact["plates"].as_object().unwrap().len(), 40);
-        for plate in compact["plates"].as_object().unwrap().values() {
-            assert_eq!(plate["findings"], json!(many()));
-            assert_eq!(
-                plate["planned_geometry"]["potential_findings"],
-                json!(many())
-            );
-            assert_eq!(plate["deposited_footprints"]["items_count"], 100);
-            assert_eq!(
-                plate["deposited_footprints"]["separations_inline_truncated"],
-                true
-            );
         }
     }
 

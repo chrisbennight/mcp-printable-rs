@@ -273,10 +273,9 @@ instances, pairs and time. XML size has no limit unless the request sets
 `max_xml_bytes`. A timed-out child is killed. Generated
 deposition, toolhead sweeps and bed exclusions remain separate final-G-code
 checks with their own coverage and assumptions.
-Inline preflight state holds every retained finding. Of the footprint geometry it holds
-the first 32 `items` and `separations` per plate; counts and
-`*_inline_truncated` say when there are more. The complete report artifact has
-them all; verify its SHA-256.
+Inline preflight state holds the whole report, including every finding and all
+`items` and `separations` of the footprint geometry. The report artifact holds
+the same content; verify its SHA-256.
 
 Terminal states record `finished_unix_ms`. When a slice completes, the worker
 also writes `summary.json` next to the outputs, and `status` returns it as
@@ -556,9 +555,8 @@ Historical evidence remains applicable to its original bytes. Physical
 equivalence and strength remain unverified. Global resolved inputs are distinct
 from native per-object settings. Native G-code estimate strings retain units
 and ordered material slots; unsupported support/tower/flushing breakdowns are
-null. Parsing is bounded to 30 seconds, 512 MiB of inputs (including conservative
-record charges), 4 MiB per retained record and 64 KiB per toolpath line. Larger
-comparisons require smaller completed candidates, not truncated conclusions.
+null. Parsing is bounded to 30 seconds, 512 MiB of inputs (including retained
+records) and 64 KiB per toolpath line. Larger comparisons require smaller completed candidates, not truncated conclusions.
 
 The worker accepts source artifacts and nonempty material-profile lists without
 fixed product capacity ceilings. Preparation uses a positive caller-selected

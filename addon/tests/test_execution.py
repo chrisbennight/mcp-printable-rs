@@ -20,7 +20,7 @@ from printable_bridge.execution import (
     execute_code,
 )
 from printable_bridge.framing import encode_json
-from printable_bridge.envelope import failure, success
+from printable_bridge.envelope import failure, success, with_causes
 from printable_bridge.watchdog import NoopExecutionWatchdog
 
 
@@ -211,7 +211,7 @@ result = "finished"
                 timeout_seconds=30.0,
                 max_output_bytes=kept,
             )
-        encode_json(failure("id", str(raised.exception)), config.max_reply_bytes)
+        encode_json(failure("id", with_causes(raised.exception)), config.max_reply_bytes)
 
     def test_background_python_thread_forces_process_recovery(self) -> None:
         completed = self.execute_subprocess(

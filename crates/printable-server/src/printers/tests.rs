@@ -249,7 +249,7 @@ async fn mcp_dispatch_preserves_typed_results_and_uncertain_control_without_repl
         "/api/v1/printers/",
         json!([{
             "id": 1, "name": "Fixture", "is_active": true,
-            "access_code": "NOT_FOR_OUTPUT"
+            "serial_number": "01P00A000000000", "ip_address": "192.0.2.7"
         }]),
     )
     .await;
@@ -289,7 +289,9 @@ async fn mcp_dispatch_preserves_typed_results_and_uncertain_control_without_repl
     let result = result.structured_content.unwrap();
     validate("printer", &result);
     assert_eq!(result["printers"][0]["id"], 1);
-    assert!(!result.to_string().contains("NOT_FOR_OUTPUT"));
+    assert_eq!(result["printers"][0]["enabled"], true);
+    assert_eq!(result["printers"][0]["serial_number"], "01P00A000000000");
+    assert_eq!(result["printers"][0]["ip_address"], "192.0.2.7");
     let result = server
         .invoke_tool(request(
             "print",

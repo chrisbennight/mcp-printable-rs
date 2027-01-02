@@ -472,7 +472,11 @@ pub(crate) fn analysis_manifest(
         }
         Err(error) => return Err(error.into()),
     };
-    let manifest: Value = serde_json::from_slice(&bytes).map_err(|_| changed_analysis())?;
+    let manifest: Value = serde_json::from_slice(&bytes).map_err(|error| {
+        ToolError::Validation(format!(
+            "the cached analysis's manifest cannot be read; run the analysis again: {error}"
+        ))
+    })?;
     if manifest["cache"]["key"] != key {
         return Err(changed_analysis());
     }
