@@ -597,15 +597,19 @@ fn slices(
                     .path
                     .strip_suffix("state.json")
                     .expect("filtered by suffix");
-                read_json(workspace, &format!("{directory}{}", summary::FILE))
-                    .map(|summary| {
-                        json!({
-                            "status": "completed",
-                            "slice": summary["slice"],
-                            "finished_unix_ms": summary["finished_unix_ms"],
-                        })
-                    })
-                    .map_err(|_| error)
+                let path = format!("{directory}{}", summary::FILE);
+                match read_json(workspace, &path) {
+                    Ok(summary) => Ok(json!({
+                        "status": "completed",
+                        "slice": summary["slice"],
+                        "finished_unix_ms": summary["finished_unix_ms"],
+                    })),
+                    Err(ToolError::Workspace(WsError::NotFound(_))) => Err(error),
+                    Err(damaged) => {
+                        notes.add(&path, &damaged);
+                        Err(error)
+                    }
+                }
             }
             other => other,
         };
@@ -1133,6 +1137,15 @@ pub(crate) mod tests {
             card.slices.newest.unwrap().output_dir,
             "projects/desk/slice-2"
         );
+
+        // A damaged summary is named next to the state it stands in for.
+        let path = "projects/desk/slice-2/summary.json";
+        workspace
+            .write_generated_bytes(path, b"{not json", true)
+            .unwrap();
+        let card = super::card(&workspace, "desk").unwrap();
+        assert_eq!(card.slices.count, 1);
+        assert!(card.unreadable.iter().any(|note| note.path == path));
     }
 
     #[test]
