@@ -81,11 +81,9 @@ pub enum ApiError {
     ResponseTooLarge,
 }
 
-/// A connection failure with its causes, without the address, which can carry
-/// a camera token.
+/// A connection failure with its causes.
 pub(crate) fn connection(error: reqwest::Error) -> String {
     use std::error::Error as _;
-    let error = error.without_url();
     let mut text = error.to_string();
     let mut source = error.source();
     while let Some(cause) = source {

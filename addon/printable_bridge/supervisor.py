@@ -110,7 +110,7 @@ class BlenderSupervisor:
         try:
             _enable_child_subreaper()
         except (AttributeError, OSError) as error:
-            LOG.error("Blender process containment failed: %s", type(error).__name__)
+            LOG.error("Blender process containment failed: %s", error, exc_info=True)
             return 1
         signal.signal(signal.SIGINT, self._stop)
         signal.signal(signal.SIGTERM, self._stop)
@@ -120,7 +120,7 @@ class BlenderSupervisor:
                 self._display.start()
             exit_code = self._run_blender()
         except DisplayError as error:
-            LOG.error("Blender display failed: %s", error)
+            LOG.error("Blender display failed: %s", error, exc_info=True)
         finally:
             if self._display is not None:
                 timeout = self._shutdown_timeout_seconds
@@ -129,7 +129,7 @@ class BlenderSupervisor:
                 try:
                     self._display.close(timeout)
                 except OSError as error:
-                    LOG.error("Blender display cleanup failed: %s", type(error).__name__)
+                    LOG.error("Blender display cleanup failed: %s", error, exc_info=True)
                     exit_code = 1
         return exit_code
 
@@ -156,7 +156,7 @@ class BlenderSupervisor:
             except OSError as error:
                 os.close(read_descriptor)
                 os.close(write_descriptor)
-                LOG.error("Blender launch failed: %s", type(error).__name__)
+                LOG.error("Blender launch failed: %s", error, exc_info=True)
                 return 1
             os.close(write_descriptor)
             if self._stopping:
@@ -165,13 +165,14 @@ class BlenderSupervisor:
                 return_code = self._wait_for_child(read_descriptor)
                 self._kill_child()
             except (OSError, DisplayError, ProcessContainmentError, WatchdogProtocolError) as error:
-                LOG.error("Blender watchdog failed: %s", type(error).__name__)
+                LOG.error("Blender watchdog failed: %s", error, exc_info=True)
                 try:
                     self._kill_child()
                 except (OSError, ProcessContainmentError) as cleanup_error:
                     LOG.error(
                         "Blender process cleanup failed: %s",
-                        type(cleanup_error).__name__,
+                        cleanup_error,
+                        exc_info=True,
                     )
                 return 1
             finally:
@@ -336,7 +337,8 @@ class BlenderSupervisor:
             except OSError as error:
                 LOG.error(
                     "Cannot clear stale Blender health marker: %s",
-                    type(error).__name__,
+                    error,
+                    exc_info=True,
                 )
                 raise
 

@@ -6,8 +6,6 @@ use url::Url;
 pub(crate) const SHORT_TEXT: usize = 200;
 /// Longest summary kept from a site, in characters.
 pub(crate) const SUMMARY_TEXT: usize = 1000;
-/// Longest refusal reason kept from a site, in characters.
-pub(crate) const REASON_TEXT: usize = 200;
 /// Longest web link kept from a site, in bytes.
 const MAXIMUM_URL_BYTES: usize = 2048;
 /// Longest file extension kept when a file name is shortened, in characters.

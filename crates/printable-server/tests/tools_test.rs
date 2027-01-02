@@ -558,6 +558,7 @@ fn settings(blender_host: &str, blender_port: u16) -> Settings {
         agw_signed_token: None,
         max_concurrent_calls: 32,
         request_memory_mib: 128,
+        limits: Default::default(),
         file_upload_max_staged: 20,
         mcp_bearer: BearerSecret::parse(
             concat!(
@@ -1649,7 +1650,6 @@ async fn workspace_write_read_list_round_trip() {
     .await
     .expect("list ok");
     assert_eq!(listed["requested_limit"], 1000);
-    assert_eq!(listed["returned"], 1);
     let paths: Vec<&str> = listed["entries"]
         .as_array()
         .expect("entries are an array")
@@ -1728,8 +1728,13 @@ async fn workspace_video_is_discoverable_but_never_base64_transferable() {
     )
     .await
     .expect("list video");
-    assert_eq!(listed["entries"][0]["path"], json!("preview.mp4"));
-    assert_eq!(listed["entries"][0]["media_type"], json!("video/mp4"));
+    let video = listed["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "preview.mp4")
+        .expect("listed video");
+    assert_eq!(video["media_type"], json!("video/mp4"));
 }
 
 #[tokio::test]
@@ -1745,8 +1750,9 @@ async fn artifact_pages_report_requested_and_returned_counts() {
     let cfg = settings("127.0.0.1", 9);
     for (arguments, requested, returned) in [
         (json!({}), 1000, 1000),
-        (json!({"limit": 1500}), 1500, 1101),
-        (json!({"limit": usize::MAX}), usize::MAX, 1101),
+        // The storage control file is listed too.
+        (json!({"limit": 1500}), 1500, 1102),
+        (json!({"limit": usize::MAX}), usize::MAX, 1102),
     ] {
         let listed = dispatch(
             &ws,
@@ -1922,7 +1928,6 @@ async fn write_stores_text_exactly_and_needs_one_content_form() {
         ("over.py", over.as_str(), "payload_too_large"),
         ("../escape.py", "a", "path_escapes"),
         (".printable/jobs/x.json", "a", "reserved_path"),
-        ("part.exe", "a", "unsupported_type"),
         ("part.py", "a", "already_exists"),
         ("full.py", "a", "storage_budget_exceeded"),
     ] {

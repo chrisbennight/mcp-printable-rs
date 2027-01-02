@@ -58,8 +58,8 @@ def main(argv: list[str]) -> int:
         return _fail("validation", "expected one request file")
     try:
         models = geometry_files.read(MODELS)
-    except (OSError, ValueError):
-        return _fail("unavailable", "the geometry model list could not be read")
+    except (OSError, ValueError) as error:
+        return _fail("unavailable", f"the geometry model list could not be read: {error}")
     try:
         request = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
         if not isinstance(request, dict):
@@ -154,11 +154,11 @@ def _run_models(chosen, photograph, snapshots: dict, uses_gpu: bool, focal_fract
                     photo_analysis.resize_mask(_valid(reduced, *reduced.depth.shape), height, width))
         except geometry_models.ModelLoadError as error:
             raise Failure("checkpoints", str(error)) from error
-        except torch.cuda.OutOfMemoryError:
+        except torch.cuda.OutOfMemoryError as error:
             raise Failure("resource_limit",
-                          f"the GPU ran out of memory running {run.entry} at {run.side} px") from None
-        except MemoryError:
-            raise Failure("resource_limit", "the worker ran out of memory") from None
+                          f"the GPU ran out of memory running {run.entry} at {run.side} px: {error}") from error
+        except MemoryError as error:
+            raise Failure("resource_limit", f"the worker ran out of memory: {error}") from error
         finally:
             # One model at a time: release this one before loading the next.
             runner = None

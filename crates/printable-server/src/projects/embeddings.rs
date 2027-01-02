@@ -303,21 +303,21 @@ pub(crate) struct Embedded {
     pub vectors: Vec<Vec<f32>>,
 }
 
-/// Why a request gave no usable answer. Each message completes a sentence
-/// that names the service, and mentions only HTTP statuses and waits, never
-/// request contents or keys.
+/// Why a request gave no usable answer, with the service's own answer or the
+/// connection's error. Each message completes a sentence that names the
+/// service.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum ServiceError {
-    #[error("could not be reached")]
-    Unreachable,
-    #[error("failed with HTTP status {0}")]
-    Failed(u16),
-    #[error("is busy and asked to wait {} seconds", .0.as_secs())]
-    Busy(Duration),
-    #[error("refused the request with HTTP status {0}")]
-    Refused(u16),
-    #[error("returned an answer that cannot be used")]
-    Incompatible,
+    #[error("could not be reached: {0}")]
+    Unreachable(String),
+    #[error("failed with HTTP status {0}: {1}")]
+    Failed(u16, String),
+    #[error("is busy and asked to wait {} seconds: {answer}", .wait.as_secs())]
+    Busy { wait: Duration, answer: String },
+    #[error("refused the request with HTTP status {0}: {1}")]
+    Refused(u16, String),
+    #[error("returned an answer that cannot be used: {0}")]
+    Incompatible(String),
     #[error("returned an answer larger than {0} bytes")]
     TooLarge(usize),
 }
@@ -327,9 +327,9 @@ impl ServiceError {
     /// inputs sent: it is down or busy, or its address, model or key is wrong.
     pub(crate) fn is_service_wide(&self) -> bool {
         match self {
-            Self::Unreachable | Self::Failed(_) | Self::Busy(_) => true,
-            Self::Refused(status) => *status < 400 || matches!(status, 401 | 403 | 404 | 405),
-            Self::Incompatible | Self::TooLarge(_) => false,
+            Self::Unreachable(_) | Self::Failed(..) | Self::Busy { .. } => true,
+            Self::Refused(status, _) => *status < 400 || matches!(status, 401 | 403 | 404 | 405),
+            Self::Incompatible(_) | Self::TooLarge(_) => false,
         }
     }
 
@@ -337,7 +337,7 @@ impl ServiceError {
     /// `413` says only that the request was too large, which a smaller or
     /// later request can avoid.
     pub(crate) fn refuses_pictures(&self) -> bool {
-        matches!(self, Self::Refused(status) if *status != 413) && !self.is_service_wide()
+        matches!(self, Self::Refused(status, _) if *status != 413) && !self.is_service_wide()
     }
 }
 
@@ -440,8 +440,7 @@ impl Reranker {
     }
 }
 
-/// Send one JSON request and read a successful answer of at most `limit`
-/// bytes. Error bodies are never read.
+/// Send one JSON request and read an answer of at most `limit` bytes.
 async fn post(
     http: &HttpClient,
     endpoint: &Url,
@@ -453,23 +452,32 @@ async fn post(
     if let Some(value) = authorization {
         request = request.header(AUTHORIZATION, value.clone());
     }
-    let mut response = request
-        .send()
-        .await
-        .map_err(|_| ServiceError::Unreachable)?;
+    let response = request.send().await.map_err(unreachable)?;
     let status = response.status();
-    if matches!(
-        status,
-        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
-    ) {
-        return Err(ServiceError::Busy(retry_after(response.headers())));
+    if status.is_success() {
+        return read(response, limit).await;
     }
-    if status.is_server_error() {
-        return Err(ServiceError::Failed(status.as_u16()));
-    }
-    if !status.is_success() {
-        return Err(ServiceError::Refused(status.as_u16()));
-    }
+    let wait = retry_after(response.headers());
+    // The status decides what happened even when the rest cannot be read.
+    let answer = match read(response, limit).await {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(error) => error.to_string(),
+    };
+    Err(match status {
+        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
+            ServiceError::Busy { wait, answer }
+        }
+        _ if status.is_server_error() => ServiceError::Failed(status.as_u16(), answer),
+        _ => ServiceError::Refused(status.as_u16(), answer),
+    })
+}
+
+fn unreachable(error: reqwest::Error) -> ServiceError {
+    ServiceError::Unreachable(format!("{:#}", anyhow::anyhow!(error)))
+}
+
+/// An answer's body of at most `limit` bytes.
+async fn read(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, ServiceError> {
     if response
         .content_length()
         .is_some_and(|length| length > limit as u64)
@@ -477,11 +485,7 @@ async fn post(
         return Err(ServiceError::TooLarge(limit));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| ServiceError::Unreachable)?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(unreachable)? {
         if bytes.len().saturating_add(chunk.len()) > limit {
             return Err(ServiceError::TooLarge(limit));
         }
@@ -511,6 +515,12 @@ fn retry_after(headers: &HeaderMap) -> Duration {
         .min(MAX_RETRY_AFTER)
 }
 
+fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, ServiceError> {
+    serde_json::from_slice(bytes).map_err(|error| {
+        ServiceError::Incompatible(format!("{error}: {}", String::from_utf8_lossy(bytes)))
+    })
+}
+
 #[derive(Deserialize)]
 struct EmbeddingsAnswer {
     data: Vec<EmbeddingDatum>,
@@ -533,26 +543,39 @@ fn parse_embeddings(
     count: usize,
     dimensions: Option<usize>,
 ) -> Result<Embedded, ServiceError> {
-    let answer: EmbeddingsAnswer =
-        serde_json::from_slice(bytes).map_err(|_| ServiceError::Incompatible)?;
+    let answer: EmbeddingsAnswer = decode(bytes)?;
     let indexed = answer
         .data
         .iter()
         .filter(|datum| datum.index.is_some())
         .count();
     if answer.data.len() != count || !(indexed == 0 || indexed == count) {
-        return Err(ServiceError::Incompatible);
+        return Err(ServiceError::Incompatible(format!(
+            "{count} inputs gave {} vectors, {indexed} of them with an index",
+            answer.data.len()
+        )));
     }
     let mut slots: Vec<Option<Vec<f32>>> = vec![None; count];
     for (position, datum) in answer.data.into_iter().enumerate() {
-        match slots.get_mut(datum.index.unwrap_or(position)) {
+        let index = datum.index.unwrap_or(position);
+        match slots.get_mut(index) {
             Some(slot @ None) => *slot = Some(datum.embedding),
-            _ => return Err(ServiceError::Incompatible),
+            _ => {
+                return Err(ServiceError::Incompatible(format!(
+                    "index {index} is repeated or beyond the {count} inputs"
+                )));
+            }
         }
     }
     let length = slots.first().and_then(Option::as_ref).map_or(0, Vec::len);
     if length == 0 || length > MAX_DIMENSIONS || dimensions.is_some_and(|wanted| wanted != length) {
-        return Err(ServiceError::Incompatible);
+        return Err(ServiceError::Incompatible(format!(
+            "its vectors have {length} numbers; {} are expected",
+            dimensions.map_or_else(
+                || format!("1 to {MAX_DIMENSIONS}"),
+                |wanted| wanted.to_string()
+            )
+        )));
     }
     let vectors = slots
         .into_iter()
@@ -560,7 +583,12 @@ fn parse_embeddings(
             vector
                 .filter(|vector| vector.len() == length)
                 .and_then(normalized)
-                .ok_or(ServiceError::Incompatible)
+                .ok_or_else(|| {
+                    ServiceError::Incompatible(
+                        "a vector has another length, no direction or a number that is not finite"
+                            .into(),
+                    )
+                })
         })
         .collect::<Result<Vec<_>, _>>()?;
     let model = answer
@@ -591,13 +619,17 @@ struct RerankDatum {
 
 /// Check a re-ranking answer: at most one finite score per document.
 fn parse_rerank(bytes: &[u8], count: usize) -> Result<Vec<(usize, f64)>, ServiceError> {
-    let answer: RerankAnswer =
-        serde_json::from_slice(bytes).map_err(|_| ServiceError::Incompatible)?;
+    let answer: RerankAnswer = decode(bytes)?;
     let mut seen = vec![false; count];
     for datum in &answer.results {
         match seen.get_mut(datum.index) {
             Some(slot @ false) if datum.relevance_score.is_finite() => *slot = true,
-            _ => return Err(ServiceError::Incompatible),
+            _ => {
+                return Err(ServiceError::Incompatible(format!(
+                    "result index {} with score {} is repeated, beyond the {count} documents or not finite",
+                    datum.index, datum.relevance_score
+                )));
+            }
         }
     }
     Ok(answer
@@ -940,9 +972,11 @@ mod tests {
             (json!([{"embedding": "AAAAAA=="}]), 1, None),
             (json!([{"embedding": [1e39]}]), 1, None),
         ] {
-            assert_eq!(
-                parse_embeddings(&answer(data.clone()), count, dimensions),
-                Err(ServiceError::Incompatible),
+            assert!(
+                matches!(
+                    parse_embeddings(&answer(data.clone()), count, dimensions),
+                    Err(ServiceError::Incompatible(_))
+                ),
                 "{data}"
             );
         }
@@ -959,9 +993,11 @@ mod tests {
             json!({"results": [{"index": 0, "relevance_score": 0.5}, {"index": 0, "relevance_score": 0.4}]}),
             json!({"results": [{"index": 0, "score": 0.5}]}),
         ] {
-            assert_eq!(
-                parse_rerank(&serde_json::to_vec(&bad).unwrap(), 2),
-                Err(ServiceError::Incompatible),
+            assert!(
+                matches!(
+                    parse_rerank(&serde_json::to_vec(&bad).unwrap(), 2),
+                    Err(ServiceError::Incompatible(_))
+                ),
                 "{bad}"
             );
         }
@@ -986,36 +1022,63 @@ mod tests {
         for (response, expected) in [
             (
                 ResponseTemplate::new(429).insert_header("retry-after", "7"),
-                ServiceError::Busy(Duration::from_secs(7)),
+                ServiceError::Busy {
+                    wait: Duration::from_secs(7),
+                    answer: String::new(),
+                },
             ),
             (
                 ResponseTemplate::new(429).insert_header("retry-after", "999999"),
-                ServiceError::Busy(MAX_RETRY_AFTER),
+                ServiceError::Busy {
+                    wait: MAX_RETRY_AFTER,
+                    answer: String::new(),
+                },
             ),
             (
                 ResponseTemplate::new(503),
-                ServiceError::Busy(DEFAULT_RETRY_AFTER),
+                ServiceError::Busy {
+                    wait: DEFAULT_RETRY_AFTER,
+                    answer: String::new(),
+                },
             ),
             (
                 ResponseTemplate::new(503).insert_header("retry-after", "soon"),
-                ServiceError::Busy(DEFAULT_RETRY_AFTER),
+                ServiceError::Busy {
+                    wait: DEFAULT_RETRY_AFTER,
+                    answer: String::new(),
+                },
             ),
             (
                 ResponseTemplate::new(429)
                     .insert_header("retry-after", "Wed, 21 Oct 2015 07:28:00 GMT"),
-                ServiceError::Busy(Duration::ZERO),
+                ServiceError::Busy {
+                    wait: Duration::ZERO,
+                    answer: String::new(),
+                },
             ),
-            (ResponseTemplate::new(401), ServiceError::Refused(401)),
-            (ResponseTemplate::new(400), ServiceError::Refused(400)),
-            (ResponseTemplate::new(302), ServiceError::Refused(302)),
-            (ResponseTemplate::new(500), ServiceError::Failed(500)),
+            (
+                ResponseTemplate::new(401).set_body_string("why"),
+                ServiceError::Refused(401, "why".into()),
+            ),
+            (
+                ResponseTemplate::new(400).set_body_string("why"),
+                ServiceError::Refused(400, "why".into()),
+            ),
+            (
+                ResponseTemplate::new(302).set_body_string("why"),
+                ServiceError::Refused(302, "why".into()),
+            ),
+            (
+                ResponseTemplate::new(500).set_body_string("why"),
+                ServiceError::Failed(500, "why".into()),
+            ),
             (
                 ResponseTemplate::new(200).set_body_string("x".repeat(MAX_EMBEDDINGS_BYTES + 1)),
                 ServiceError::TooLarge(MAX_EMBEDDINGS_BYTES),
             ),
             (
                 ResponseTemplate::new(200).set_body_string("not json"),
-                ServiceError::Incompatible,
+                ServiceError::Incompatible("expected ident at line 1 column 2: not json".into()),
             ),
         ] {
             server.reset().await;
@@ -1026,14 +1089,14 @@ mod tests {
             let error = service.embed(&[Input::Text("hook")]).await.unwrap_err();
             assert_eq!(error, expected);
         }
-        assert!(ServiceError::Refused(401).is_service_wide());
-        assert!(ServiceError::Refused(302).is_service_wide());
-        assert!(!ServiceError::Refused(400).is_service_wide());
-        assert!(!ServiceError::Incompatible.is_service_wide());
-        assert!(ServiceError::Refused(422).refuses_pictures());
-        assert!(!ServiceError::Refused(413).refuses_pictures());
-        assert!(!ServiceError::Refused(401).refuses_pictures());
-        assert!(!ServiceError::Failed(500).refuses_pictures());
+        assert!(ServiceError::Refused(401, String::new()).is_service_wide());
+        assert!(ServiceError::Refused(302, String::new()).is_service_wide());
+        assert!(!ServiceError::Refused(400, String::new()).is_service_wide());
+        assert!(!ServiceError::Incompatible(String::new()).is_service_wide());
+        assert!(ServiceError::Refused(422, String::new()).refuses_pictures());
+        assert!(!ServiceError::Refused(413, String::new()).refuses_pictures());
+        assert!(!ServiceError::Refused(401, String::new()).refuses_pictures());
+        assert!(!ServiceError::Failed(500, String::new()).refuses_pictures());
         // Nothing listens on a port whose listener has been dropped.
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
@@ -1045,9 +1108,10 @@ mod tests {
             .unwrap()
             .embeddings
             .unwrap();
-        assert_eq!(
-            closed.embed(&[Input::Text("hook")]).await.unwrap_err(),
-            ServiceError::Unreachable
+        let error = closed.embed(&[Input::Text("hook")]).await.unwrap_err();
+        assert!(
+            matches!(&error, ServiceError::Unreachable(cause) if cause.contains("refused")),
+            "{error}"
         );
     }
 

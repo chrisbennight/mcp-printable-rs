@@ -361,8 +361,8 @@ impl BlenderClient {
                 bridge_instance_id,
                 ..
             } => {
-                if traceback.is_some() {
-                    tracing::warn!(command, "blender handler error; traceback suppressed");
+                if let Some(traceback) = traceback {
+                    tracing::warn!(command, %error, %traceback, "blender handler error");
                 }
                 if let Some(state) = &scene_state
                     && (Uuid::parse_str(&state.generation)

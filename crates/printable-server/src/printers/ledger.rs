@@ -141,7 +141,8 @@ fn pending(
         Err(error) => return Err(error.into()),
     };
     let mut grouped: BTreeMap<u64, Vec<(RecordRef, u64)>> = BTreeMap::new();
-    for link in links {
+    // A link still being written has no `.json` suffix yet.
+    for link in links.iter().filter(|link| link.path.ends_with(".json")) {
         let Some(print_id) = link
             .path
             .strip_prefix(&format!("{LINKS}/"))
@@ -440,6 +441,8 @@ pub fn project_prints(workspace: &Workspace, project_id: &str) -> Result<Vec<Val
     };
     let mut prints = files
         .iter()
+        // A record still being written has no `.json` suffix yet.
+        .filter(|file| file.path.ends_with(".json"))
         .map(|file| {
             let (_, bytes) = workspace.read_generated_bytes(&file.path)?;
             Ok(serde_json::from_slice::<Value>(&bytes)?)

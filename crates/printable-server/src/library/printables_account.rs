@@ -230,11 +230,13 @@ impl PrintablesAccount {
                 self.forget(client, &mut state);
                 return Err(LibraryError::Authentication {
                     site: Site::Printables,
+                    said: None,
                 }
                 .into());
             }
             return Err(LibraryError::CredentialsRequired {
                 site: Site::Printables,
+                said: None,
             }
             .into());
         };

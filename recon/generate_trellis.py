@@ -1,11 +1,11 @@
 """Run one TRELLIS preparation, foreground, generation or delivery stage.
 
 The Rust worker supplies private paths and starts each stage in a fresh process.
-Only the final JSON response goes to stdout; upstream diagnostic output is
-discarded because it can contain operator endpoint and filesystem details.
+Only the final JSON response goes to stdout; everything the libraries print
+goes to stderr, which the worker logs.
 """
 
-from contextlib import redirect_stdout, redirect_stderr
+from contextlib import redirect_stdout
 import errno
 import json
 import os
@@ -14,6 +14,7 @@ import resource
 import shutil
 import sys
 import time
+import traceback
 
 ROOT = Path(__file__).resolve().parent
 MANIFEST = ROOT / "models/trellis2.json"
@@ -109,7 +110,8 @@ def main(argv):
     started = time.monotonic()
     try:
         request = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
-        with open(os.devnull, "w") as diagnostics, redirect_stdout(diagnostics), redirect_stderr(diagnostics):
+        # Libraries print progress to stdout; only the final answer goes there.
+        with redirect_stdout(sys.stderr):
             result = STAGES[argv[0]](request)
         # Linux reports ru_maxrss in KiB. This measures the process high-water
         # mark, including model loading and mapped checkpoint pages.
@@ -127,15 +129,16 @@ def main(argv):
         print(json.dumps({"error": {"code": "resource_limit", "message": str(error)}}))
         return 2
     except (OSError, ValueError, KeyError, MemoryError, RuntimeError) as error:
+        traceback.print_exc()
         if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT):
-            code, message = "resource_limit", "insufficient disk space for TRELLIS models, scratch data or output"
+            code, message = "resource_limit", f"insufficient disk space for TRELLIS models, scratch data or output: {error}"
         elif isinstance(error, MemoryError) or (isinstance(error, OSError) and error.errno == errno.ENOMEM):
-            code, message = "resource_limit", "the TRELLIS stage ran out of host memory"
+            code, message = "resource_limit", f"the TRELLIS stage ran out of host memory: {error}"
         elif "out of memory" in str(error).lower():
             # GPU stages describe their own failures; this covers the rest.
-            code, message = "resource_limit", "the TRELLIS stage ran out of memory"
+            code, message = "resource_limit", f"the TRELLIS stage ran out of memory: {error}"
         else:
-            code, message = "generation", "the TRELLIS stage failed; check its model, image and resource settings"
+            code, message = "generation", f"the TRELLIS stage failed: {type(error).__name__}: {error}"
         print(json.dumps({"error": {"code": code, "message": message}}))
         return 2
 

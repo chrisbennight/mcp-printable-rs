@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::{config::Settings, error::ToolError};
 
 use super::{
-    GEOMETRY_TIME_LIMIT, REQUEST_CANCELLATION, blocking, geometry_blocking, geometry_worker_path,
+    REQUEST_CANCELLATION, blocking, geometry_blocking, geometry_time_limit, geometry_worker_path,
     run_geometry_worker_process, validate_blender_artifact,
 };
 
@@ -103,7 +103,7 @@ pub(super) async fn bake(
     params: BakeTextureParams,
 ) -> Result<Value, ToolError> {
     let cancellation = REQUEST_CANCELLATION.try_with(Clone::clone).ok();
-    let limit = WorkLimit::new(GEOMETRY_TIME_LIMIT, move || {
+    let limit = WorkLimit::new(geometry_time_limit(), move || {
         cancellation
             .as_ref()
             .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)

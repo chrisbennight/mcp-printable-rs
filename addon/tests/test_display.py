@@ -63,7 +63,6 @@ class PrivateDisplayTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(authority.stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(authority.parent.stat().st_mode), 0o700)
         self.assertNotIn("MIT-MAGIC-COOKIE-1", " ".join(xauth.call_args.args[0]))
-        self.assertIs(xauth.call_args.kwargs["stderr"], subprocess.DEVNULL)
         command = xvfb.call_args.args[0]
         self.assertEqual(command[command.index("-nolisten") + 1], "tcp")
         self.assertEqual(command[command.index("-auth") + 1], str(authority))

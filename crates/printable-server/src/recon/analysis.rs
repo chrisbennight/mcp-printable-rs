@@ -23,9 +23,6 @@ const MAP_FILES: [(&str, &str); 4] = [
     ("mask", "mask.png"),
     ("confidence", "confidence.png"),
 ];
-/// Largest map committed to the cache: a 2048-pixel 32-bit depth map or a
-/// 16-bit RGB normal map, with room for the container.
-const MAX_ANALYSIS_MAP_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The settings with every default filled in, as the cache key and the
 /// analyzer read them. Defaults follow the depth benchmark's
@@ -293,7 +290,7 @@ impl ReconWorker {
         let config = self.geometry_config()?;
         let snapshot = self
             .workspace
-            .snapshot_artifact_bounded(&request.image, MAX_IMAGE_BYTES)?;
+            .snapshot_artifact_bounded(&request.image, crate::limits::limits().photo_bytes)?;
         let image_sha256 = file_digest(snapshot.path())?;
         let settings = normalized(&request, &self.config.device)?;
         let key = self.analysis_key(config, &image_sha256, &settings)?;
@@ -325,7 +322,7 @@ impl ReconWorker {
         let config = self.geometry_config()?;
         let snapshot = self
             .workspace
-            .snapshot_artifact_bounded(&request.image, MAX_IMAGE_BYTES)?;
+            .snapshot_artifact_bounded(&request.image, crate::limits::limits().photo_bytes)?;
         control.verify_input(snapshot.path())?;
         let image_sha256 = file_digest(snapshot.path())?;
         let settings = normalized(&request, &self.config.device)?;
@@ -398,7 +395,7 @@ impl ReconWorker {
                 &format!("{directory}/{file}"),
                 &source,
                 true,
-                MAX_ANALYSIS_MAP_BYTES,
+                crate::limits::limits().map_bytes,
             )?;
             description["sha256"] = json!(digest);
             description["artifact"] = json!(artifact);

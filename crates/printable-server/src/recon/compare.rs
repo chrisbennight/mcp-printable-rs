@@ -15,7 +15,6 @@ use super::*;
 pub const MAX_COMPARE_INPUTS: usize = 6;
 /// Largest input copied out of the workspace: an analysis-sized map, or a
 /// rendered view of a mesh with its depth, normals and coverage.
-const MAX_COMPARE_INPUT_BYTES: u64 = 128 * 1024 * 1024;
 /// Largest sheet or difference map committed.
 const MAX_COMPARE_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
 const MAP_SUFFIXES: &[&str] = &[".png", ".tif", ".tiff"];
@@ -227,7 +226,7 @@ impl ReconWorker {
         let _permit = self.permit()?;
         let snapshot = |path: &str| {
             self.workspace
-                .snapshot_artifact_bounded(path, MAX_COMPARE_INPUT_BYTES)
+                .snapshot_artifact_bounded(path, crate::limits::limits().compare_bytes)
                 .map_err(ToolError::from)
         };
         let mut snapshots = Vec::new();
@@ -253,7 +252,8 @@ impl ReconWorker {
                 maps.insert(name.into(), json!(copy.path()));
                 snapshots.push(copy);
             }
-            let photograph = workspace.snapshot_artifact_bounded(image, MAX_IMAGE_BYTES)?;
+            let photograph =
+                workspace.snapshot_artifact_bounded(image, crate::limits::limits().photo_bytes)?;
             if manifest["image_sha256"].as_str() != Some(file_digest(photograph.path())?.as_str()) {
                 return Err(ToolError::Validation(
                     "image is not the photograph this analysis was made from".into(),

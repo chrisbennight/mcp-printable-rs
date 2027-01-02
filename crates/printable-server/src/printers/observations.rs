@@ -1,6 +1,6 @@
 use super::{
     PrinterService,
-    materials::{self, Material, Observation, Unavailable},
+    materials::{self, Material, Observation, SourceProblem},
 };
 use crate::error::ToolError;
 use bambuddy_api::{
@@ -112,7 +112,7 @@ pub struct PrinterObservation {
     pub source: String,
     pub source_observed_at: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub unavailable_sources: BTreeMap<String, Unavailable>,
+    pub unavailable_sources: BTreeMap<String, SourceProblem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<PrinterStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]

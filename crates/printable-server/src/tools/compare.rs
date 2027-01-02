@@ -16,8 +16,6 @@ const WORK_ROOT: &str = ".printable/photo-compare";
 const SCENE_SIZE: (u32, u32) = (1024, 768);
 /// A mesh compared only with other inputs, when no map sets the frame.
 const MESH_SIZE: (u32, u32) = (1024, 1024);
-/// Largest map whose size is read to frame meshes.
-const MAX_MAP_BYTES: u64 = 128 * 1024 * 1024;
 
 fn is_mesh(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
@@ -87,7 +85,10 @@ pub(super) async fn compare(
                 CompareMode::Synthetic => Ok((SCENE_SIZE, None)),
                 CompareMode::Outputs => match first_map {
                     Some(map) => {
-                        let snapshot = workspace.snapshot_artifact_bounded(&map, MAX_MAP_BYTES)?;
+                        let snapshot = workspace.snapshot_artifact_bounded(
+                            &map,
+                            crate::limits::limits().compare_bytes,
+                        )?;
                         let size = map_size(snapshot.path()).ok_or_else(|| {
                             ToolError::Validation(format!(
                                 "{map} could not be read as a PNG or TIFF map"

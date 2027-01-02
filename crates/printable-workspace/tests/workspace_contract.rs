@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::sync::{Arc, Barrier};
 
-use printable_workspace::{ALLOWED_ARTIFACT_SUFFIXES, MAX_TRANSFER_BYTES, Workspace, WsError};
+use printable_workspace::{MAX_TRANSFER_BYTES, Workspace, WsError};
 
 fn ws(root: &Path) -> Workspace {
     Workspace::open(Some(root), None).expect("open workspace")
@@ -100,11 +100,6 @@ fn error_strings_are_stable() {
             "path is reserved for Printable internal state",
         ),
         (
-            WsError::UnsupportedArtifactType,
-            "unsupported artifact type; allowed: .3mf, .amf, .bin, .blend, .bmp, .cadmodel, .csv, .dxf, .exr, .fbx, .gcode, .glb, .gltf, .hdr, \
-             .jpeg, .jpg, .json, .mp4, .mtl, .obj, .off, .otf, .pdf, .ply, .png, .py, .scad, .step, .stl, .stp, .svg, .tif, .tiff, .ttf, .txt, .webp, .zip",
-        ),
-        (
             WsError::NotRegularFile,
             "workspace artifact is not a regular file",
         ),
@@ -180,8 +175,12 @@ fn stl_encodings_share_mesh_metadata_across_artifact_operations() {
         assert_eq!(snapshot.meta().media_type, "model/stl");
     }
     let listed = ws.list_artifacts(".", 10).unwrap();
-    assert_eq!(listed.len(), 2);
-    assert!(listed.iter().all(|entry| entry.media_type == "model/stl"));
+    let types: Vec<_> = listed
+        .iter()
+        .filter(|entry| !entry.path.starts_with(".printable/"))
+        .map(|entry| entry.media_type)
+        .collect();
+    assert_eq!(types, ["model/stl"; 2]);
 }
 
 #[test]
@@ -307,10 +306,10 @@ fn overwrite_semantics() {
 }
 
 #[test]
-fn media_type_is_exact_for_every_allowed_suffix() {
+fn media_type_is_exact_for_every_known_suffix() {
     let dir = tmp();
     let ws = ws(dir.path());
-    // Every allowed suffix's write must return its declared stable media type,
+    // Every known suffix's write must return its declared stable media type,
     // not merely a non-empty string.
     let expected: &[(&str, &str)] = &[
         (".3mf", "application/octet-stream"),
@@ -351,13 +350,6 @@ fn media_type_is_exact_for_every_allowed_suffix() {
         (".webp", "image/webp"),
         (".zip", "application/zip"),
     ];
-    // Guard: the table under test and this expectation cover the same suffixes.
-    let expected_suffixes: Vec<&str> = expected.iter().map(|(s, _)| *s).collect();
-    assert_eq!(
-        expected_suffixes.as_slice(),
-        ALLOWED_ARTIFACT_SUFFIXES,
-        "expectation table drifted from ALLOWED_ARTIFACT_SUFFIXES"
-    );
     for (suffix, media) in expected {
         let meta = ws
             .write_artifact(&format!("probe{suffix}"), b"x", true)
@@ -384,13 +376,39 @@ fn escapes_are_refused() {
 }
 
 #[test]
-fn unsupported_suffixes_are_refused() {
+fn any_file_type_is_stored_and_listed() {
     let dir = tmp();
     let ws = ws(dir.path());
-    for path in ["x.exe", "plain", "", "x.STL", "x.stl.bak"] {
-        let err = ws.write_artifact(path, b"x", false).unwrap_err();
-        assert_eq!(err.code(), "unsupported_type", "path={path}");
+    let names = [
+        ".printable-notes.txt",
+        "README",
+        "x.STL",
+        "x.exe",
+        "x.stl.bak",
+    ];
+    for (name, media) in names.iter().zip([
+        "text/plain",
+        "application/octet-stream",
+        "model/stl",
+        "application/octet-stream",
+        "application/octet-stream",
+    ]) {
+        let meta = ws.write_artifact(name, b"x", false).unwrap();
+        assert_eq!(meta.media_type, media, "{name}");
     }
+    let listed: Vec<_> = ws
+        .list_artifacts("", 10)
+        .unwrap()
+        .into_iter()
+        .map(|artifact| artifact.path)
+        .collect();
+    for name in names {
+        assert!(listed.iter().any(|path| path == name), "{listed:?}");
+    }
+    assert_eq!(
+        ws.write_artifact("", b"x", false).unwrap_err().code(),
+        "not_regular_file"
+    );
 }
 
 #[test]
@@ -479,7 +497,26 @@ fn list_skips_symlinks() {
         .into_iter()
         .map(|m| m.path)
         .collect();
-    assert_eq!(paths, vec!["keep.stl".to_string()]);
+    assert_eq!(paths, ["keep.stl", ".printable/storage/controller.lock"]);
+}
+
+#[test]
+fn internal_files_never_displace_the_callers_files() {
+    let dir = tmp();
+    let ws = ws(dir.path());
+    ws.write_artifact("projects/p/part.stl", b"x", false)
+        .unwrap();
+    std::fs::write(dir.path().join("projects/p/.printable-00ff"), b"partial").unwrap();
+    for listed in ["", "projects/p"] {
+        let first = ws.list_artifacts(listed, 1).unwrap();
+        assert_eq!(first[0].path, "projects/p/part.stl", "{listed}");
+        let all = ws.list_artifacts(listed, 100).unwrap();
+        assert!(
+            all.iter()
+                .any(|file| file.path == "projects/p/.printable-00ff"),
+            "{listed}"
+        );
+    }
 }
 
 // --- size caps ---------------------------------------------------------------
@@ -512,13 +549,13 @@ fn read_cap_is_enforced() {
 // --- listing ------------------------------------------------------------------
 
 #[test]
-fn list_filters_sorts_and_limits() {
+fn list_sorts_and_limits() {
     let dir = tmp();
     let ws = ws(dir.path());
     ws.write_artifact("b.stl", b"x", false).unwrap();
     ws.write_artifact("a/c.stl", b"x", false).unwrap();
     ws.write_artifact("a.png", b"x", false).unwrap();
-    std::fs::write(dir.path().join("notallowed.log"), b"x").unwrap();
+    std::fs::write(dir.path().join("z.log"), b"x").unwrap();
 
     let paths: Vec<String> = ws
         .list_artifacts("", 100)
@@ -526,7 +563,16 @@ fn list_filters_sorts_and_limits() {
         .into_iter()
         .map(|m| m.path)
         .collect();
-    assert_eq!(paths, vec!["a.png", "a/c.stl", "b.stl"]);
+    assert_eq!(
+        paths,
+        [
+            "a.png",
+            "a/c.stl",
+            "b.stl",
+            "z.log",
+            ".printable/storage/controller.lock"
+        ]
+    );
 
     let limited = ws.list_artifacts("", 2).unwrap();
     assert_eq!(limited.len(), 2);
@@ -706,7 +752,7 @@ fn snapshot_source_verification_refuses_removed_or_redirected_sources() {
 fn unconfined_mode_refuses_artifact_ops() {
     let ws = Workspace::open(None, None).unwrap();
     assert!(!ws.confined());
-    assert!(!ws.ready());
+    assert!(ws.ready().is_err());
     let expected = "workspace tools require PRINTABLE_WORKSPACE_ROOT";
     assert_eq!(
         ws.write_artifact("x.stl", b"x", false)
@@ -727,7 +773,7 @@ fn confined_workspace_is_ready_for_artifacts() {
     let dir = tmp();
     let ws = ws(dir.path());
 
-    assert!(ws.ready());
+    ws.ready().unwrap();
 }
 
 #[test]
@@ -932,7 +978,7 @@ fn reading_a_fifo_does_not_block_and_is_rejected() {
     let ws = ws(dir.path());
     let fifo = dir.path().join("pipe.stl");
     let cpath = CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
-    // Create a FIFO with an allowed suffix and no writer attached.
+    // Create a FIFO with no writer attached.
     let rc = unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) };
     assert_eq!(rc, 0, "mkfifo failed");
 

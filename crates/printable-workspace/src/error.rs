@@ -1,5 +1,4 @@
 use crate::MAX_TRANSFER_BYTES;
-use crate::media::allowed_suffix_list;
 
 /// Workspace errors. Display texts are stable operator messages; `code()` is
 /// the stable machine identifier for the tool layer.
@@ -17,8 +16,6 @@ pub enum WsError {
     SymlinkRefused,
     #[error("refusing to replace a symbolic link")]
     RefusingSymlinkReplace,
-    #[error("unsupported artifact type; allowed: {}", allowed_suffix_list())]
-    UnsupportedArtifactType,
     #[error("workspace artifact is not a regular file")]
     NotRegularFile,
     #[error("artifact already exists: {0}")]
@@ -58,7 +55,6 @@ impl WsError {
             WsError::ReservedPath => "reserved_path",
             WsError::SymlinkRefused => "symlink_refused",
             WsError::RefusingSymlinkReplace => "symlink_replace",
-            WsError::UnsupportedArtifactType => "unsupported_type",
             WsError::NotRegularFile => "not_regular_file",
             WsError::AlreadyExists(_) => "already_exists",
             WsError::NotFound(_) => "not_found",

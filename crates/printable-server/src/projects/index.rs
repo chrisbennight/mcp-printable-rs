@@ -119,8 +119,8 @@ pub(crate) const INDEX_INCOMPLETE: &str = "index_incomplete";
 const PICTURE_LENGTH_DIFFERS: &str =
     "the embeddings service returned picture vectors of another length than text vectors";
 
-fn pictures_refused_with(status: u16) -> String {
-    format!("the embeddings service refused pictures with HTTP status {status}")
+fn pictures_refused(error: &ServiceError) -> String {
+    format!("the embeddings service does not accept pictures: it {error}")
 }
 
 const MODEL_CHANGED: &str = "the embeddings service now reports a different model; the next background pass embeds every project again";
@@ -1001,10 +1001,10 @@ fn note(capability: Capability, reason: Reason, detail: Option<String>) -> Degra
 
 fn reason(error: &ServiceError) -> Reason {
     match error {
-        ServiceError::Unreachable | ServiceError::Failed(_) => Reason::Unreachable,
-        ServiceError::Busy(_) => Reason::Busy,
-        ServiceError::Refused(_) => Reason::Refused,
-        ServiceError::Incompatible | ServiceError::TooLarge(_) => Reason::Incompatible,
+        ServiceError::Unreachable(_) | ServiceError::Failed(..) => Reason::Unreachable,
+        ServiceError::Busy { .. } => Reason::Busy,
+        ServiceError::Refused(..) => Reason::Refused,
+        ServiceError::Incompatible(_) | ServiceError::TooLarge(_) => Reason::Incompatible,
     }
 }
 
@@ -2994,10 +2994,8 @@ impl ProjectIndex {
                     report.problem = Some(self.model_changed_during_pass());
                     return Ok(());
                 }
-                Err(ServiceError::Refused(status))
-                    if ServiceError::Refused(status).refuses_pictures() =>
-                {
-                    self.refuse_pictures(step.identity, pictures_refused_with(status))
+                Err(error) if error.refuses_pictures() => {
+                    self.refuse_pictures(step.identity, pictures_refused(&error))
                         .await?;
                     return Ok(());
                 }
@@ -3086,7 +3084,7 @@ impl ProjectIndex {
 
     fn embeddings_failed(&self, error: &ServiceError) -> String {
         let wait = match error {
-            ServiceError::Busy(wait) => Some(*wait),
+            ServiceError::Busy { wait, .. } => Some(*wait),
             _ => None,
         };
         self.embeddings_problem(
@@ -3133,7 +3131,7 @@ impl ProjectIndex {
     /// A busy answer to a search also holds back background requests until
     /// the time it asks for.
     fn hold_back(&self, error: &ServiceError) {
-        if let ServiceError::Busy(wait) = error {
+        if let ServiceError::Busy { wait, .. } = error {
             let wait = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
             let until = super::unix_ms().saturating_add(wait);
             let mut state = self.state();
@@ -3427,13 +3425,11 @@ impl ProjectIndex {
                 ));
                 None
             }
-            Err(ServiceError::Refused(status))
-                if ServiceError::Refused(status).refuses_pictures() =>
-            {
+            Err(error) if error.refuses_pictures() => {
                 degraded.push(note(
                     Capability::Picture,
                     Reason::PicturesRejected,
-                    Some(pictures_refused_with(status)),
+                    Some(pictures_refused(&error)),
                 ));
                 None
             }

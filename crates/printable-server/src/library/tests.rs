@@ -79,22 +79,15 @@ fn site_file_names_become_safe_unique_workspace_names() {
         (".hidden.stl", "hidden.stl"),
         ("???.step", "file.step"),
         ("Ünïcode bowl.obj", "n_code_bowl.obj"),
+        ("guide.docx", "guide.docx"),
+        ("README", "README"),
     ] {
-        assert_eq!(local_name(name).unwrap(), expected, "{name}");
+        assert_eq!(local_name(name), expected, "{name}");
     }
-    assert_eq!(
-        local_name(&format!("{}.stl", "a".repeat(300)))
-            .unwrap()
-            .len(),
-        104
-    );
-    for name in ["guide.docx", "README", "archive.rar"] {
-        assert!(
-            matches!(local_name(name), Err(ToolError::Validation(_))),
-            "{name}"
-        );
-    }
+    assert_eq!(local_name(&format!("{}.stl", "a".repeat(300))).len(), 104);
     let mut taken = BTreeSet::new();
+    assert_eq!(unique_name("README".into(), "1", &mut taken), "README");
+    assert_eq!(unique_name("README".into(), "2", &mut taken), "README-2");
     assert_eq!(unique_name("part.stl".into(), "1", &mut taken), "part.stl");
     assert_eq!(
         unique_name("part.stl".into(), "2", &mut taken),
@@ -145,6 +138,7 @@ async fn fixture_with(sites: &[Site], account: &[(&str, String)]) -> Fixture {
         sites.iter().copied().collect(),
         makerworld,
         printables,
+        2,
     )));
     let workspace = tempfile::tempdir().unwrap();
     let server = PrintableServer::new(
@@ -206,12 +200,16 @@ async fn mount_printables_model(fixture: &Fixture, second_file_status: u16) {
         )
         .mount(&fixture.site)
         .await;
-    for (id, status) in [("1", 200), ("2", second_file_status)] {
+    for (kind, id, status) in [
+        ("stl", "1", 200),
+        ("stl", "2", second_file_status),
+        ("other", "3", 200),
+    ] {
         Mock::given(method("POST"))
             .and(path("/printables/graphql/"))
             .and(body_partial_json(json!({
                 "operationName": "GetDownloadLink",
-                "variables": {"fileType": "stl", "ids": [id]}
+                "variables": {"fileType": kind, "ids": [id]}
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {"getDownloadLink": {
                 "ok": true, "output": {"link": format!("{}/files/{id}.stl", fixture.files.uri())}
@@ -434,13 +432,40 @@ async fn a_failed_transfer_leaves_the_project_unchanged() {
 }
 
 #[tokio::test]
-async fn unsupported_and_unknown_files_are_refused_before_any_transfer() {
+async fn a_file_of_any_type_is_saved_and_listed() {
     let fixture = fixture(&[Site::Printables]).await;
     mount_printables_model(&fixture, 200).await;
-    for (files, message) in [
-        (json!(["other-3"]), "unsupported type .rar"),
-        (json!(["stl-9"]), "lists no file stl-9"),
-    ] {
+    let result = call(
+        &fixture.server,
+        "library",
+        json!({"action": "download", "params": {
+            "site": "printables", "model": "553277", "files": ["other-3"], "project_id": "bowls"
+        }}),
+    )
+    .await;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    let artifact = &structured(&result)["files"][0]["artifact"];
+    let path = "projects/bowls/library/printables-553277/guide.rar";
+    assert_eq!(artifact["path"], path);
+    assert_eq!(artifact["media_type"], "application/octet-stream");
+    let listed = call(
+        &fixture.server,
+        "catalog",
+        json!({"action": "files", "params": {"project_id": "bowls"}}),
+    )
+    .await;
+    let entries = structured(&listed)["entries"].as_array().unwrap();
+    assert!(
+        entries.iter().any(|entry| entry["path"] == path),
+        "{entries:?}"
+    );
+}
+
+#[tokio::test]
+async fn unknown_files_are_refused_before_any_transfer() {
+    let fixture = fixture(&[Site::Printables]).await;
+    mount_printables_model(&fixture, 200).await;
+    for (files, message) in [(json!(["stl-9"]), "lists no file stl-9")] {
         let refused = call(
             &fixture.server,
             "library",
@@ -1583,4 +1608,19 @@ async fn printables_passkey_signs_in_persists_session_and_refreshes_on_rejection
     let saved = std::fs::read_to_string(&session_file).unwrap();
     assert!(saved.contains("prusa_tok_2"));
     assert!(saved.contains("prusa_ref_2"));
+}
+
+#[test]
+fn the_configured_concurrency_applies_to_the_library() {
+    let library = configure(&|key| {
+        match key {
+            "PRINTABLE_LIBRARY_SITES" => Some("printables"),
+            "PRINTABLE_LIBRARY_CONCURRENCY" => Some("5"),
+            _ => None,
+        }
+        .map(str::to_owned)
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(library.gate.available_permits(), 5);
 }

@@ -286,9 +286,12 @@ impl SliceWorker {
             self.admit("slicer is busy; retry capture after active work completes")
                 .await?,
         );
-        if self.probe_engine().await.native_capture != Some(true) {
+        let engine = self.probe_engine().await;
+        if engine.native_capture != Some(true) {
             return Err(ToolError::NativeCaptureUnavailable(
-                "the installed engine does not provide native workspace capture".into(),
+                engine.error.unwrap_or_else(|| {
+                    "the installed engine does not provide native workspace capture".into()
+                }),
             ));
         }
         let staging = Arc::new(self.workspace.scratch(

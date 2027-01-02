@@ -13,7 +13,7 @@ use url::{Host, Url};
 
 use crate::{
     LibraryError, MAXIMUM_SEARCH_LIMIT, ModelDetail, SearchPage, SearchQuery, Site, Token,
-    makerworld, printables, reference, text, thingiverse,
+    makerworld, printables, reference, thingiverse,
 };
 
 /// Largest JSON response accepted from a site API.
@@ -200,7 +200,7 @@ impl Client {
 
     pub(crate) fn required_token(&self, site: Site) -> Result<Token, LibraryError> {
         self.token(site)
-            .ok_or(LibraryError::CredentialsRequired { site })
+            .ok_or(LibraryError::CredentialsRequired { site, said: None })
     }
 
     /// Search one site by keyword.
@@ -337,6 +337,20 @@ impl Client {
         sent: Option<&Token>,
         operation: &'static str,
     ) -> Result<T, LibraryError> {
+        self.json_with_status(site, request, sent, operation)
+            .await
+            .map(|(_, value)| value)
+    }
+
+    /// Like [`Client::json`], with the success status, for sites that refuse
+    /// a request inside a successful response.
+    pub(crate) async fn json_with_status<T: DeserializeOwned>(
+        &self,
+        site: Site,
+        request: RequestBuilder,
+        sent: Option<&Token>,
+        operation: &'static str,
+    ) -> Result<(StatusCode, T), LibraryError> {
         let response = request
             .send()
             .await
@@ -346,17 +360,8 @@ impl Client {
             return Err(self.refusal(site, response, sent, operation).await);
         }
         let body = read_bounded(site, response).await?;
-        serde_json::from_slice(&body).map_err(|error| {
-            let problem = match error.classify() {
-                serde_json::error::Category::Data => "missing or incorrectly typed JSON fields",
-                serde_json::error::Category::Eof => "empty or incomplete JSON",
-                _ => "invalid JSON",
-            };
-            LibraryError::UnexpectedReply {
-                site,
-                detail: format!("{operation} returned HTTP {status} with {problem}"),
-            }
-        })
+        let value = decode(site, status, &body, operation)?;
+        Ok((status, value))
     }
 
     async fn download(
@@ -394,10 +399,10 @@ impl Client {
                     .ok_or_else(|| LibraryError::UnexpectedReply { site, detail: format!("file download returned HTTP {status} without a readable redirect location") })?;
                 url = url
                     .join(location)
-                    .map_err(|_| LibraryError::UnexpectedReply {
+                    .map_err(|error| LibraryError::UnexpectedReply {
                         site,
                         detail: format!(
-                            "file download returned HTTP {status} with an invalid redirect location"
+                            "file download returned HTTP {status} with an invalid redirect location {location:?}: {error}"
                         ),
                     })?;
                 continue;
@@ -452,7 +457,7 @@ impl Client {
         }
     }
 
-    /// Classify an unsuccessful response, keeping only a bounded site reason.
+    /// Classify an unsuccessful response, with the site's own answer.
     /// `sent` is the site's token if this request carried it.
     async fn refusal(
         &self,
@@ -482,7 +487,7 @@ impl Client {
         } else {
             Credential::Missing
         };
-        match classify(site, status, credentials, challenged, &body, sent) {
+        match classify(site, status, credentials, challenged, &body) {
             LibraryError::Forbidden { reason, .. } => LibraryError::Forbidden {
                 site,
                 reason: format!(
@@ -508,6 +513,26 @@ impl Client {
                     answer(format!("HTTP {status} without a recognized error response"))
                 ),
             },
+            LibraryError::CredentialsRequired { said, .. } => LibraryError::CredentialsRequired {
+                site,
+                said: said.map(answer),
+            },
+            LibraryError::Authentication { said, .. } => LibraryError::Authentication {
+                site,
+                said: said.map(answer),
+            },
+            LibraryError::NotFound { said, .. } => LibraryError::NotFound {
+                site,
+                said: said.map(answer),
+            },
+            LibraryError::Challenged { said, .. } => LibraryError::Challenged {
+                site,
+                said: said.map(answer),
+            },
+            LibraryError::RateLimited { said, .. } => LibraryError::RateLimited {
+                site,
+                said: said.map(answer),
+            },
             error => error,
         }
     }
@@ -532,6 +557,11 @@ pub(crate) struct Exchange {
 }
 
 impl Exchange {
+    /// The status and the site's answer as it was sent.
+    pub(crate) fn answer(&self) -> String {
+        answer(self.status, &self.body)
+    }
+
     /// Whether an anti-bot layer, rather than the site's application,
     /// answered: a Cloudflare challenge or block, or Bambu Lab's CAPTCHA.
     pub(crate) fn challenged(&self) -> bool {
@@ -620,7 +650,10 @@ impl FileStream {
             .response
             .chunk()
             .await
-            .map_err(|_| LibraryError::Interrupted { site })?;
+            .map_err(|error| LibraryError::Interrupted {
+                site,
+                reason: format!("after {} bytes: {}", self.received, causes(error)),
+            })?;
         if site == Site::MakerWorld {
             self.validate_profile_header(chunk.as_deref())?;
         }
@@ -660,18 +693,23 @@ impl FileStream {
     }
 }
 
-/// A connection failure with its causes, without the address, which can be a
-/// signed file link.
 fn unreachable_site(site: Site, error: reqwest::Error) -> LibraryError {
+    LibraryError::Unavailable {
+        site,
+        reason: causes(error),
+    }
+}
+
+/// A connection failure with its causes.
+fn causes(error: reqwest::Error) -> String {
     use std::error::Error as _;
-    let error = error.without_url();
     let mut reason = error.to_string();
     let mut source = error.source();
     while let Some(cause) = source {
         reason = format!("{reason}: {cause}");
         source = cause.source();
     }
-    LibraryError::Unavailable { site, reason }
+    reason
 }
 
 async fn read_bounded(
@@ -704,75 +742,82 @@ pub(crate) fn classify(
     credentials: Credential,
     challenged: bool,
     body: &[u8],
-    sent: Option<&Token>,
 ) -> LibraryError {
+    let answered = Some(answer(status, body));
     if challenged || status.as_u16() == 418 {
-        return LibraryError::Challenged { site };
+        return LibraryError::Challenged {
+            site,
+            said: answered,
+        };
     }
     match status {
         StatusCode::UNAUTHORIZED => match credentials {
-            Credential::Sent => LibraryError::Authentication { site },
-            Credential::Missing => LibraryError::CredentialsRequired { site },
+            Credential::Sent => LibraryError::Authentication {
+                site,
+                said: answered,
+            },
+            Credential::Missing => LibraryError::CredentialsRequired {
+                site,
+                said: answered,
+            },
             Credential::NotApplicable => LibraryError::Forbidden {
                 site,
-                reason: refusal_reason(body, sent)
+                reason: said(body)
                     .unwrap_or_else(|| "the site requires an account for this request".into()),
             },
         },
         StatusCode::FORBIDDEN => LibraryError::Forbidden {
             site,
-            reason: refusal_reason(body, sent).unwrap_or_else(|| "no reason was given".into()),
+            reason: said(body).unwrap_or_else(|| "no reason was given".into()),
         },
-        StatusCode::NOT_FOUND | StatusCode::GONE => LibraryError::NotFound { site },
-        StatusCode::TOO_MANY_REQUESTS => LibraryError::RateLimited { site },
-        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
-            match refusal_reason(body, sent) {
-                Some(reason) => LibraryError::RequestRejected { site, reason },
-                None => LibraryError::IncompatibleResponse { site },
-            }
-        }
+        StatusCode::NOT_FOUND | StatusCode::GONE => LibraryError::NotFound {
+            site,
+            said: answered,
+        },
+        StatusCode::TOO_MANY_REQUESTS => LibraryError::RateLimited {
+            site,
+            said: answered,
+        },
         status if status.is_server_error() => LibraryError::Unavailable {
             site,
-            reason: match refusal_reason(body, sent) {
-                Some(reason) => format!("HTTP {status}: {reason}"),
-                None => format!("HTTP {status}"),
-            },
+            reason: answer(status, body),
         },
-        _ => LibraryError::IncompatibleResponse { site },
+        _ => match said(body) {
+            Some(reason) => LibraryError::RequestRejected { site, reason },
+            None => LibraryError::IncompatibleResponse { site },
+        },
     }
 }
 
-/// The first non-empty message field of a JSON error body, including the
-/// first message of a GraphQL `errors` list.
-fn refusal_reason(body: &[u8], sent: Option<&Token>) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
-    let graphql = value.pointer("/errors/0/message");
-    first_reason(
-        ["error", "message", "detail", "msg"]
-            .iter()
-            .filter_map(|key| value.get(key))
-            .chain(graphql)
-            .filter_map(serde_json::Value::as_str),
-        sent,
-    )
+fn answer(status: StatusCode, body: &[u8]) -> String {
+    match said(body) {
+        Some(reason) => format!("HTTP {status}: {reason}"),
+        None => format!("HTTP {status}"),
+    }
 }
 
-/// The first non-empty decoded site message. A message that repeats the token
-/// `sent` with this request is replaced by a statement saying so.
-pub(crate) fn first_reason<'a>(
-    messages: impl IntoIterator<Item = &'a str>,
-    sent: Option<&Token>,
-) -> Option<String> {
-    messages
-        .into_iter()
-        .map(|message| {
-            if sent.is_some_and(|token| message.contains(token.expose())) {
-                "the site's message is left out because it repeats the access token".into()
-            } else {
-                text::bounded(message, text::REASON_TEXT)
-            }
-        })
-        .find(|reason| !reason.is_empty())
+/// A site's answer as it was sent, or `None` when it is empty.
+fn said(body: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(body);
+    (!text.trim().is_empty()).then(|| text.into_owned())
+}
+
+/// Decode a successful JSON answer, or say what is wrong with it.
+pub(crate) fn decode<T: DeserializeOwned>(
+    site: Site,
+    status: StatusCode,
+    body: &[u8],
+    operation: &str,
+) -> Result<T, LibraryError> {
+    serde_json::from_slice(body).map_err(|error| LibraryError::UnexpectedReply {
+        site,
+        detail: if error.is_data() {
+            format!("{operation} returned HTTP {status} with unexpected JSON: {error}")
+        } else {
+            let answer = answer(status, body);
+            format!("{operation} returned an answer that is not JSON ({error}): {answer}")
+        },
+    })
 }
 
 fn is_loopback(url: &Url) -> bool {
@@ -906,7 +951,7 @@ mod tests {
     }
 
     #[test]
-    fn status_classification_keeps_only_a_bounded_reason() {
+    fn status_classification_keeps_the_site_answer() {
         let site = Site::MakerWorld;
         let long = "x".repeat(1000);
         let forbidden = classify(
@@ -915,25 +960,28 @@ mod tests {
             Credential::Sent,
             false,
             format!(r#"{{"error":"{long}"}}"#).as_bytes(),
-            None,
         );
         let LibraryError::Forbidden { reason, .. } = forbidden else {
             panic!("expected a refusal");
         };
-        assert_eq!(reason.chars().count(), text::REASON_TEXT + 1);
+        assert_eq!(reason, format!(r#"{{"error":"{long}"}}"#));
         let classified = |status, credentials, challenged, body: &[u8]| {
-            classify(site, status, credentials, challenged, body, None)
+            classify(site, status, credentials, challenged, body)
         };
+        let said = |answer: &str| Some(answer.to_owned());
         assert_eq!(
             classified(StatusCode::FORBIDDEN, Credential::Missing, false, b"<html>"),
             LibraryError::Forbidden {
                 site,
-                reason: "no reason was given".into()
+                reason: "<html>".into()
             }
         );
         assert_eq!(
             classified(StatusCode::FORBIDDEN, Credential::Missing, true, b""),
-            LibraryError::Challenged { site }
+            LibraryError::Challenged {
+                site,
+                said: said("HTTP 403 Forbidden")
+            }
         );
         assert_eq!(
             classified(
@@ -942,15 +990,24 @@ mod tests {
                 false,
                 br#"{"captchaId":"1"}"#
             ),
-            LibraryError::Challenged { site }
+            LibraryError::Challenged {
+                site,
+                said: said(r#"HTTP 418 I'm a teapot: {"captchaId":"1"}"#)
+            }
         );
         assert_eq!(
             classified(StatusCode::UNAUTHORIZED, Credential::Sent, false, b""),
-            LibraryError::Authentication { site }
+            LibraryError::Authentication {
+                site,
+                said: said("HTTP 401 Unauthorized")
+            }
         );
         assert_eq!(
             classified(StatusCode::UNAUTHORIZED, Credential::Missing, false, b""),
-            LibraryError::CredentialsRequired { site }
+            LibraryError::CredentialsRequired {
+                site,
+                said: said("HTTP 401 Unauthorized")
+            }
         );
         assert_eq!(
             classified(
@@ -971,7 +1028,10 @@ mod tests {
                 false,
                 b""
             ),
-            LibraryError::RateLimited { site }
+            LibraryError::RateLimited {
+                site,
+                said: said("HTTP 429 Too Many Requests")
+            }
         );
         assert_eq!(
             classified(StatusCode::BAD_GATEWAY, Credential::Missing, false, b""),
@@ -989,16 +1049,11 @@ mod tests {
             ),
             LibraryError::RequestRejected {
                 site,
-                reason: "Unknown argument \"files\"".into()
+                reason: r#"{"errors":[{"message":"Unknown argument \"files\""}]}"#.into()
             }
         );
         assert_eq!(
-            classified(
-                StatusCode::BAD_REQUEST,
-                Credential::Missing,
-                false,
-                b"<html>"
-            ),
+            classified(StatusCode::BAD_REQUEST, Credential::Missing, false, b""),
             LibraryError::IncompatibleResponse { site }
         );
     }

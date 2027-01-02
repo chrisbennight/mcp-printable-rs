@@ -508,6 +508,7 @@ fn worker_readiness() -> Value {
             "state": {"enum": ["not_configured", "ready", "busy", "unavailable", "incompatible"]},
             "engine": {"enum": ["CadQuery", "OrcaSlicer"]},
             "version": {"type": ["string", "null"]},
+            "error": {"type": "string"},
             "native_capture": {"type": "boolean"},
             "native_toolpath_capture": {"type": "boolean"},
             "profile_counts": {"anyOf": [

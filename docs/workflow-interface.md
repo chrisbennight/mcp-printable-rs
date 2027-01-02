@@ -315,14 +315,14 @@ the source. File bytes do not belong in tool arguments. A large model does not
 need splitting into `.part` files, wrapping in ZIP fragments, or reassembly.
 
 `params.file` is the uploaded file URI, `params.path` is the confined workspace
-destination with a supported artifact suffix, and `params.overwrite` defaults
+destination, and `params.overwrite` defaults
 to false. The file field advertises upload forwarding. A gateway transfers
 bytes through `files/authorizeUpload` and its authorized HTTP PUT before
 dispatching the artifact request. A successful upload into gateway storage
 alone does not establish that Printable has ingested the file.
 
 Read `status.workspace.file_upload` for the configured native incoming-file
-limit, staging capacity, current occupancy, and supported suffixes.
+limit, staging capacity and current occupancy.
 Occupancy detail counts are null during registry or state contention or while
 cleanup owns staged resources; status does not wait for an in-progress publication. The available slot count is authoritative
 for admission. State counts include admitted receive, publication, and cleanup
@@ -361,12 +361,11 @@ file delivery, not model validity, slicer fidelity, or print quality.
 ### Recover or cancel a gateway delivery
 
 Keep the original gateway file URI on ingestion failure. Uploading the same
-local bytes again does not resolve capacity, type, or size refusals.
+local bytes again does not resolve capacity or size refusals.
 
 | Failure | Next action |
 | --- | --- |
 | Incoming upload capacity is full | Retain the URI, inspect its delivery, and retry after capacity is released or the reported delay. Cancel your own abandoned deliveries when applicable. |
-| Unsupported file or destination type | Use the original supported format and a matching destination suffix. Do not rename or package fragments to bypass the check. |
 | File exceeds a configured limit | Compare the source byte count with the gateway and Printable limits. Report the boundary that needs an operator change; do not silently alter the model. |
 | Publication outcome is unknown | Inspect the destination and reconcile the delivery before retrying; the artifact may already exist. |
 

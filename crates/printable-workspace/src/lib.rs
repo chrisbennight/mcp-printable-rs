@@ -55,7 +55,7 @@ mod media;
 mod workspace;
 
 pub use error::WsError;
-pub use media::{ALLOWED_ARTIFACT_SUFFIXES, media_type_for};
+pub use media::media_type_of;
 pub use workspace::{
     ArtifactMeta, ChildLease, CleanupEntry, ManagedScratch, Snapshot, StorageUsage, Workspace,
     WorkspaceStatus,

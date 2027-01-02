@@ -39,17 +39,9 @@ pub use trellis::{PreparationState, PreparationStatus, TrellisConfig};
 
 /// Photographs accepted in one request.
 pub const MAX_IMAGES: usize = 8;
-/// Largest photograph copied out of the workspace.
-pub(crate) const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// Largest JSON response read from the Python process. Each photograph's
 /// pixel labels travel in it as a small PNG.
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-/// Bytes kept from the end of a runtime's error output, to explain a run that
-/// stops without an answer.
-const ERROR_OUTPUT_TAIL_BYTES: usize = 4096;
-/// Characters of a runtime's last error line quoted in a failure message;
-/// the worker's log keeps the whole retained tail.
-const ERROR_LINE_QUOTED_CHARS: usize = 300;
 /// Largest displacement map committed to the workspace.
 const MAX_MAP_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const IMAGE_SUFFIXES: &[&str] = &[".jpg", ".jpeg", ".png", ".webp"];
@@ -828,7 +820,8 @@ impl ReconWorker {
             Ok(missing) => json!(missing),
             Err(error) => json!({"error": worker_message(&error)}),
         };
-        let workspace_ready = self.workspace.ready();
+        let workspace = self.workspace.ready();
+        let workspace_ready = workspace.is_ok();
         let capabilities = Readiness {
             image_to_3d: workspace_ready
                 && present(&image)
@@ -894,6 +887,7 @@ impl ReconWorker {
                     "capabilities": capabilities,
                     "missing": missing,
                     "workspace_ready": workspace_ready,
+                    "workspace_error": workspace.err().map(|error| error.to_string()),
                 }),
             )
         }
@@ -912,9 +906,8 @@ impl ReconWorker {
         struct Check {
             missing: Vec<String>,
         }
-        let check: Check = serde_json::from_slice(&output.stdout).map_err(|_| {
-            reconstruction_error("protocol", "the model file check returned no answer")
-        })?;
+        let check: Check = serde_json::from_slice(&output.stdout)
+            .map_err(|error| unanswered_check("the model file check", &output, error))?;
         Ok(check.missing)
     }
 
@@ -956,7 +949,7 @@ impl ReconWorker {
         for image in &request.images {
             snapshots.push(
                 self.workspace
-                    .snapshot_artifact_bounded(image, MAX_IMAGE_BYTES)?,
+                    .snapshot_artifact_bounded(image, crate::limits::limits().photo_bytes)?,
             );
         }
         let staging = tempfile::Builder::new()
@@ -1013,7 +1006,7 @@ impl ReconWorker {
 
         let snapshot = self
             .workspace
-            .snapshot_artifact_bounded(&request.image, MAX_IMAGE_BYTES)?;
+            .snapshot_artifact_bounded(&request.image, crate::limits::limits().photo_bytes)?;
         let staging = tempfile::Builder::new()
             .prefix("printable-depth-")
             .tempdir()?;
@@ -1095,7 +1088,7 @@ impl ReconWorker {
         let _permit = self.job_permit(control).await?;
         let snapshot = self
             .workspace
-            .snapshot_artifact_bounded(&request.image, MAX_IMAGE_BYTES)?;
+            .snapshot_artifact_bounded(&request.image, crate::limits::limits().photo_bytes)?;
         if let Some(control) = control {
             control.verify_input(snapshot.path())?;
         }
@@ -1445,8 +1438,8 @@ impl ReconWorker {
         std::fs::write(&request_path, serde_json::to_vec(job)?)?;
 
         // Error output goes to a file in the run's own directory, so the
-        // runtime never blocks on it and nothing waits for it to close; only
-        // its end is read, and only when the runtime stops without an answer.
+        // runtime never blocks on it and nothing waits for it to close. It is
+        // logged when the run ends.
         let errors_path = staging.join("errors.log");
         command
             .arg(&request_path)
@@ -1454,10 +1447,10 @@ impl ReconWorker {
             .env("HOME", staging)
             .stderr(std::fs::File::create(&errors_path)?);
         command.as_std_mut().process_group(0);
-        let mut child = command.spawn().map_err(|_| {
+        let mut child = command.spawn().map_err(|error| {
             reconstruction_error(
                 "unavailable",
-                format!("the {activity} runtime could not start"),
+                format!("the {activity} runtime could not start: {error}"),
             )
         })?;
         let mut group = ProcessGroup(child.id());
@@ -1491,6 +1484,7 @@ impl ReconWorker {
                 // Keep the GPU lane until the killed process has actually
                 // exited, including on explicit job cancellation.
                 child.wait().await?;
+                log_error_output(activity, &errors_path);
                 return Err(reconstruction_error(
                     if outcome.is_none() {
                         "cancelled"
@@ -1508,12 +1502,13 @@ impl ReconWorker {
                 ));
             }
         };
-        let stopped = || stopped_without_answer(activity, status, &file_tail(&errors_path));
-        let envelope: Value = serde_json::from_slice(&response).map_err(|_| {
+        let errors = log_error_output(activity, &errors_path);
+        let stopped = || stopped_without_answer(activity, status, &errors);
+        let envelope: Value = serde_json::from_slice(&response).map_err(|error| {
             if status.success() {
                 reconstruction_error(
                     "protocol",
-                    format!("the {activity} runtime returned no answer"),
+                    format!("the {activity} runtime returned no usable answer: {error}"),
                 )
             } else {
                 stopped()
@@ -1557,7 +1552,7 @@ impl ReconWorker {
             .env("HF_HUB_OFFLINE", "1")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
         // The NVIDIA container runtime selects devices through the first two;
         // kernels compiled at run time must be cached where files may execute.
@@ -1647,6 +1642,23 @@ fn foreground_code(code: Option<&str>) -> &'static str {
     }
 }
 
+/// A status command that printed no usable answer: how it ended and its error
+/// output.
+fn unanswered_check(
+    check: &str,
+    output: &std::process::Output,
+    error: serde_json::Error,
+) -> ToolError {
+    reconstruction_error(
+        "protocol",
+        format!(
+            "{check} returned no usable answer ({}): {error}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ),
+    )
+}
+
 fn reconstruction_error(code: &'static str, message: impl Into<String>) -> ToolError {
     ToolError::Reconstruction {
         code,
@@ -1676,36 +1688,29 @@ impl Drop for ProcessGroup {
     }
 }
 
-/// The last [`ERROR_OUTPUT_TAIL_BYTES`] of a runtime's error output file, or
-/// nothing when it cannot be read.
-fn file_tail(path: &Path) -> Vec<u8> {
-    use std::io::{Read, Seek, SeekFrom};
-    let read = || -> std::io::Result<Vec<u8>> {
-        let mut file = std::fs::File::open(path)?;
-        let length = file.metadata()?.len();
-        file.seek(SeekFrom::Start(
-            length.saturating_sub(ERROR_OUTPUT_TAIL_BYTES as u64),
-        ))?;
-        let mut tail = Vec::new();
-        // A process the runtime started may still be appending.
-        file.take(ERROR_OUTPUT_TAIL_BYTES as u64)
-            .read_to_end(&mut tail)?;
-        Ok(tail)
-    };
-    read().unwrap_or_default()
+/// Log a runtime's whole error output, also when the run succeeded, and
+/// return it.
+fn log_error_output(activity: &str, path: &Path) -> String {
+    let output = std::fs::read(path).map_or_else(
+        |error| format!("the error output could not be read: {error}"),
+        |bytes| String::from_utf8_lossy(&bytes).into_owned(),
+    );
+    if !output.trim().is_empty() {
+        tracing::warn!(activity, error_output = %output, "photograph runtime error output");
+    }
+    output
 }
 
 /// The error for a runtime that exited unsuccessfully without an answer: how
-/// it ended and the end of its error output. A kill by SIGKILL, which the
+/// it ended and its error output. A kill by SIGKILL, which the
 /// kernel sends when the worker reaches its memory limit, or a reported
 /// memory error is a resource limit; any other stop is a failure.
 fn stopped_without_answer(
     activity: &str,
     status: std::process::ExitStatus,
-    errors: &[u8],
+    output: &str,
 ) -> ToolError {
     use std::os::unix::process::ExitStatusExt;
-    let output = String::from_utf8_lossy(errors);
     let output = output.trim();
     // An uncaught exception ends the output with its type and message.
     let last_line = output
@@ -1738,16 +1743,12 @@ fn stopped_without_answer(
         activity,
         signal = status.signal(),
         exit_code = status.code(),
-        error_output = %output,
         "photograph runtime stopped without an answer"
     );
-    // The message, which the job record keeps, quotes only the last line;
-    // a traceback above it can name deployment paths, and the log keeps it.
-    let last_line: String = last_line.chars().take(ERROR_LINE_QUOTED_CHARS).collect();
-    let message = if last_line.is_empty() {
+    let message = if output.is_empty() {
         format!("{ending}; it wrote no error output")
     } else {
-        format!("{ending}; its last error line: {last_line}")
+        format!("{ending}; its error output: {output}")
     };
     reconstruction_error(
         if killed || memory_error {
@@ -2699,21 +2700,6 @@ print(json.dumps({"result": result}))
         );
     }
 
-    #[test]
-    fn error_output_keeps_only_its_end() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("errors.log");
-        let long: Vec<u8> = (0..20_000).map(|i| b'a' + (i % 26) as u8).collect();
-        std::fs::write(&path, &long).unwrap();
-        assert_eq!(
-            super::file_tail(&path),
-            long[long.len() - super::ERROR_OUTPUT_TAIL_BYTES..]
-        );
-        std::fs::write(&path, b"short").unwrap();
-        assert_eq!(super::file_tail(&path), b"short");
-        assert!(super::file_tail(&directory.path().join("absent")).is_empty());
-    }
-
     #[tokio::test]
     async fn an_answer_is_kept_when_a_helper_holds_the_error_output_open() {
         let (_root, worker) = worker(Duration::from_secs(5));
@@ -3173,33 +3159,35 @@ impl ReconClient {
         struct Answer {
             capabilities: Readiness,
         }
-        let ready = match self
-            .http
-            .get(format!("{}/readyz", self.endpoint))
-            .timeout(READINESS_TIMEOUT)
-            .send()
-            .await
-        {
-            // Only a ready answer or a not-ready answer carries
-            // capabilities; any other response is not read.
-            Ok(response) if response.status().is_success() => response
-                .json::<Answer>()
-                .await
-                .map_or_else(|_| Readiness::unanswered(), |answer| answer.capabilities),
+        let asked = async {
+            let response = self
+                .http
+                .get(format!("{}/readyz", self.endpoint))
+                .timeout(READINESS_TIMEOUT)
+                .send()
+                .await?;
+            let (status, body) = (response.status(), response.text().await?);
+            // Only a ready answer or a not-ready answer carries capabilities.
+            if !status.is_success() && status != reqwest::StatusCode::SERVICE_UNAVAILABLE {
+                anyhow::bail!("HTTP {status}: {body}");
+            }
+            let answer = serde_json::from_str::<Answer>(&body)
+                .map_err(|error| anyhow::anyhow!("HTTP {status}: {error}: {body}"))?;
+            Ok((status, body, answer.capabilities))
+        };
+        let (ready, answer) = match asked.await {
+            Ok((status, body, capabilities)) if status.is_success() => (capabilities, body),
             // A worker that is not ready runs no jobs, but its answer still
             // says whether its job history exists.
-            Ok(response) if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE => {
-                response.json::<Answer>().await.map_or_else(
-                    |_| Readiness::unanswered(),
-                    |answer| Readiness {
-                        photo_jobs: answer.capabilities.photo_jobs,
-                        device: answer.capabilities.device,
-                        ..Readiness::unanswered()
-                    },
-                )
-            }
-            Ok(_) => Readiness::unanswered(),
-            Err(_) => Readiness::unanswered(),
+            Ok((_, body, capabilities)) => (
+                Readiness {
+                    photo_jobs: capabilities.photo_jobs,
+                    device: capabilities.device,
+                    ..Readiness::unanswered()
+                },
+                body,
+            ),
+            Err(error) => (Readiness::unanswered(), format!("{error:#}")),
         };
         let changed = self.ready.send_if_modified(|current| {
             let changed = *current != ready;
@@ -3215,6 +3203,7 @@ impl ReconClient {
                 object = ready.object,
                 trellis2 = ready.trellis2,
                 photo_jobs = ?ready.photo_jobs,
+                answer,
                 "photograph worker availability changed"
             );
         }

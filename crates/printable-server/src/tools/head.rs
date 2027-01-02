@@ -2319,7 +2319,8 @@ pub(super) async fn reconstruct(
 /// A private, bounded copy of a photograph and the SHA-256 of its bytes.
 /// An oversized file is refused while it is copied.
 fn snapshot_photo(workspace: &Workspace, image: &str) -> Result<(Snapshot, String), ToolError> {
-    let snapshot = workspace.snapshot_artifact_bounded(image, crate::recon::MAX_IMAGE_BYTES)?;
+    let snapshot =
+        workspace.snapshot_artifact_bounded(image, crate::limits::limits().photo_bytes)?;
     let digest = crate::recon::file_digest(snapshot.path())?;
     Ok((snapshot, digest))
 }
