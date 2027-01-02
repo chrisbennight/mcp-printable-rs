@@ -21,7 +21,6 @@ const TIME_LIMIT: Duration = Duration::from_secs(60);
 const MAX_SOURCE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_REPORT_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_MEMORY_BYTES: u64 = 1024 * 1024 * 1024;
-const MAX_INLINE_VOLUMES: usize = 32;
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -38,7 +37,6 @@ pub struct PaintInspection {
     summary: PaintSummary,
     categories: PaintCategories,
     painted_volumes: Vec<PaintedVolume>,
-    painted_volumes_truncated: bool,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -152,7 +150,6 @@ impl NativeInspection {
         }
         let mut painted_volumes = Vec::new();
         let mut categories = PaintCategories::default();
-        let mut painted_volumes_truncated = false;
         let volumes = self
             .objects
             .into_iter()
@@ -169,10 +166,6 @@ impl NativeInspection {
             categories.seam |= !paints.seam.states.is_empty();
             categories.material |= !paints.mmu_segmentation.states.is_empty();
             categories.fuzzy_skin |= !paints.fuzzy_skin.states.is_empty();
-            if painted_volumes.len() == MAX_INLINE_VOLUMES {
-                painted_volumes_truncated = true;
-                continue;
-            }
             let index = |value: u64| {
                 value
                     .checked_add(1)
@@ -214,7 +207,6 @@ impl NativeInspection {
             summary: self.summary,
             categories,
             painted_volumes,
-            painted_volumes_truncated,
         })
     }
 }
@@ -245,7 +237,11 @@ impl SliceWorker {
         let inspection = tokio::time::timeout(TIME_LIMIT, observation)
             .await
             .map_err(|_| slice_error("native Orca paint inspection exceeded its deadline"))?
-            .map_err(|_| slice_error("native Orca paint inspection task failed"))??;
+            .map_err(|error| {
+                slice_error(&format!(
+                    "native Orca paint inspection task failed: {error}"
+                ))
+            })??;
         Ok(serde_json::to_value(inspection)?)
     }
 
@@ -291,7 +287,11 @@ impl SliceWorker {
             Ok::<_, ToolError>((snapshot, hash, admission))
         })
         .await
-        .map_err(|_| slice_error("paint inspection input snapshot task failed"))??;
+        .map_err(|error| {
+            slice_error(&format!(
+                "paint inspection input snapshot task failed: {error}"
+            ))
+        })??;
         limit.check()?;
 
         let local_source = snapshot.path();
@@ -363,13 +363,20 @@ impl SliceWorker {
                     "native paint inspection changed its input snapshot",
                 ));
             }
-            let native: NativeInspection = serde_json::from_slice(&output)
-                .map_err(|_| slice_error("OrcaSlicer returned an invalid paint report"))?;
+            let native: NativeInspection = serde_json::from_slice(&output).map_err(|error| {
+                slice_error(&format!(
+                    "OrcaSlicer returned an invalid paint report: {error}"
+                ))
+            })?;
             limit.check()?;
             native.summarize(source, source_hash)
         })
         .await
-        .map_err(|_| slice_error("native paint inspection validation task failed"))?
+        .map_err(|error| {
+            slice_error(&format!(
+                "native paint inspection validation task failed: {error}"
+            ))
+        })?
     }
 }
 
@@ -380,10 +387,10 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn project_categories_include_paint_beyond_inline_volume_limit() {
-        let volumes: Vec<_> = (0..=MAX_INLINE_VOLUMES)
+    fn every_painted_volume_is_listed() {
+        let volumes: Vec<_> = (0..=32)
             .map(|index| {
-                let (supports, fuzzy_skin) = if index == MAX_INLINE_VOLUMES {
+                let (supports, fuzzy_skin) = if index == 32 {
                     (
                         json!({}),
                         json!({"states":[{"state":"FUZZY_SKIN","facets":1}]}),
@@ -409,8 +416,7 @@ mod tests {
         let result = native
             .summarize("part.3mf".into(), "fixture-digest".into())
             .unwrap();
-        assert_eq!(result.painted_volumes.len(), MAX_INLINE_VOLUMES);
-        assert!(result.painted_volumes_truncated);
+        assert_eq!(result.painted_volumes.len(), 33);
         assert!(result.categories.supports);
         assert!(result.categories.fuzzy_skin);
     }

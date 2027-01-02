@@ -249,7 +249,9 @@ impl IncomingFiles {
         }
         let upload_url = base_url
             .join(&format!("file-transfers/upload/{id}"))
-            .map_err(|_| ToolError::Validation("invalid file transfer base URL".into()))?;
+            .map_err(|error| {
+                ToolError::Validation(format!("invalid file transfer base URL: {error}"))
+            })?;
         transfers.insert(
             id.clone(),
             Arc::new(Transfer {
@@ -569,7 +571,7 @@ impl IncomingFiles {
                         | WsError::WriteTooLarge
                         | WsError::ChangedWhileReading
                         | WsError::StorageBudgetExceeded
-                        | WsError::StorageAccountingIncomplete
+                        | WsError::StorageAccountingIncomplete(_)
                         | WsError::InvalidScratchId
                 );
                 ingest_error(error.into(), Some(publication_attempted))
@@ -825,9 +827,9 @@ async fn receive(
                 frame = tokio::time::timeout(
                     IDLE_TIMEOUT,
                     std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)),
-                ) => frame.map_err(|_| {
+                ) => frame.map_err(|error| {
                     let seconds = IDLE_TIMEOUT.as_secs();
-                    (StatusCode::REQUEST_TIMEOUT, format!("no part of the file arrived for {seconds} seconds; {size} bytes had arrived"))
+                    (StatusCode::REQUEST_TIMEOUT, format!("no part of the file arrived for {seconds} seconds; {size} bytes had arrived: {error}"))
                 })?,
             };
             let Some(frame) = frame else { break };

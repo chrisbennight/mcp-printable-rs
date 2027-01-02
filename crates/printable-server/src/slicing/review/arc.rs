@@ -211,9 +211,9 @@ impl Arc {
         let mut start = 0.;
         for (end, endpoint) in stops {
             let count = ((end - start) / step).ceil().max(1.) as usize;
-            moves
-                .try_reserve(count)
-                .map_err(|_| slice_error("cannot allocate planned arc segments"))?;
+            moves.try_reserve(count).map_err(|error| {
+                slice_error(&format!("cannot allocate planned arc segments: {error}"))
+            })?;
             for n in 1..=count {
                 limit.check()?;
                 let progress = if n == count {

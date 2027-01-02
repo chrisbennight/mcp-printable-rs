@@ -122,11 +122,11 @@ fn summary(thing: Thing) -> ModelSummary {
     ModelSummary {
         site: SITE,
         url: page_url(&thing),
-        title: text::bounded(&thing.name, text::SHORT_TEXT),
+        title: text::plain(&thing.name),
         designer: thing
             .creator
-            .and_then(|creator| text::optional(creator.name.as_deref(), text::SHORT_TEXT)),
-        license: text::optional(thing.license.as_deref(), text::SHORT_TEXT),
+            .and_then(|creator| text::optional(creator.name.as_deref())),
+        license: text::optional(thing.license.as_deref()),
         image_url: text::web_url(thing.thumbnail.as_deref()),
         likes: thing.like_count,
         downloads: thing.download_count,
@@ -142,7 +142,7 @@ pub(crate) async fn model(client: &Client, id: &str) -> Result<ModelDetail, Libr
         .into_iter()
         .map(|file| RemoteFile {
             kind: wire::kind_for_name(&file.name),
-            name: text::file_name(&file.name),
+            name: text::plain(&file.name),
             size_bytes: file.size,
             note: None,
             location: file
@@ -155,18 +155,18 @@ pub(crate) async fn model(client: &Client, id: &str) -> Result<ModelDetail, Libr
     Ok(ModelDetail {
         site: SITE,
         url: page_url(&thing),
-        title: text::bounded(&thing.name, text::SHORT_TEXT),
+        title: text::plain(&thing.name),
         designer: thing
             .creator
-            .and_then(|creator| text::optional(creator.name.as_deref(), text::SHORT_TEXT)),
-        license: text::optional(thing.license.as_deref(), text::SHORT_TEXT).map(|name| License {
+            .and_then(|creator| text::optional(creator.name.as_deref())),
+        license: text::optional(thing.license.as_deref()).map(|name| License {
             name,
             remixing_allowed: thing.allows_derivatives,
         }),
         summary: thing
             .description
             .as_deref()
-            .map(|description| text::from_html(description, text::SUMMARY_TEXT))
+            .map(text::from_html)
             .filter(|description| !description.is_empty()),
         image_url: text::web_url(thing.thumbnail.as_deref()),
         paid: None,

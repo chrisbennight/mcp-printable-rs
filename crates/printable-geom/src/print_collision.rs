@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use crate::GeometryError;
 
 const CONTACT_TOLERANCE_MM: f64 = 1e-6;
-pub const MAX_COLLISION_FINDINGS: usize = 512;
 /// Maximum XY deviation between the generated curve and a chord in the plan.
 pub const MAX_ARC_ERROR_MM: f64 = 0.01;
 /// Shared with G-code review; keeps orientation predicates and swept bounds in
@@ -112,13 +111,11 @@ pub struct CollisionReport {
     pub tower_interference: CheckState,
     pub toolhead: CheckState,
     pub complete: bool,
-    pub findings_truncated: bool,
     pub missing_deposition_dimensions: bool,
     /// One finding per kind/object pair/component. Unlabeled moves retain their
     /// source-line identity so different obstacles are not silently combined.
     pub findings: Vec<CollisionFinding>,
     pub potential_findings: Vec<CollisionFinding>,
-    pub potential_findings_truncated: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -389,9 +386,7 @@ fn interrupted_report() -> CollisionReport {
         tower_interference: CheckState::Unmeasured,
         toolhead: CheckState::Unmeasured,
         complete: false,
-        findings_truncated: false,
         potential_findings: Vec::new(),
-        potential_findings_truncated: false,
         missing_deposition_dimensions: false,
         findings: Vec::new(),
     }
@@ -425,15 +420,13 @@ pub fn check_print_paths(
             CheckState::Passed
         },
         complete: true,
-        findings_truncated: false,
         potential_findings: Vec::new(),
-        potential_findings_truncated: false,
         missing_deposition_dimensions: false,
         findings: Vec::new(),
     };
     let mut seen = BTreeSet::new();
     'paths: for (index, path) in paths.iter().enumerate() {
-        if report.findings_truncated || !continue_work() {
+        if !continue_work() {
             report.complete = false;
             break;
         }
@@ -473,7 +466,7 @@ pub fn check_print_paths(
         }
         if let Some(current) = &current {
             for candidate in tree.intersect_aabb(&current.bounds()) {
-                if report.findings_truncated || !continue_work() {
+                if !continue_work() {
                     report.complete = false;
                     break 'paths;
                 }
@@ -526,7 +519,7 @@ pub fn check_print_paths(
             }
         }
         for envelope in boxes {
-            if report.findings_truncated || !continue_work() {
+            if !continue_work() {
                 report.complete = false;
                 break 'paths;
             }
@@ -561,7 +554,7 @@ pub fn check_print_paths(
                 );
             }
             for candidate in tree.intersect_aabb(&swept) {
-                if report.findings_truncated || !continue_work() {
+                if !continue_work() {
                     report.complete = false;
                     break 'paths;
                 }
@@ -592,7 +585,7 @@ pub fn check_print_paths(
         if path.arc_error_mm.is_some() && (current.is_some() || !boxes.is_empty()) {
             report.checked_paths.arc_segments += 1;
         }
-        if report.findings_truncated || !continue_work() {
+        if !continue_work() {
             report.complete = false;
             break;
         }
@@ -600,7 +593,7 @@ pub fn check_print_paths(
             tree.insert(prism.bounds(), index as u32);
         }
         deposits.push(current);
-        if report.findings_truncated || !continue_work() {
+        if !continue_work() {
             report.complete = false;
             break;
         }
@@ -669,7 +662,6 @@ fn add_finding(
     let potential = path.arc_error_mm.is_some() || other.is_some_and(|p| p.arc_error_mm.is_some());
     if potential {
         // An overlap with an expanded chord may be outside the actual arc.
-        // Keep checking later paths even when the potential list is full.
         match kind {
             CollisionKind::OutsideBed | CollisionKind::BedExclusion => {
                 report.bed = CheckState::Unmeasured
@@ -677,14 +669,6 @@ fn add_finding(
             CollisionKind::TowerInterference => report.tower_interference = CheckState::Unmeasured,
             CollisionKind::ToolheadInterference => report.toolhead = CheckState::Unmeasured,
         }
-        if report.potential_findings.len() >= MAX_COLLISION_FINDINGS {
-            report.potential_findings_truncated = true;
-            return;
-        }
-    } else if report.findings.len() >= MAX_COLLISION_FINDINGS {
-        report.findings_truncated = true;
-        report.complete = false;
-        return;
     }
     let other_object = other.and_then(|p| p.object.clone());
     let key = (
@@ -904,7 +888,7 @@ mod tests {
             boundary_mm: vec![[0., 0.], [30., 0.], [30., 30.], [0., 30.]],
             exclusions_mm: Vec::new(),
         };
-        let mut paths = (0..=MAX_COLLISION_FINDINGS)
+        let mut paths = (0..=512)
             .map(|i| {
                 let x = 40. + i as f64;
                 let mut arc = line([x, 2., 0.2], [x, 3., 0.2], PathRole::Part, i as u64 + 1);
@@ -915,8 +899,8 @@ mod tests {
         let last = paths.len() as u64 + 1;
         paths.push(line([40., 6., 0.2], [40., 7., 0.2], PathRole::Part, last));
         let report = check_print_paths(&paths, Some(&plate), &[], || true).unwrap();
-        assert!(report.complete && report.potential_findings_truncated);
-        assert_eq!(report.potential_findings.len(), MAX_COLLISION_FINDINGS);
+        assert!(report.complete);
+        assert_eq!(report.potential_findings.len(), 513);
         assert_eq!(report.findings.len(), 1);
         assert_eq!(report.findings[0].source_line, last);
         assert_eq!(report.bed, CheckState::Failed);
@@ -976,9 +960,9 @@ mod tests {
     }
 
     #[test]
-    fn dense_unlabeled_collisions_keep_bounded_positive_evidence() {
+    fn dense_unlabeled_collisions_are_all_reported() {
         let mut paths = Vec::new();
-        for index in 0..2000 {
+        for index in 0..600 {
             paths.push(line([0., 0., 0.2], [10., 0., 0.2], PathRole::Part, index));
         }
         let envelope = ClearanceBox {
@@ -987,9 +971,8 @@ mod tests {
             maximum_mm: [20., 20., 1.],
         };
         let report = check_print_paths(&paths, None, &[envelope], || true).unwrap();
-        assert_eq!(report.findings.len(), MAX_COLLISION_FINDINGS);
-        assert!(report.findings_truncated);
-        assert!(!report.complete);
+        assert!(report.findings.len() > 512, "{}", report.findings.len());
+        assert!(report.complete);
         assert_eq!(report.toolhead, CheckState::Failed);
         assert_eq!(report.bed, CheckState::Unmeasured);
         assert_eq!(report.findings[0].source_line, 0);

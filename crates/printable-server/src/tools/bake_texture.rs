@@ -337,7 +337,11 @@ pub fn worker_run(workspace_root: &Path, scratch_id: &OsStr) -> Result<Value, To
     )?;
     let decoder = ImageReader::with_format(Cursor::new(height_map), ImageFormat::Png)
         .into_decoder()
-        .map_err(|_| invalid_png())?;
+        .map_err(|error| {
+            ToolError::Validation(format!(
+                "height map must be an 8-bit or 16-bit grayscale PNG: {error}"
+            ))
+        })?;
     if !matches!(decoder.color_type(), ColorType::L8 | ColorType::L16) {
         return Err(invalid_png());
     }
@@ -354,7 +358,11 @@ pub fn worker_run(workspace_root: &Path, scratch_id: &OsStr) -> Result<Value, To
         )));
     }
     let map = DynamicImage::from_decoder(decoder)
-        .map_err(|_| invalid_png())?
+        .map_err(|error| {
+            ToolError::Validation(format!(
+                "height map must be an 8-bit or 16-bit grayscale PNG: {error}"
+            ))
+        })?
         .into_luma16();
     let source = read_staged_input(
         &staging,

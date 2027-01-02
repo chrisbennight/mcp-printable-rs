@@ -208,7 +208,9 @@ impl SliceWorker {
         let workspace = Arc::clone(&self.workspace);
         tokio::task::spawn_blocking(move || observation.publish(&workspace))
             .await
-            .map_err(|_| slice_error("native capture artifact task failed"))?
+            .map_err(|error| {
+                slice_error(&format!("native capture artifact task failed: {error}"))
+            })?
     }
 
     async fn capture_inner(
@@ -319,7 +321,7 @@ impl SliceWorker {
             Ok(hash)
         })
         .await
-        .map_err(|_| slice_error("capture input snapshot task failed"))??;
+        .map_err(|error| slice_error(&format!("capture input snapshot task failed: {error}")))??;
         limit.check()?;
         let source_path = staging.path().join("source.3mf");
         run_capture(
@@ -361,7 +363,7 @@ impl SliceWorker {
             })
         })
         .await
-        .map_err(|_| slice_error("native capture validation task failed"))?
+        .map_err(|error| slice_error(&format!("native capture validation task failed: {error}")))?
     }
 }
 
@@ -404,10 +406,10 @@ pub(super) async fn run_capture(
     drop(group);
     let stdout = out_task
         .await
-        .map_err(|_| slice_error("capture stdout collection failed"))??;
+        .map_err(|error| slice_error(&format!("capture stdout collection failed: {error}")))??;
     let stderr = err_task
         .await
-        .map_err(|_| slice_error("capture stderr collection failed"))??;
+        .map_err(|error| slice_error(&format!("capture stderr collection failed: {error}")))??;
     if !status.success() {
         let diagnostics_path = projects::resolve(
             workspace,

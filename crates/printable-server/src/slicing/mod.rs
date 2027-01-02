@@ -43,7 +43,6 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-const MAX_LOG: usize = 1024 * 1024;
 pub const ENGINE_VERSION: &str = "2.5.4";
 pub const ENGINE_SOURCE_REVISION: &str = "79d61e47701cf6517c4b1437a6a229a4140a6722";
 
@@ -76,16 +75,22 @@ async fn forward_inner(endpoint: Option<&str>, request: SliceRequest) -> Result<
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|_| slice_error("cannot initialize slicer connection"))?;
+        .map_err(|error| {
+            slice_error(&format!(
+                "cannot initialize slicer connection: {:#}",
+                anyhow::anyhow!(error)
+            ))
+        })?;
     let mut response=client.post(format!("{}/slice",endpoint.trim_end_matches('/'))).json(&request).send().await
-        .map_err(|_|slice_error("slicer connection failed; inspect the output directory before retrying preparation"))?;
+        .map_err(|error| slice_error(&format!("slicer connection failed; inspect the output directory before retrying preparation: {:#}", anyhow::anyhow!(error))))?;
     let status = response.status();
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| slice_error("slicer response interrupted; inspect the retained state"))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        slice_error(&format!(
+            "slicer response interrupted; inspect the retained state: {:#}",
+            anyhow::anyhow!(error)
+        ))
+    })? {
         bytes.extend_from_slice(&chunk);
     }
     let value: Value = serde_json::from_slice(&bytes)?;
@@ -149,30 +154,44 @@ pub async fn preview(endpoint: &str, params: &PreviewParams) -> Result<Vec<u8>, 
         .redirect(reqwest::redirect::Policy::none())
         .timeout(PREVIEW_TIMEOUT + Duration::from_secs(30))
         .build()
-        .map_err(|_| failed("cannot initialize slicer connection"))?;
+        .map_err(|error| {
+            failed(&format!(
+                "cannot initialize slicer connection: {:#}",
+                anyhow::anyhow!(error)
+            ))
+        })?;
     let mut response = client
         .post(format!("{}/preview", endpoint.trim_end_matches('/')))
         .json(params)
         .send()
         .await
-        .map_err(|_| failed("slicer connection failed"))?;
+        .map_err(|error| {
+            failed(&format!(
+                "slicer connection failed: {:#}",
+                anyhow::anyhow!(error)
+            ))
+        })?;
     let status = response.status();
     if status == reqwest::StatusCode::CONFLICT {
         return Err(PreviewError::Busy);
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| failed("slicer response interrupted"))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        failed(&format!(
+            "slicer response interrupted: {:#}",
+            anyhow::anyhow!(error)
+        ))
+    })? {
         if bytes.len() + chunk.len() > MAX_PREVIEW_RESPONSE {
             return Err(failed("slicer answered with a preview that is too large"));
         }
         bytes.extend_from_slice(&chunk);
     }
-    let value: Value = serde_json::from_slice(&bytes)
-        .map_err(|_| failed("slicer answered with an unreadable preview"))?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|error| {
+        failed(&format!(
+            "slicer answered with an unreadable preview: {error}"
+        ))
+    })?;
     if !status.is_success() {
         return Err(failed(
             value["error"]
@@ -316,25 +335,8 @@ struct SliceOutputs {
 #[derive(Serialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub(crate) enum SettingsSubstitutions {
-    Reported {
-        #[schemars(length(max = 32))]
-        keys: Vec<SettingName>,
-        truncated: bool,
-    },
-    Unavailable {
-        reason: SettingsReportIssue,
-    },
-}
-
-#[derive(Serialize, JsonSchema)]
-#[serde(transparent)]
-pub(crate) struct SettingName(#[schemars(regex(pattern = "^[A-Za-z0-9_]{1,128}$"))] String);
-
-#[derive(Clone, Copy, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum SettingsReportIssue {
-    TooLarge,
-    Invalid,
+    Reported { keys: Vec<String> },
+    Unavailable { reason: String },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -550,7 +552,7 @@ impl SliceWorker {
             Ok(())
         })
         .await
-        .map_err(|_| slice_error("preview source snapshot task failed"))??;
+        .map_err(|error| slice_error(&format!("preview source snapshot task failed: {error}")))??;
         let output = staging.path().join("output");
         std::fs::create_dir(&output)?;
         let mut command = Command::new(&self.binary);
@@ -597,7 +599,7 @@ impl SliceWorker {
             package::plate_thumbnail(&package, 1)
         })
         .await
-        .map_err(|_| slice_error("preview thumbnail task failed"))?
+        .map_err(|error| slice_error(&format!("preview thumbnail task failed: {error}")))?
     }
 
     pub async fn dispatch(self: &Arc<Self>, request: SliceRequest) -> Result<Value, ToolError> {
@@ -707,7 +709,7 @@ impl SliceWorker {
                 Ok((snapshot, params, staging, bytes, evidence))
             })
             .await
-            .map_err(|_| slice_error("toolpath selection task failed"))??;
+            .map_err(|error| slice_error(&format!("toolpath selection task failed: {error}")))??;
         limit.check()?;
         if let Some(request) = &native_request {
             let scratch = staging.as_ref().expect("native review staging");
@@ -805,7 +807,7 @@ impl SliceWorker {
             Ok(evidence)
         })
         .await
-        .map_err(|_| slice_error("toolpath review task failed"))?
+        .map_err(|error| slice_error(&format!("toolpath review task failed: {error}")))?
     }
 
     async fn status(&self, handle: SliceHandle, cancel: bool) -> Result<Value, ToolError> {
@@ -944,7 +946,7 @@ impl SliceWorker {
             hash_file(&copy_to)
         })
         .await
-        .map_err(|_| slice_error("source snapshot task failed"))??;
+        .map_err(|error| slice_error(&format!("source snapshot task failed: {error}")))??;
         if params
             .layout
             .as_ref()
@@ -1207,7 +1209,7 @@ impl SliceWorker {
             .ok_or_else(|| slice_error("source layout report omitted findings"))?;
         let mut source_layout = json!({"state":source_report["state"],
                 "scope":"authored_source_solids_before_native_transforms",
-                "findings":findings.iter().take(32).collect::<Vec<_>>(),"findings_count":findings.len(),"findings_truncated":findings.len()>32,
+                "findings":findings,"findings_count":findings.len(),
                 "unresolved":source_report["unresolved"],"error":source_report["error"],"report_sha256":report_sha256,
                 "report_artifact":report_artifact,"prepared_source_sha256":prepared_source_sha256,
                 "final_layout_preservation":"unmeasured"});
@@ -1308,7 +1310,7 @@ impl SliceWorker {
         let worker = Arc::clone(self);
         let progress_task = tokio::spawn(async move {
             if let Err(error) = worker.read_progress(progress_pipe).await {
-                tracing::warn!(kind = ?error.kind(), "native slicer progress stream failed");
+                tracing::warn!(%error, "native slicer progress stream failed");
             }
         });
         let result = tokio::select! {
@@ -1326,10 +1328,10 @@ impl SliceWorker {
         let _ = progress_task.await;
         let stdout = out_task
             .await
-            .map_err(|_| slice_error("stdout collection failed"))??;
+            .map_err(|error| slice_error(&format!("stdout collection failed: {error}")))??;
         let stderr = err_task
             .await
-            .map_err(|_| slice_error("stderr collection failed"))??;
+            .map_err(|error| slice_error(&format!("stderr collection failed: {error}")))??;
         let destination = slice_directory(&self.workspace, &params.project_id, &params.output_dir)?;
         self.workspace.write_generated_bytes(
             &format!("{destination}/build-log.json"),
@@ -1378,16 +1380,15 @@ impl SliceWorker {
         let final_findings = preservation["findings"]
             .as_array()
             .expect("comparison findings");
-        let final_layout = json!({"state":preservation["state"],"findings":final_findings.iter().take(32).collect::<Vec<_>>(),
-            "findings_count":final_findings.len(),"findings_inline_truncated":final_findings.len()>32,
+        let final_layout = json!({"state":preservation["state"],"findings":final_findings,
+            "findings_count":final_findings.len(),
             "unresolved":preservation["unresolved"],"authored_feature_preservation":preservation["authored_feature_preservation"],
             "material_assignment_preservation":preservation["material_assignment_preservation"],
             "report_artifact":final_artifact,"report_sha256":provenance::digest(&bytes),
             "native_package_sha256":native_package_sha256});
         let native_solids = json!({"state":exported["state"],"scope":"native_exported_source_solids",
-            "findings":exported["findings"].as_array().into_iter().flatten().take(32).collect::<Vec<_>>(),
+            "findings":exported["findings"].as_array().into_iter().flatten().collect::<Vec<_>>(),
             "findings_count":exported["findings"].as_array().map_or(0,Vec::len),
-            "findings_inline_truncated":exported["findings"].as_array().is_some_and(|f|f.len()>32),
             "report_artifact":final_artifact,"report_sha256":provenance::digest(&bytes),"unresolved":exported["unresolved"]});
         let source_conflicts_resolved = (params.auto_arrange || params.auto_orient)
             && source_layout["state"] == "failed"
@@ -1433,7 +1434,7 @@ impl SliceWorker {
                 let name = entry
                     .file_name()
                     .into_string()
-                    .map_err(|_| invalid("invalid native output name"))?;
+                    .map_err(|name| invalid(&format!("native output name is not UTF-8: {}", name.display())))?;
                 if ![Some("gcode"), Some("3mf"), Some("json")]
                     .contains(&entry.path().extension().and_then(|x| x.to_str()))
                 {
@@ -1450,7 +1451,8 @@ impl SliceWorker {
                     );
                     settings_substitutions = substitutions;
                     native_warnings = warnings;
-                    let result: Value = serde_json::from_slice(&bytes)?;
+                    // An unreadable report is told in `native_warnings`.
+                    let result: Value = serde_json::from_slice(&bytes).unwrap_or_default();
                     if result["return_code"] == 0 {
                         sliced_plates.extend(result["sliced_plates"].as_array().into_iter().flatten()
                             .filter_map(|item| item["id"].as_u64()));
@@ -1544,7 +1546,7 @@ impl SliceWorker {
             })
         })
         .await
-        .map_err(|_| slice_error("slice publication task failed"))?
+        .map_err(|error| slice_error(&format!("slice publication task failed: {error}")))?
     }
 
     async fn read_progress(&self, pipe: pipe::Receiver) -> Result<(), std::io::Error> {
@@ -1569,7 +1571,7 @@ impl SliceWorker {
             if std::mem::take(&mut oversized) {
                 continue;
             }
-            let Ok(mut progress) = serde_json::from_slice::<NativeProgress>(&line) else {
+            let Ok(progress) = serde_json::from_slice::<NativeProgress>(&line) else {
                 continue;
             };
             if !(0.0..=100.0).contains(&progress.total_percent)
@@ -1579,7 +1581,6 @@ impl SliceWorker {
             {
                 continue;
             }
-            progress.message = progress.message.chars().take(256).collect();
             let value = serde_json::to_value(progress).map_err(std::io::Error::other)?;
             self.active
                 .lock()
@@ -1629,17 +1630,9 @@ pub fn hash_file(path: &Path) -> Result<String, ToolError> {
         .collect())
 }
 
-async fn read_log(mut pipe: impl tokio::io::AsyncRead + Unpin) -> Result<String, std::io::Error> {
+async fn read_log(pipe: impl tokio::io::AsyncRead + Unpin) -> Result<String, std::io::Error> {
     let mut output = Vec::new();
-    let mut buffer = [0; 8192];
-    loop {
-        let n = pipe.read(&mut buffer).await?;
-        if n == 0 {
-            break;
-        }
-        let keep = n.min(MAX_LOG.saturating_sub(output.len()));
-        output.extend_from_slice(&buffer[..keep]);
-    }
+    crate::limits::read_tool_log(pipe, &mut output).await?;
     Ok(String::from_utf8_lossy(&output).into_owned())
 }
 struct ProcessGroup(u32);
@@ -1663,12 +1656,11 @@ type PublicNativeResult = (
     Option<NativeWarnings>,
 );
 
+/// The slicer's report as it is, with its setting substitutions and warnings.
 fn public_native_result(path: &Path) -> Result<PublicNativeResult, ToolError> {
-    const MAX_REPORT_BYTES: u64 = 1024 * 1024;
-
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new()
+    let mut file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
@@ -1676,75 +1668,43 @@ fn public_native_result(path: &Path) -> Result<PublicNativeResult, ToolError> {
         return Err(slice_error("native slice result requires a regular file"));
     }
     let mut bytes = Vec::new();
-    file.take(MAX_REPORT_BYTES + 1).read_to_end(&mut bytes)?;
-    let report = if bytes.len() as u64 > MAX_REPORT_BYTES {
-        Err(SettingsReportIssue::TooLarge)
-    } else {
-        serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes)
-            .map_err(|_| SettingsReportIssue::Invalid)
-    };
-    let mut result = match report {
+    file.read_to_end(&mut bytes)?;
+    let report: Value = match serde_json::from_slice(&bytes) {
         Ok(report) => report,
-        Err(reason) => {
-            let summary = SettingsSubstitutions::Unavailable { reason };
-            let public =
-                serde_json::to_vec(&json!({"return_code":0,"settings_substitutions":summary}))?;
+        Err(error) => {
+            let reason = format!("the slicer's result.json is not valid JSON: {error}");
             return Ok((
-                public,
-                Some(summary),
+                bytes,
+                Some(SettingsSubstitutions::Unavailable {
+                    reason: reason.clone(),
+                }),
                 Some(NativeWarnings::Unavailable { reason }),
             ));
         }
     };
-    let warnings = result.remove("warnings");
-    let native_warnings = NativeWarnings::take(&mut result, warnings.as_ref());
-    if native_warnings.is_none() {
-        return Ok((bytes, None, None));
-    }
-    let substitutions = warnings.map(|warnings| match warnings.as_array() {
-        Some(warnings) => settings_substitutions(warnings),
-        None => SettingsSubstitutions::Unavailable {
-            reason: SettingsReportIssue::Invalid,
-        },
-    });
-    let public = serde_json::to_vec(&result)?;
-    Ok((public, substitutions, native_warnings))
+    let substitutions = match &report["warnings"] {
+        Value::Null => None,
+        Value::Array(warnings) => Some(settings_substitutions(warnings)),
+        other => Some(SettingsSubstitutions::Unavailable {
+            reason: format!("the slicer's warnings are not a list: {other}"),
+        }),
+    };
+    Ok((bytes, substitutions, NativeWarnings::read(&report)))
 }
 
+/// The setting each substitution names, or the whole warning when it names none.
 fn settings_substitutions(warnings: &[Value]) -> SettingsSubstitutions {
-    const MAX_INLINE_KEYS: usize = 32;
-
-    // Native diagnostics can contain user values and staging paths. Only project
-    // the affected option name from each substitution.
-    let mut keys = BTreeSet::new();
-    let mut omitted_keys = false;
-    for warning in warnings {
-        match warning["class"].as_str() {
-            Some("config_value_substituted") => {}
-            Some(class) if !class.is_empty() => continue,
-            _ => {
-                omitted_keys = true;
-                continue;
-            }
-        }
-        if let Some(key) = warning["key"].as_str().filter(|key| {
-            !key.is_empty()
-                && key.len() <= 128
-                && key
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        }) {
-            keys.insert(key);
-        } else {
-            omitted_keys = true;
-        }
-    }
     SettingsSubstitutions::Reported {
-        truncated: omitted_keys || keys.len() > MAX_INLINE_KEYS,
-        keys: keys
+        keys: warnings
+            .iter()
+            .filter(|warning| warning["class"] == "config_value_substituted")
+            .map(|warning| {
+                warning["key"]
+                    .as_str()
+                    .map_or_else(|| warning.to_string(), str::to_owned)
+            })
+            .collect::<BTreeSet<_>>()
             .into_iter()
-            .take(MAX_INLINE_KEYS)
-            .map(|key| SettingName(key.to_owned()))
             .collect(),
     }
 }
@@ -1757,19 +1717,22 @@ async fn native_failure(
     status: std::process::ExitStatus,
     active: &Mutex<Option<Active>>,
 ) -> ToolError {
-    let reported = tokio::fs::read(output.join("result.json"))
+    let result = tokio::fs::read(output.join("result.json"))
         .await
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .and_then(|result| {
-            let code = result["return_code"].as_i64().filter(|code| *code != 0)?;
-            let message = result["error_string"].as_str().unwrap_or("").trim();
-            Some((
-                code,
-                message.to_owned(),
-                result["plate_index"].as_u64().filter(|n| *n > 0),
-            ))
-        });
+        .and_then(|bytes| Ok(serde_json::from_slice::<Value>(&bytes)?));
+    let unread = match &result {
+        Ok(result) => format!("result.json says {result}"),
+        Err(error) => format!("result.json: {error}"),
+    };
+    let reported = result.ok().and_then(|result| {
+        let code = result["return_code"].as_i64().filter(|code| *code != 0)?;
+        let message = result["error_string"].as_str().unwrap_or("").trim();
+        Some((
+            code,
+            message.to_owned(),
+            result["plate_index"].as_u64().filter(|n| *n > 0),
+        ))
+    });
     ToolError::Slice(match reported {
         Some((-101, message, plate)) => {
             // CLI_GCODE_PATH_CONFLICTS does not identify either path in result.json.
@@ -1794,7 +1757,7 @@ async fn native_failure(
             format!("OrcaSlicer refused the slice with return code {code}; inspect build-log.json")
         }
         None => format!(
-            "OrcaSlicer exited without reporting a result ({status}), which usually means it crashed; inspect build-log.json"
+            "OrcaSlicer exited without reporting a failure ({status}; {unread}), which usually means it crashed; inspect build-log.json"
         ),
     })
 }

@@ -13,8 +13,6 @@ use super::*;
 
 /// Inputs measured in one request.
 pub const MAX_COMPARE_INPUTS: usize = 6;
-/// Largest input copied out of the workspace: an analysis-sized map, or a
-/// rendered view of a mesh with its depth, normals and coverage.
 /// Largest sheet or difference map committed.
 const MAX_COMPARE_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
 const MAP_SUFFIXES: &[&str] = &[".png", ".tif", ".tiff"];

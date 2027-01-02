@@ -92,7 +92,7 @@ impl ReconWorker {
         for entry in storage.cleanup_scratch(&ids)? {
             if entry.state == "pending" {
                 pending = true;
-                tracing::warn!(scratch_id=%entry.id, "TRELLIS scratch cleanup could not be confirmed");
+                tracing::warn!(scratch_id=%entry.id, reason=%entry.reason, "TRELLIS scratch cleanup could not be confirmed");
             }
         }
         if pending {

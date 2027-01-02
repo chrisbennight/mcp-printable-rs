@@ -1,7 +1,7 @@
 //! Checks of a bust's surface against what a printer can form: surface that
 //! faces down more steeply than it can print without support, and parts
 //! thinner than it can lay down. Each check reports the area found and its
-//! largest connected regions.
+//! connected regions.
 
 use parry3d_f64::math::Vector;
 use parry3d_f64::query::{Ray, RayCast};
@@ -11,8 +11,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{GeometryError, TriangleMesh};
 
-/// At most this many regions are reported for each check, largest first.
-const MAX_REGIONS: usize = 5;
 /// Regions smaller than this share of the check's whole area are not
 /// reported on their own.
 const MIN_REGION_SHARE: f64 = 0.01;
@@ -40,7 +38,7 @@ pub struct PrintChecks {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SurfaceFinding {
     pub area_mm2: f64,
-    /// The largest connected regions, largest first. Small regions are
+    /// The connected regions, largest first. Small regions are
     /// counted in `area_mm2` but not listed.
     pub regions: Vec<SurfaceRegion>,
 }
@@ -203,7 +201,6 @@ fn finding(mesh: &TriangleMesh, flagged: &[bool], head: &[(u32, [f64; 3])]) -> S
     }
     totals.sort_by(|a, b| b.1.total_cmp(&a.1));
     totals.retain(|(_, area, _)| *area >= MIN_REGION_SHARE * area_mm2 && *area > 0.0);
-    totals.truncate(MAX_REGIONS);
     // Move each centre onto its region: to the nearest centre of its faces.
     let targets: Vec<[f64; 3]> = totals
         .iter()

@@ -247,8 +247,11 @@ impl PhotoJobs {
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Store>, ToolError> {
-        self.store.lock().map_err(|_| {
-            reconstruction_error("jobs_unavailable", "photograph job history is unavailable")
+        self.store.lock().map_err(|error| {
+            reconstruction_error(
+                "jobs_unavailable",
+                format!("photograph job history is unavailable: {error}"),
+            )
         })
     }
 
@@ -419,7 +422,7 @@ impl PhotoJobs {
             if let Some(cancel) = store.active.get(&request.job_id) {
                 cancel.cancel();
             }
-            persisted.map_err(|_| reconstruction_error("outcome_unknown", "cancellation was requested but its record could not be saved; inspect the retained job"))?;
+            persisted.map_err(|error| reconstruction_error("outcome_unknown", format!("cancellation was requested but its record could not be saved; inspect the retained job: {error}")))?;
         }
         Ok(record.response(request.detail))
     }
@@ -691,7 +694,7 @@ impl ReconWorker {
                     for path in [record_path(&id), input.clone()] {
                         if let Err(cleanup) = self.workspace.remove_reserved_artifact(&path) {
                             cleanup_failed = true;
-                            tracing::error!(job_id=%id, code=cleanup.code(), "rejected photograph admission cleanup failed");
+                            tracing::error!(job_id=%id, code=cleanup.code(), error=%cleanup, "rejected photograph admission cleanup failed");
                         }
                     }
                     if !cleanup_failed {
@@ -703,8 +706,8 @@ impl ReconWorker {
                 uncertain.failure = Some(
                     json!({"code":"persistence", "message":"admission persistence could not be confirmed; generation was not started; inspect retained job storage before retrying"}),
                 );
-                if self.photo_jobs.persist(&uncertain).is_err() {
-                    tracing::error!(job_id=%id, "uncertain photograph admission could not be persisted");
+                if let Err(error) = self.photo_jobs.persist(&uncertain) {
+                    tracing::error!(job_id=%id, %error, "uncertain photograph admission could not be persisted");
                 }
                 store.order = order;
                 store.records.insert(id, uncertain.clone());
@@ -735,7 +738,7 @@ impl ReconWorker {
                 JobInput::Analysis(request) => worker.analyze_controlled(request, &control).await,
             };
             if let Err(error) = worker.photo_jobs.finish(&control.id, outcome) {
-                tracing::error!(job_id=%control.id, code=error.code(), "photograph job completion could not be persisted");
+                tracing::error!(job_id=%control.id, code=error.code(), %error, "photograph job completion could not be persisted");
             }
         });
         Ok(record.response(false))
@@ -760,7 +763,7 @@ impl ReconWorker {
         tokio::select! {
             biased;
             _ = control.cancel.cancelled() => Err(reconstruction_error("cancelled", "photograph job was cancelled while waiting for the worker")),
-            permit = self.admission.acquire() => permit.map_err(|_| reconstruction_error("unavailable", "the photograph worker is stopping")),
+            permit = self.admission.acquire() => permit.map_err(|error| reconstruction_error("unavailable", format!("the photograph worker is stopping: {error}"))),
         }
     }
 }

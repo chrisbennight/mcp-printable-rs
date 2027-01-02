@@ -13,7 +13,6 @@ import unittest
 from unittest.mock import Mock, patch
 
 from printable_bridge.execution import (
-    MAX_OUTPUT_BYTES,
     MAX_RESULT_BYTES,
     WATCHDOG_RESTART_EXIT_CODE,
     CodeExecutionError,
@@ -107,6 +106,7 @@ finally:
         source: str,
         timeout_seconds: float = 1.0,
         shutdown_requested=lambda: False,
+        **options,
     ) -> dict:
         return execute_code(
             source,
@@ -115,6 +115,7 @@ finally:
             "/workspace",
             shutdown_requested,
             NoopExecutionWatchdog(),
+            **options,
         )
 
     def test_result_and_bounded_output_are_returned(self) -> None:
@@ -144,18 +145,19 @@ result = {"version": bpy.app.version_string, "workspace": workspace_root}
 
     def test_output_is_truncated_without_interrupting_execution(self) -> None:
         response = self.execute(
-            f'print("é" * {MAX_OUTPUT_BYTES * 16}); result = "finished"'
+            'print("é" * 1000); result = "finished"', max_output_bytes=100
         )
 
         self.assertEqual(response["result"], "finished")
-        self.assertLessEqual(
-            len(response["stdout"].encode("utf-8")), MAX_OUTPUT_BYTES
+        self.assertIn(
+            "more bytes were not kept anywhere; PRINTABLE_TOOL_LOG_MAX_MIB",
+            response["stdout"],
         )
         self.assertTrue(response["stdout_truncated"])
 
     def test_descriptor_and_subprocess_output_share_the_response_bound(self) -> None:
         response = self.execute(
-            f"""
+            """
 import os
 import subprocess
 import sys
@@ -165,17 +167,19 @@ subprocess.run(
     [sys.executable, "-c", "print('child-out')"],
     check=True,
 )
-os.write(1, b"x" * {MAX_OUTPUT_BYTES * 2})
+os.write(1, b"x" * 2000)
 result = "finished"
-"""
+""",
+            max_output_bytes=1000,
         )
 
         self.assertEqual(response["result"], "finished")
         self.assertIn("native-out\n", response["stdout"])
         self.assertIn("child-out\n", response["stdout"])
         self.assertEqual(response["stderr"], "native-error\n")
-        self.assertLessEqual(
-            len(response["stdout"].encode("utf-8")), MAX_OUTPUT_BYTES
+        self.assertIn(
+            "more bytes were not kept anywhere; PRINTABLE_TOOL_LOG_MAX_MIB",
+            response["stdout"],
         )
         self.assertTrue(response["stdout_truncated"])
 
@@ -259,7 +263,7 @@ result = "finished"
         self.assertGreaterEqual(response["elapsed_ms"], 20)
         watchdog.disarm.assert_called_once_with()
 
-    def test_syntax_and_runtime_errors_are_caller_visible_without_tracebacks(
+    def test_syntax_and_runtime_errors_reach_the_caller_whole(
         self,
     ) -> None:
         with self.assertRaisesRegex(
@@ -270,7 +274,7 @@ result = "finished"
             CodeExecutionError, "code raised ValueError: bad input"
         ):
             self.execute('raise ValueError("bad input")')
-        with self.assertRaisesRegex(CodeExecutionError, "code raised SystemExit"):
+        with self.assertRaisesRegex(CodeExecutionError, "code raised SystemExit: 4"):
             self.execute("raise SystemExit(4)")
         for source, name in (
             ("raise BaseException('stop')", "BaseException"),
@@ -285,6 +289,14 @@ result = "finished"
                 CodeExecutionError, f"code raised {name}"
             ):
                 self.execute(source)
+        with self.assertRaises(CodeExecutionError) as raised:
+            self.execute(
+                'print("step one"); raise ValueError("x" * 5000)',
+            )
+        text = str(raised.exception)
+        self.assertIn("x" * 5000, text)
+        self.assertIn('File "<printable_blender_execute>", line 1', text)
+        self.assertIn("stdout:\nstep one", text)
 
     def test_runaway_python_is_interrupted_and_trace_state_is_restored(self) -> None:
         completed = self.execute_subprocess("while True:\n    pass")

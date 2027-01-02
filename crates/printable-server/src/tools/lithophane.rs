@@ -567,9 +567,9 @@ fn brightness(
 /// preview into `output`. Runs inside the geometry worker.
 pub fn worker_run(request_path: &Path, output: &Path) -> Result<Value, WorkerError> {
     let bytes = fs::read(request_path).map_err(io_error("cannot read the lithophane request"))?;
-    let request: WorkerRequest = serde_json::from_slice(&bytes).map_err(|_| WorkerError {
+    let request: WorkerRequest = serde_json::from_slice(&bytes).map_err(|error| WorkerError {
         code: "validation",
-        message: "geometry worker received an invalid lithophane request".into(),
+        message: format!("geometry worker received an invalid lithophane request: {error}"),
     })?;
     let settings = &request.settings;
     let tone = settings.tone();
@@ -756,9 +756,9 @@ fn write_preview(map: &ReliefMap, tone: &ToneMapping, path: &Path) -> Result<(),
     image::GrayImage::from_raw(grid.width() as u32, grid.height() as u32, values)
         .expect("one value per sample")
         .save_with_format(path, ImageFormat::Png)
-        .map_err(|_| WorkerError {
+        .map_err(|error| WorkerError {
             code: "geometry_worker_io",
-            message: "cannot write the lithophane preview".into(),
+            message: format!("cannot write the lithophane preview: {error}"),
         })
 }
 

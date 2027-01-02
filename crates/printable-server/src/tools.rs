@@ -2209,10 +2209,10 @@ pub async fn dispatch(
     name: &str,
     args: Value,
 ) -> Result<Value, ToolError> {
-    let scad = Arc::new(ScadRunner::discover(
-        settings.openscad_bin.clone(),
-        settings.scad_concurrency,
-    ));
+    let scad = Arc::new(
+        ScadRunner::discover(settings.openscad_bin.clone(), settings.scad_concurrency)
+            .with_log_bytes(crate::limits::limits().tool_log_bytes),
+    );
     Ok(dispatch_with_content(
         workspace,
         uploads,
@@ -3247,12 +3247,14 @@ async fn render_heatmap(
         &params.render,
         params.objects.as_deref(),
     )?;
-    let rendered_build_direction: [f64; 3] =
-        serde_json::from_value(rendered["analysis"]["build_direction"].clone()).map_err(|_| {
-            ToolError::Validation(
-                "Blender heatmap response build direction was malformed".to_string(),
-            )
-        })?;
+    let rendered_build_direction: [f64; 3] = serde_json::from_value(
+        rendered["analysis"]["build_direction"].clone(),
+    )
+    .map_err(|error| {
+        ToolError::Validation(format!(
+            "Blender heatmap response build direction was malformed: {error}"
+        ))
+    })?;
     if rendered_build_direction
         .iter()
         .zip(build_direction)
@@ -4317,7 +4319,7 @@ fn validated_bounds(value: Option<&Value>, message: &str) -> Result<RenderBounds
             .cloned()
             .ok_or_else(|| ToolError::Validation(message.to_string()))?,
     )
-    .map_err(|_| ToolError::Validation(message.to_string()))?;
+    .map_err(|error| ToolError::Validation(format!("{message}: {error}")))?;
     if bounds.coordinate_space != "world"
         || bounds.unit != "blender_unit"
         || !bounds.diagonal.is_finite()
@@ -4678,11 +4680,15 @@ async fn composite_diagnostic(
     let layout = fit_composite_layout(
         1,
         1,
-        u32::try_from(source_width).map_err(|_| {
-            ToolError::Validation("Blender diagnostic response width was invalid".to_string())
+        u32::try_from(source_width).map_err(|error| {
+            ToolError::Validation(format!(
+                "Blender diagnostic response width was invalid: {error}"
+            ))
         })?,
-        u32::try_from(source_height).map_err(|_| {
-            ToolError::Validation("Blender diagnostic response height was invalid".to_string())
+        u32::try_from(source_height).map_err(|error| {
+            ToolError::Validation(format!(
+                "Blender diagnostic response height was invalid: {error}"
+            ))
         })?,
     )?;
     let engine = rendered["engine"].clone();
@@ -4815,8 +4821,10 @@ fn decode_png(bytes: &[u8]) -> Result<RgbImage, ToolError> {
     let limits = Limits::no_limits();
     let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
     reader.limits(limits.clone());
-    let dimensions = reader.into_dimensions().map_err(|_| {
-        ToolError::Validation("input artifact is not a decodable PNG image".to_string())
+    let dimensions = reader.into_dimensions().map_err(|error| {
+        ToolError::Validation(format!(
+            "input artifact is not a decodable PNG image: {error}"
+        ))
     })?;
     if dimensions.0 == 0 || dimensions.1 == 0 {
         return Err(ToolError::Validation(
@@ -4825,8 +4833,10 @@ fn decode_png(bytes: &[u8]) -> Result<RgbImage, ToolError> {
     }
     let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
     reader.limits(limits);
-    let image = reader.decode().map_err(|_| {
-        ToolError::Validation("input artifact is not a decodable PNG image".to_string())
+    let image = reader.decode().map_err(|error| {
+        ToolError::Validation(format!(
+            "input artifact is not a decodable PNG image: {error}"
+        ))
     })?;
     let rgba = image.into_rgba8();
     Ok(RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
@@ -5049,8 +5059,10 @@ pub(crate) fn validate_png_reader<R: std::io::BufRead + std::io::Seek>(
     let limits = Limits::no_limits();
     let mut reader = ImageReader::with_format(input, ImageFormat::Png);
     reader.limits(limits);
-    let image = reader.decode().map_err(|_| {
-        ToolError::Validation("render artifact is not a complete PNG image".to_string())
+    let image = reader.decode().map_err(|error| {
+        ToolError::Validation(format!(
+            "render artifact is not a complete PNG image: {error}"
+        ))
     })?;
     if image.width() != expected_width || image.height() != expected_height {
         return Err(ToolError::Validation(
@@ -5431,10 +5443,10 @@ pub(crate) fn geometry_worker_path_from_override(
     if let Some(path) = override_path {
         return Ok(path.to_path_buf());
     }
-    let executable = std::env::current_exe().map_err(|_| {
+    let executable = std::env::current_exe().map_err(|error| {
         geometry_worker_error(
             "geometry_worker_unavailable",
-            "server executable path is unavailable",
+            format!("server executable path is unavailable: {error}"),
         )
     })?;
     let directory = executable.parent().ok_or_else(|| {
@@ -5779,8 +5791,10 @@ fn scad_diagnostics(output: &RunOutput) -> Value {
 }
 
 fn generated_file_size(path: &std::path::Path) -> Result<usize, ToolError> {
-    let metadata = std::fs::symlink_metadata(path).map_err(|_| {
-        ToolError::Validation("OpenSCAD completed without producing an artifact".to_string())
+    let metadata = std::fs::symlink_metadata(path).map_err(|error| {
+        ToolError::Validation(format!(
+            "OpenSCAD completed without producing an artifact: {error}"
+        ))
     })?;
     if !metadata.file_type().is_file() {
         return Err(ToolError::Validation(
@@ -5810,8 +5824,10 @@ fn read_generated_file(path: &std::path::Path) -> Result<Vec<u8>, ToolError> {
 }
 
 fn validate_scad_svg(bytes: &[u8]) -> Result<(), ToolError> {
-    std::str::from_utf8(bytes).map_err(|_| {
-        ToolError::Validation("OpenSCAD cross-section output is not UTF-8 SVG".to_string())
+    std::str::from_utf8(bytes).map_err(|error| {
+        ToolError::Validation(format!(
+            "OpenSCAD cross-section output is not UTF-8 SVG: {error}"
+        ))
     })?;
     let mut reader = XmlReader::from_reader(bytes);
     let mut depth = 0_usize;
@@ -5819,7 +5835,11 @@ fn validate_scad_svg(bytes: &[u8]) -> Result<(), ToolError> {
     let mut saw_declaration = false;
     let mut saw_doctype = false;
     loop {
-        let event = reader.read_event().map_err(|_| invalid_scad_svg())?;
+        let event = reader.read_event().map_err(|error| {
+            ToolError::Validation(format!(
+                "OpenSCAD cross-section output is not a complete SVG document: {error}"
+            ))
+        })?;
         match event {
             XmlEvent::Start(element) => {
                 validate_scad_svg_element(&element, reader.decoder())?;
@@ -5840,7 +5860,11 @@ fn validate_scad_svg(bytes: &[u8]) -> Result<(), ToolError> {
                 depth = depth.checked_sub(1).ok_or_else(invalid_scad_svg)?;
             }
             XmlEvent::Text(text) if depth == 0 => {
-                let text = text.decode().map_err(|_| invalid_scad_svg())?;
+                let text = text.decode().map_err(|error| {
+                    ToolError::Validation(format!(
+                        "OpenSCAD cross-section output is not a complete SVG document: {error}"
+                    ))
+                })?;
                 if !text.trim().is_empty() {
                     return Err(invalid_scad_svg());
                 }
@@ -5882,9 +5906,17 @@ fn validate_scad_svg_element(
 ) -> Result<(), ToolError> {
     for attribute in element.attributes().with_checks(true) {
         attribute
-            .map_err(|_| invalid_scad_svg())?
+            .map_err(|error| {
+                ToolError::Validation(format!(
+                    "OpenSCAD cross-section output is not a complete SVG document: {error}"
+                ))
+            })?
             .decoded_and_normalized_value(XmlVersion::Implicit1_0, decoder)
-            .map_err(|_| invalid_scad_svg())?;
+            .map_err(|error| {
+                ToolError::Validation(format!(
+                    "OpenSCAD cross-section output is not a complete SVG document: {error}"
+                ))
+            })?;
     }
     Ok(())
 }

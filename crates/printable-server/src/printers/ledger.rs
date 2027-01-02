@@ -163,7 +163,7 @@ fn pending(
             Err(error) => {
                 tracing::warn!(
                     print_id,
-                    code = error.code(),
+                    code = error.code(), error = %error,
                     "skipping an unreadable print submission link"
                 );
                 continue;
@@ -188,7 +188,7 @@ fn pending(
             Err(error) => {
                 tracing::warn!(
                     print_id,
-                    code = error.code(),
+                    code = error.code(), error = %error,
                     "skipping a print whose submission record cannot be read"
                 );
                 continue;
@@ -290,9 +290,9 @@ pub struct PassReport {
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, ToolError> + Send + 'static,
 ) -> Result<T, ToolError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| ToolError::Validation("print follower task did not complete".into()))?
+    tokio::task::spawn_blocking(work).await.map_err(|error| {
+        ToolError::Validation(format!("print follower task did not complete: {error}"))
+    })?
 }
 
 /// Read every unfinished print once and record those that have finished.
@@ -424,7 +424,7 @@ pub fn spawn(service: Arc<PrinterService>, workspace: Arc<Workspace>, cancel: Ca
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    tracing::warn!(code = error.code(), "print follower pass failed");
+                    tracing::warn!(code = error.code(), error = %error, "print follower pass failed");
                 }
             }
         }

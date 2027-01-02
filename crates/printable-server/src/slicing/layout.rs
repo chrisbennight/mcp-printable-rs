@@ -92,7 +92,7 @@ impl super::SliceWorker {
                     return Err(ToolError::Validation("source changed during layout inspection".into()));
                 }
                 Ok((staging,hash))
-            }).await.map_err(|_|ToolError::Validation("layout source snapshot task failed".into()))??;
+            }).await.map_err(|error|ToolError::Validation(format!("layout source snapshot task failed: {error}")))??;
             limit.check()?;
             if params.expected_source_sha256.as_ref().is_some_and(|expected|expected != &source_sha256) {
                 return Err(ToolError::Validation("source changed since layout selection; inspect the current source before applying placements".into()));
@@ -111,7 +111,9 @@ impl super::SliceWorker {
             publish_inspection(&workspace, &output, report, &limit)
         })
         .await
-        .map_err(|_| ToolError::Validation("layout report publication task failed".into()))?
+        .map_err(|error| {
+            ToolError::Validation(format!("layout report publication task failed: {error}"))
+        })?
     }
 }
 
@@ -143,15 +145,15 @@ fn publish_inspection(
         false,
     )?;
     let source_sha256 = &report["source"]["sha256"];
-    let compact_instances = instances.iter().take(32).map(|instance|json!({
+    let compact_instances = instances.iter().map(|instance|json!({
             "build_index":instance["build_index"],"copy":instance["copy"],"resource":instance["resource"],
             "native_plate":instance["native_plate"],"native_identify_id":instance["native_identify_id"],
             "build_transform_3mf":instance["build_transform_3mf"],"resource_transform_3mf":instance["resource_transform_3mf"],
             "bounds":instance["footprint"]["bounds"]})).collect::<Vec<_>>();
     Ok(
         json!({"source_sha256":source_sha256,"state":report["state"],
-            "instances":compact_instances,"instances_count":instances.len(),"instances_truncated":instances.len()>32,
-            "findings":findings.iter().take(32).collect::<Vec<_>>(),"findings_count":findings.len(),"findings_truncated":findings.len()>32,
+            "instances":compact_instances,"instances_count":instances.len(),
+            "findings":findings,"findings_count":findings.len(),
             "unresolved":report["unresolved"],"report_artifact":artifact,
             "report_sha256":report_sha256,
             "generated_toolpath_clearance":"unmeasured"}),

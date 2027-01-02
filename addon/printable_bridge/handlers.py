@@ -22,7 +22,6 @@ from .project_bundle import export_blender_bundle
 from .project_packing import ProjectPackingError
 from .execution import (
     DEFAULT_TIMEOUT_SECONDS,
-    MAX_OUTPUT_BYTES,
     MAX_RESULT_BYTES,
     CodeExecutionError,
     execute_code,
@@ -813,7 +812,7 @@ class BlenderHandlers:
                 "methods": [] if self._bpy.app.background else ["viewport", "editor"],
             },
             "execution_limits": {
-                "max_output_bytes": MAX_OUTPUT_BYTES,
+                "max_output_bytes": self._config.tool_log_max_bytes,
                 "max_result_bytes": MAX_RESULT_BYTES,
                 "default_timeout_seconds": DEFAULT_TIMEOUT_SECONDS,
                 "timeout_policy": (
@@ -1806,6 +1805,7 @@ class BlenderHandlers:
                     self._shutdown_requested,
                     self._execution_watchdog,
                     owned_display_pid=self._owned_display_pid,
+                    max_output_bytes=self._config.tool_log_max_bytes,
                 )
                 if selector is not None:
                     output["context"] = {"before": before, "after": context_summary(self._bpy)}
@@ -1923,7 +1923,7 @@ class BlenderHandlers:
         self._bpy.context.view_layer.update()
         roots = [obj.name for obj in imported if obj.parent not in imported_set]
         return {"project_id": project, "source": request.relative, "object_count": len(imported),
-                "roots": roots[:100], "root_count": len(roots), "units": "mm",
+                "roots": roots, "root_count": len(roots), "units": "mm",
                 "cad": evidence}
 
     def _save_blend(self, params: dict[str, Any]) -> dict[str, Any]:

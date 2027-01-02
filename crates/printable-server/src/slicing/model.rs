@@ -209,9 +209,11 @@ fn model_entry(
     remaining: &mut u64,
     continue_work: &mut impl FnMut() -> bool,
 ) -> Result<Vec<u8>, ToolError> {
-    let mut entry = archive
-        .by_name(name)
-        .map_err(|_| invalid("referenced archive member is missing or unreadable"))?;
+    let mut entry = archive.by_name(name).map_err(|error| {
+        invalid(&format!(
+            "referenced archive member is missing or unreadable: {error}"
+        ))
+    })?;
     if entry.size() > *remaining {
         return Err(invalid("inspection exceeds its requested XML byte budget"));
     }
@@ -265,9 +267,9 @@ pub fn read_archive(
         }
         let entry = archive
             .by_index(index)
-            .map_err(|_| invalid("archive member cannot be read"))?;
+            .map_err(|error| invalid(&format!("archive member cannot be read: {error}")))?;
         let name = std::str::from_utf8(entry.name_raw())
-            .map_err(|_| invalid("archive member name is not UTF-8"))?;
+            .map_err(|error| invalid(&format!("archive member name is not UTF-8: {error}")))?;
         if name.ends_with('/') {
             continue;
         }
@@ -388,14 +390,14 @@ fn xml(
         }
         match reader
             .read_event_into(&mut buffer)
-            .map_err(|_| invalid("malformed XML"))?
+            .map_err(|error| invalid(&format!("malformed XML: {error}")))?
         {
             Event::Start(start) => {
                 let (namespace, local) = reader.resolver().resolve_element(start.name());
                 let namespace = match namespace {
                     ResolveResult::Bound(namespace) => Some(
                         std::str::from_utf8(namespace.as_ref())
-                            .map_err(|_| invalid("invalid namespace"))?
+                            .map_err(|error| invalid(&format!("invalid namespace: {error}")))?
                             .to_owned(),
                     ),
                     ResolveResult::Unbound => None,
@@ -404,7 +406,7 @@ fn xml(
                     }
                 };
                 let name = std::str::from_utf8(local.as_ref())
-                    .map_err(|_| invalid("invalid element name"))?
+                    .map_err(|error| invalid(&format!("invalid element name: {error}")))?
                     .to_owned();
                 if depth == 0 {
                     if root_seen || name != root_name || namespace.as_deref() != root_namespace {
@@ -416,8 +418,9 @@ fn xml(
                 let mut production_path = None;
                 let mut unsupported_required_extensions = false;
                 for attribute in start.attributes().with_checks(true) {
-                    let attribute =
-                        attribute.map_err(|_| invalid("invalid or duplicate attribute"))?;
+                    let attribute = attribute.map_err(|error| {
+                        invalid(&format!("invalid or duplicate attribute: {error}"))
+                    })?;
                     if attribute.key.as_ref() == b"xmlns"
                         || attribute.key.as_ref().starts_with(b"xmlns:")
                     {
@@ -427,7 +430,9 @@ fn xml(
                     let key = match namespace {
                         ResolveResult::Unbound => Some(
                             std::str::from_utf8(local.as_ref())
-                                .map_err(|_| invalid("invalid attribute name"))?
+                                .map_err(|error| {
+                                    invalid(&format!("invalid attribute name: {error}"))
+                                })?
                                 .to_owned(),
                         ),
                         ResolveResult::Bound(namespace)
@@ -443,7 +448,7 @@ fn xml(
                     };
                     let value = attribute
                         .decoded_and_normalized_value(XmlVersion::Implicit1_0, reader.decoder())
-                        .map_err(|_| invalid("invalid XML attribute value"))?
+                        .map_err(|error| invalid(&format!("invalid XML attribute value: {error}")))?
                         .into_owned();
                     if let Some(key) = key {
                         if key == "requiredextensions" {
@@ -479,7 +484,7 @@ fn xml(
                 let namespace = match namespace {
                     ResolveResult::Bound(namespace) => Some(
                         std::str::from_utf8(namespace.as_ref())
-                            .map_err(|_| invalid("invalid namespace"))?
+                            .map_err(|error| invalid(&format!("invalid namespace: {error}")))?
                             .to_owned(),
                     ),
                     ResolveResult::Unbound => None,
@@ -488,7 +493,7 @@ fn xml(
                     }
                 };
                 let name = std::str::from_utf8(local.as_ref())
-                    .map_err(|_| invalid("invalid element name"))?
+                    .map_err(|error| invalid(&format!("invalid element name: {error}")))?
                     .to_owned();
                 depth = depth
                     .checked_sub(1)
@@ -508,7 +513,7 @@ fn xml(
             Event::Text(text) if depth == 0 => {
                 if !text
                     .decode()
-                    .map_err(|_| invalid("invalid XML text"))?
+                    .map_err(|error| invalid(&format!("invalid XML text: {error}")))?
                     .trim()
                     .is_empty()
                 {
@@ -547,10 +552,13 @@ fn transform(attributes: &BTreeMap<String, String>) -> Result<Transform3mf, Tool
         .split_ascii_whitespace()
         .map(str::parse::<f64>)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| invalid("invalid transform coefficient"))?;
-    let values: Transform3mf = values
-        .try_into()
-        .map_err(|_| invalid("transforms require twelve coefficients"))?;
+        .map_err(|error| invalid(&format!("invalid transform coefficient: {error}")))?;
+    let values: Transform3mf = values.try_into().map_err(|values: Vec<f64>| {
+        invalid(&format!(
+            "transforms require twelve coefficients, not {}",
+            values.len()
+        ))
+    })?;
     validate_transform(&values)?;
     Ok(values)
 }

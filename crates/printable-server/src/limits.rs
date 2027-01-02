@@ -20,6 +20,8 @@ pub struct Limits {
     pub geometry_time: Duration,
     /// Model library requests served at once.
     pub library_requests: usize,
+    /// How much of one output stream of a tool run is kept.
+    pub tool_log_bytes: u64,
     /// How long an upload may stay open without `begin`, `chunk` or `commit`.
     pub upload_idle: Duration,
 }
@@ -43,6 +45,7 @@ impl Limits {
             compare_bytes: bytes("PRINTABLE_COMPARE_MAX_MIB", 128)?,
             geometry_time: seconds("PRINTABLE_GEOMETRY_TIMEOUT_SECONDS", 600)?,
             library_requests: value("PRINTABLE_LIBRARY_CONCURRENCY", 2)?,
+            tool_log_bytes: bytes(printable_scad::LOG_SETTING, 8)?,
             upload_idle: seconds("PRINTABLE_UPLOAD_IDLE_SECONDS", 300)?,
         })
     }
@@ -67,6 +70,16 @@ impl Limits {
 /// The limits in effect: the defaults until [`Limits::apply`] has run.
 pub(crate) fn limits() -> Limits {
     CONFIGURED.get().copied().unwrap_or_default()
+}
+
+/// Read a tool's output into `output` until it ends. A longer log says so at
+/// its end.
+pub(crate) async fn read_tool_log(
+    pipe: impl tokio::io::AsyncRead + Unpin,
+    output: &mut Vec<u8>,
+) -> std::io::Result<()> {
+    printable_scad::read_log(pipe, output, limits().tool_log_bytes).await?;
+    Ok(())
 }
 
 #[cfg(test)]

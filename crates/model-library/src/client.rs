@@ -41,17 +41,6 @@ pub struct Credentials {
     pub thingiverse: Option<Token>,
 }
 
-impl fmt::Debug for Credentials {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Credentials")
-            .field("makerworld", &self.makerworld.is_some())
-            .field("printables", &self.printables.is_some())
-            .field("thingiverse", &self.thingiverse.is_some())
-            .finish()
-    }
-}
-
 /// Where requests go. Production uses fixed public origins; tests use one
 /// loopback origin for every site.
 #[derive(Debug)]
@@ -97,22 +86,6 @@ pub struct Client {
     credentials: Arc<RwLock<Credentials>>,
 }
 
-impl fmt::Debug for Client {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Client")
-            .field("endpoints", &self.endpoints)
-            .field(
-                "credentials",
-                &*self
-                    .credentials
-                    .read()
-                    .unwrap_or_else(PoisonError::into_inner),
-            )
-            .finish_non_exhaustive()
-    }
-}
-
 impl Client {
     /// Construct a client for the public sites.
     ///
@@ -133,7 +106,7 @@ impl Client {
     ///
     /// Returns an error when `base` is not a loopback HTTP origin.
     pub fn loopback(base: &Url, credentials: Credentials) -> Result<Self, LibraryError> {
-        let invalid = LibraryError::InvalidConfiguration("loopback base URL");
+        let invalid = LibraryError::InvalidConfiguration("loopback base URL".into());
         if base.scheme() != "http" || !is_loopback(base) || base.path() != "/" {
             return Err(invalid);
         }
@@ -160,7 +133,7 @@ impl Client {
             .no_proxy()
             .https_only(!endpoints.loopback)
             .build()
-            .map_err(|_| LibraryError::InvalidConfiguration("HTTP client"))?;
+            .map_err(|error| LibraryError::InvalidConfiguration(format!("HTTP client: {error}")))?;
         Ok(Self {
             http,
             endpoints: Arc::new(endpoints),
@@ -379,7 +352,10 @@ impl Client {
             .filter(|_| url.origin() == self.endpoints.api(site).origin());
         for _ in 0..=MAXIMUM_REDIRECTS {
             if !self.file_host_allowed(site, &url) {
-                return Err(LibraryError::DisallowedHost { site });
+                return Err(LibraryError::DisallowedHost {
+                    site,
+                    url: url.into(),
+                });
             }
             let mut request = self.http.get(url.clone()).timeout(DOWNLOAD_TIMEOUT);
             let sent = token.take();
@@ -1059,16 +1035,7 @@ mod tests {
     }
 
     #[test]
-    fn credentials_and_tokens_never_appear_in_debug_output() {
-        let credentials = Credentials {
-            makerworld: Some(Token::new("SENTINEL_MAKERWORLD".into()).unwrap()),
-            printables: Some(Token::new("SENTINEL_PRINTABLES".into()).unwrap()),
-            thingiverse: Some(Token::new("SENTINEL_THINGIVERSE".into()).unwrap()),
-        };
-        let client = Client::new(credentials.clone()).unwrap();
-        for rendered in [format!("{credentials:?}"), format!("{client:?}")] {
-            assert!(!rendered.contains("SENTINEL"), "{rendered}");
-        }
+    fn tokens_that_cannot_be_sent_in_a_header_are_refused() {
         assert!(Token::new("has space".into()).is_err());
         assert!(Token::new("line\nbreak".into()).is_err());
         assert!(Token::new(String::new()).is_err());

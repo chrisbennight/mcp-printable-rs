@@ -11,6 +11,7 @@ import signal
 import sys
 import threading
 import time
+import traceback
 from typing import Any, Callable
 
 from .watchdog import (
@@ -20,7 +21,7 @@ from .watchdog import (
 )
 
 
-MAX_OUTPUT_BYTES = 64 * 1024
+DEFAULT_MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 MAX_RESULT_BYTES = 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 120.0
 JSON_STRING_CHUNK_CHARACTERS = 4096
@@ -37,38 +38,36 @@ class _BoundedText:
         self._limit = limit
         self._buffer = bytearray()
         self._lock = threading.Lock()
-        self.truncated = False
+        self._dropped = 0
+
+    @property
+    def truncated(self) -> bool:
+        return self._dropped > 0
 
     def write(self, value: str) -> int:
         if not isinstance(value, str):
             raise TypeError("captured output must be text")
-        with self._lock:
-            remaining = self._limit - len(self._buffer)
-            if remaining <= 0:
-                if value:
-                    self.truncated = True
-                return len(value)
-            prefix = value[:remaining]
-            encoded = prefix.encode(self.encoding)
-            if len(prefix) < len(value) or len(encoded) > remaining:
-                self.truncated = True
-            self._buffer.extend(encoded[:remaining])
+        self.write_bytes(value.encode(self.encoding, errors="backslashreplace"))
         return len(value)
 
     def write_bytes(self, value: bytes) -> None:
         with self._lock:
-            remaining = self._limit - len(self._buffer)
-            if len(value) > remaining:
-                self.truncated = True
-            if remaining > 0:
-                self._buffer.extend(value[:remaining])
+            kept = value[: self._limit - len(self._buffer)]
+            self._buffer.extend(kept)
+            self._dropped += len(value) - len(kept)
 
     def flush(self) -> None:
         pass
 
     def value(self) -> str:
         with self._lock:
-            return self._buffer.decode(self.encoding, errors="replace")
+            text = self._buffer.decode(self.encoding, errors="replace")
+            if self._dropped:
+                text += (
+                    f"\n[{self._dropped} more bytes were not kept anywhere; "
+                    "PRINTABLE_TOOL_LOG_MAX_MIB sets how much is]"
+                )
+            return text
 
 
 class _FileDescriptorCapture:
@@ -176,13 +175,16 @@ class _FileDescriptorCapture:
                 self._failed = True
 
 
-def _safe_exception_message(error: BaseException) -> str:
+def _describe_exception(action: str, error: BaseException) -> str:
     try:
         message = str(error)
-    except BaseException:
-        message = ""
-    encoded = message[:1024].encode("utf-8", errors="replace")[:1024]
-    return encoded.decode("utf-8", errors="ignore")
+    except BaseException as failure:
+        message = f"its text could not be read ({type(failure).__name__})"
+    detail = f": {message}" if message else ""
+    text = f"{action} raised {type(error).__name__}{detail}\n" + "".join(
+        traceback.format_exception(error)
+    )
+    return text.encode("utf-8", errors="backslashreplace").decode("utf-8")
 
 
 class _JsonBudget:
@@ -280,7 +282,9 @@ def _json_result(value: Any) -> Any:
     except CodeExecutionError:
         raise
     except (RecursionError, TypeError, ValueError, OverflowError) as error:
-        raise CodeExecutionError("result must be finite JSON data") from error
+        raise CodeExecutionError(
+            f"result must be finite JSON data: {type(error).__name__}: {error}"
+        ) from error
 
 
 def execute_code(
@@ -292,6 +296,7 @@ def execute_code(
     watchdog: ExecutionWatchdog,
     *,
     owned_display_pid: int | None = None,
+    max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
 ) -> dict[str, Any]:
     if not isinstance(source, str) or not source:
         raise CodeExecutionError("code must be a non-empty string")
@@ -388,14 +393,16 @@ def execute_code(
     try:
         watchdog.arm(deadline)
     except WatchdogError as error:
-        raise CodeExecutionError("execution watchdog is unavailable") from error
+        raise CodeExecutionError(
+            f"execution watchdog is unavailable: {error}"
+        ) from error
     try:
         set_trace(execution_trace)
         try:
             baseline_processes, _baseline_parents = process_subtree()
         except (OSError, ValueError) as error:
             raise CodeExecutionError(
-                "execution process containment is unavailable"
+                f"execution process containment is unavailable: {error}"
             ) from error
         allowed_processes = {supervisor_pid, current_pid}
         if owned_display_pid is not None:
@@ -412,12 +419,16 @@ def execute_code(
                 raise CodeExecutionError(
                     f"syntax error on line {error.lineno}: {error.msg}"
                 ) from error
-            raise CodeExecutionError("code could not be compiled") from error
+            raise CodeExecutionError(
+                f"code could not be compiled: {error}"
+            ) from error
         except (MemoryError, OverflowError, RecursionError, ValueError) as error:
-            raise CodeExecutionError("code could not be compiled") from error
+            raise CodeExecutionError(
+                f"code could not be compiled: {type(error).__name__}: {error}"
+            ) from error
 
-        stdout = _BoundedText(MAX_OUTPUT_BYTES)
-        stderr = _BoundedText(MAX_OUTPUT_BYTES)
+        stdout = _BoundedText(max_output_bytes)
+        stderr = _BoundedText(max_output_bytes)
         namespace: dict[str, Any] = {
             "__name__": "__printable_blender_execute__",
             "bpy": bpy_module,
@@ -435,19 +446,9 @@ def execute_code(
             normalized_result: Any = None
             try:
                 exec(compiled, namespace, namespace)
-            except (GeneratorExit, KeyboardInterrupt, SystemExit) as error:
-                execution_error = CodeExecutionError(
-                    f"code raised {type(error).__name__}"
-                )
-            except Exception as error:
-                message = _safe_exception_message(error)
-                detail = f": {message}" if message else ""
-                execution_error = CodeExecutionError(
-                    f"code raised {type(error).__name__}{detail}"
-                )
             except BaseException as error:
                 execution_error = CodeExecutionError(
-                    f"code raised {type(error).__name__}"
+                    _describe_exception("code", error)
                 )
 
             if execution_error is None:
@@ -457,7 +458,7 @@ def execute_code(
                     execution_error = error
                 except BaseException as error:
                     execution_error = CodeExecutionError(
-                        f"result raised {type(error).__name__}"
+                        _describe_exception("result", error)
                     )
             if set(current_frames()) - baseline_threads:
                 terminate_process(WATCHDOG_RESTART_EXIT_CODE)
@@ -469,8 +470,15 @@ def execute_code(
                 execution_error = CodeExecutionError(
                     "code left background processes running; wait for them before returning"
                 )
-            if execution_error is not None:
-                raise execution_error
+        if execution_error is not None:
+            captured = "".join(
+                f"\n{name}:\n{stream.value()}"
+                for name, stream in (("stdout", stdout), ("stderr", stderr))
+                if stream.value()
+            )
+            raise CodeExecutionError(
+                f"{execution_error}{captured}"
+            ) from execution_error
         response = {
             "result": normalized_result,
             "stdout": stdout.value(),

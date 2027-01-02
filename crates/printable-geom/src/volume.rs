@@ -20,8 +20,6 @@ const MAX_CELLS: usize = 8_000_000;
 /// Lumps with fewer cells are counted in the totals but not listed, as too
 /// small to locate.
 const MIN_REGION_CELLS: usize = 8;
-/// Lumps listed, at most.
-const MAX_REGIONS: usize = 10;
 /// Triangles bucketed under each column, summed over the columns, at most:
 /// this bounds the work of sweeping the columns, even for long slivers that
 /// lie across many of them.
@@ -43,7 +41,7 @@ pub struct VolumeComparison {
     pub missing_volume_mm3: f64,
     /// Connected lumps of at least [`MIN_REGION_CELLS`] cells.
     pub region_count: usize,
-    /// The largest lumps, largest first, in the reference's frame.
+    /// The lumps, largest first, in the reference's frame.
     pub regions: Vec<VolumeRegion>,
 }
 
@@ -267,14 +265,8 @@ pub(crate) fn compare(
                 dimensions_mm: std::array::from_fn(|axis| maximum_mm[axis] - minimum_mm[axis]),
             },
         });
-        // Only the largest are kept, however many small lumps there are.
-        if regions.len() >= 2 * MAX_REGIONS {
-            regions.sort_by(|a, b| b.volume_mm3.total_cmp(&a.volume_mm3));
-            regions.truncate(MAX_REGIONS);
-        }
     }
     regions.sort_by(|a, b| b.volume_mm3.total_cmp(&a.volume_mm3));
-    regions.truncate(MAX_REGIONS);
     Ok(VolumeComparison {
         cell_mm: cell,
         cells: count,

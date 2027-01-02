@@ -94,6 +94,8 @@ class BridgeConfig:
     render_device: str
     enable_test_commands: bool
     role: str = "live"
+    # How much of each output stream of executed code is kept.
+    tool_log_max_bytes: int = 8 * 1024 * 1024
     # EEVEE samples for bridge renders; None keeps each scene's own setting.
     eevee_samples: int | None = None
 
@@ -164,6 +166,11 @@ class BridgeConfig:
             workspace_root=workspace_root,
             render_device=render_device,
             role=role,
+            tool_log_max_bytes=_integer(
+                values, "PRINTABLE_TOOL_LOG_MAX_MIB", 8, 1, 1024
+            )
+            * 1024
+            * 1024,
             eevee_samples=eevee_samples,
             enable_test_commands=values.get(
                 "PRINTABLE_BLENDER_ENABLE_TEST_COMMANDS", "false"

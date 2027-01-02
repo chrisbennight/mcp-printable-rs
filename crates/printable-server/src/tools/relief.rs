@@ -762,9 +762,9 @@ fn radius_at(index: usize, side: usize) -> f64 {
 /// into `output`. Runs inside the geometry worker.
 pub fn worker_run(request_path: &Path, output: &Path) -> Result<Value, WorkerError> {
     let bytes = fs::read(request_path).map_err(io_error("cannot read the relief request"))?;
-    let request: WorkerRequest = serde_json::from_slice(&bytes).map_err(|_| WorkerError {
+    let request: WorkerRequest = serde_json::from_slice(&bytes).map_err(|error| WorkerError {
         code: "validation",
-        message: "geometry worker received an invalid relief request".into(),
+        message: format!("geometry worker received an invalid relief request: {error}"),
     })?;
     let settings = &request.settings;
     let (mut width, mut height) = (request.width, request.height);
@@ -983,9 +983,9 @@ fn write_heightmap(map: &ReliefMap, full_scale_mm: f64, path: &Path) -> Result<(
     image::ImageBuffer::<image::Luma<u16>, Vec<u16>>::from_raw(width, height, values)
         .expect("one value per sample")
         .save_with_format(path, ImageFormat::Png)
-        .map_err(|_| WorkerError {
+        .map_err(|error| WorkerError {
             code: "geometry_worker_io",
-            message: "cannot write the relief heightmap".into(),
+            message: format!("cannot write the relief heightmap: {error}"),
         })
 }
 

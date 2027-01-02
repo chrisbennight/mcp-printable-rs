@@ -117,8 +117,9 @@ impl Workspace {
         let confined = match root {
             None => None,
             Some(r) => {
-                let canonical = std::fs::canonicalize(r)
-                    .map_err(|_| WsError::RootNotDirectory(r.display().to_string()))?;
+                let canonical = std::fs::canonicalize(r).map_err(|error| {
+                    WsError::RootNotDirectory(format!("{}: {error}", r.display()))
+                })?;
                 if !canonical.is_dir() {
                     return Err(WsError::RootNotDirectory(canonical.display().to_string()));
                 }
@@ -127,7 +128,9 @@ impl Workspace {
                     OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
                     Mode::empty(),
                 )
-                .map_err(|_| WsError::RootNotDirectory(canonical.display().to_string()))?;
+                .map_err(|error| {
+                    WsError::RootNotDirectory(format!("{}: {error}", canonical.display()))
+                })?;
                 Some(Confined {
                     root_fd,
                     root: canonical,

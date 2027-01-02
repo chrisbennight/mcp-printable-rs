@@ -2135,10 +2135,10 @@ pub fn bust_stl(mesh: &TriangleMesh) -> Vec<u8> {
 /// [`bust_stl`], one facet at a time, so memory does not grow with the mesh.
 /// Pass a buffered writer.
 pub fn write_stl<W: std::io::Write>(mesh: &TriangleMesh, mut writer: W) -> std::io::Result<()> {
-    let count = u32::try_from(mesh.triangles.len()).map_err(|_| {
+    let count = u32::try_from(mesh.triangles.len()).map_err(|error| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "binary STL holds at most 2^32 - 1 triangles",
+            format!("binary STL holds at most 2^32 - 1 triangles: {error}"),
         )
     })?;
     writer.write_all(&[0; 80])?;

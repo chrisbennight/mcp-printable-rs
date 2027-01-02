@@ -96,61 +96,32 @@ fn params() -> PrepareParams {
 }
 
 #[test]
-fn settings_substitution_summary_distinguishes_empty_missing_and_truncated_reports() {
+fn the_slicers_report_is_kept_as_it_is_with_every_substitution() {
     let directory = tempfile::tempdir().unwrap();
-    let report = directory.path().join("result.json");
-    std::fs::write(&report, br#"{"return_code":0}"#).unwrap();
-    let (legacy, summary, _) = public_native_result(&report).ok().unwrap();
-    assert_eq!(legacy, br#"{"return_code":0}"#);
-    assert!(summary.is_none());
-    std::fs::write(&report, br#"{"return_code":0,"warnings":[]}"#).unwrap();
-    let (clean, empty, _) = public_native_result(&report).ok().unwrap();
-    assert_eq!(clean, legacy);
+    let path = directory.path().join("result.json");
+    let read = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        let (bytes, substitutions, warnings) = public_native_result(&path).unwrap();
+        assert_eq!(bytes, text.as_bytes());
+        (json!(substitutions), json!(warnings))
+    };
+    assert_eq!(read(r#"{"return_code":0}"#), (Value::Null, Value::Null));
     assert_eq!(
-        json!(empty.unwrap()),
-        json!({"state":"reported","keys":[],"truncated":false})
+        read(r#"{"return_code":0,"warnings":[]}"#).0,
+        json!({"state":"reported","keys":[]})
     );
-
-    let warnings: Vec<_> = (0..40)
-        .map(
-            |index| json!({"class":"config_value_substituted","key":format!("setting_{index:02}")}),
-        )
-        .rev()
+    let mut warnings: Vec<_> = (0..40)
+        .map(|index| json!({"class":"config_value_substituted","key":format!("setting_{index:02}"),"text":"from a to b"}))
         .collect();
-    std::fs::write(&report, json!({"warnings":warnings}).to_string()).unwrap();
-    let (_, capped, _) = public_native_result(&report).ok().unwrap();
-    let capped = json!(capped.unwrap());
-    assert_eq!(capped["keys"].as_array().unwrap().len(), 32);
-    assert_eq!(capped["keys"][0], "setting_00");
-    assert_eq!(capped["keys"][31], "setting_31");
-    assert_eq!(capped["truncated"], true);
-
-    std::fs::write(&report, vec![b' '; 1024 * 1024 + 1]).unwrap();
-    let (placeholder, unavailable, warnings) = public_native_result(&report).unwrap();
-    assert_eq!(
-        json!(warnings.unwrap()),
-        json!({"state":"unavailable","reason":"too_large"})
-    );
-    assert_eq!(
-        json!(unavailable.unwrap()),
-        json!({"state":"unavailable","reason":"too_large"})
-    );
-    assert_eq!(
-        serde_json::from_slice::<Value>(&placeholder).unwrap()["settings_substitutions"],
-        json!({"state":"unavailable","reason":"too_large"})
-    );
-    let invalid_key = settings_substitutions(&[
-        json!({"class":"config_value_substituted","key":"/private/path"}),
-    ]);
-    assert_eq!(
-        json!(invalid_key),
-        json!({"state":"reported","keys":[],"truncated":true})
-    );
-    let invalid_class = settings_substitutions(&[json!({})]);
-    assert_eq!(
-        json!(invalid_class),
-        json!({"state":"reported","keys":[],"truncated":true})
-    );
+    warnings.push(json!({"class":"config_value_substituted","text":"no key"}));
+    let keys = read(&json!({"warnings":warnings}).to_string()).0["keys"].clone();
+    assert_eq!(keys.as_array().unwrap().len(), 41);
+    assert_eq!(keys[0], "setting_00");
+    assert!(keys[40].as_str().unwrap().contains("no key"));
+    for state in [read("{").0, read("{").1] {
+        assert_eq!(state["state"], "unavailable");
+        assert!(state["reason"].as_str().unwrap().contains("not valid JSON"));
+    }
 }
 
 #[tokio::test]
@@ -222,8 +193,7 @@ shutil.copyfile(root/'fixture.gcode',output/'plate_1.gcode')
         complete_report["plates"]["plate_1.gcode"]["findings"],
         plate["findings"]
     );
-    assert_eq!(plate["findings_count"], 1);
-    assert_eq!(plate["findings_inline_truncated"], false);
+    assert_eq!(plate["findings"].as_array().unwrap().len(), 1);
     let reference = serde_json::from_value(state["provenance"].clone()).unwrap();
     let retained = provenance::read(
         &worker.workspace,
@@ -235,12 +205,12 @@ shutil.copyfile(root/'fixture.gcode',output/'plate_1.gcode')
     assert_eq!(retained.data["preflight"], state["preflight"]);
     assert_eq!(
         state["settings_substitutions"],
-        json!({"state":"reported","keys":["ironing_type"],"truncated":false})
+        json!({"state":"reported","keys":["ironing_type"]})
     );
     assert_eq!(
         state["native_warnings"],
-        json!({"state":"reported","truncated":false,"items":[{"kind":"large_overhangs","plate":1,
-            "message":"An object has large overhangs. Re-orient it or enable supports."}]})
+        json!({"state":"reported","items":[{"kind":"large_overhangs","plate":1,
+            "message":"It seems object /private/staging/a.stl has large overhangs. Please re-orient the object or enable support generation."}]})
     );
     assert_eq!(retained.data["native_warnings"], state["native_warnings"]);
     assert_eq!(
@@ -255,10 +225,9 @@ shutil.copyfile(root/'fixture.gcode',output/'plate_1.gcode')
         .workspace
         .read_generated_bytes("projects/part/slice/result.json")
         .unwrap();
-    assert_eq!(
-        serde_json::from_slice::<Value>(&native_report).unwrap(),
-        json!({"return_code":0,"sliced_plates":[{"id":1}]})
-    );
+    let native: Value = serde_json::from_slice(&native_report).unwrap();
+    assert_eq!(native["warnings"].as_array().unwrap().len(), 3);
+    assert_eq!(native["warnings"][0]["old_value"], "invalid");
     assert_eq!(
         state["artifacts"]["result.json"]["sha256"],
         provenance::digest(&native_report)
@@ -269,8 +238,6 @@ shutil.copyfile(root/'fixture.gcode',output/'plate_1.gcode')
     assert!(jsonschema::is_valid(&schema, &state));
     let mut invalid_state = state.clone();
     invalid_state["settings_substitutions"]["keys"] = json!("ironing_type");
-    assert!(!jsonschema::is_valid(&schema, &invalid_state));
-    invalid_state["settings_substitutions"]["keys"] = json!(["invalid/path"]);
     assert!(!jsonschema::is_valid(&schema, &invalid_state));
     assert_eq!(
         worker.status(handle(), false).await.unwrap()["preflight"],
@@ -524,7 +491,7 @@ async fn native_refusals_and_crashes_are_reported_plainly() {
         ),
         (
             "#!/usr/bin/python3\nimport os\nos._exit(139)\n",
-            "OrcaSlicer exited without reporting a result (exit status: 139), which usually means it crashed",
+            "OrcaSlicer exited without reporting a failure (exit status: 139; result.json: No such file or directory (os error 2)), which usually means it crashed",
         ),
     ] {
         let directory = tempfile::tempdir().unwrap();

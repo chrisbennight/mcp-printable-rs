@@ -47,8 +47,6 @@ const MAX_EXIT_OBLIQUITY_DEGREES: f64 = 45.0;
 /// The sample spacing grows beyond the minimum wall, where that helps, to
 /// keep the number of surface points at or below this.
 const MAX_SAMPLES: usize = 200_000;
-/// At most this many thin regions are listed, largest first.
-const MAX_REGIONS: usize = 10;
 /// Rays start this far inside the surface, as a fraction of the point's
 /// coordinates along the inward normal, so that they cannot hit the face
 /// they leave. Ample for double precision, and far below the rounding
@@ -109,9 +107,9 @@ pub struct WallThicknessReport {
     pub thickness_mm: Option<ThicknessDistribution>,
     /// Surface area whose readings are below the minimum wall.
     pub thin_area_mm2: f64,
-    /// Number of thin regions, including any not listed.
+    /// Number of thin regions.
     pub thin_region_count: usize,
-    /// The largest thin regions, largest first.
+    /// The thin regions, largest first.
     pub thin_regions: Vec<ThinRegion>,
 }
 
@@ -413,7 +411,7 @@ fn cone(inward: [f64; 3]) -> impl Iterator<Item = [f64; 3]> {
     }))
 }
 
-/// Thin area, region count and the largest regions. Thin readings are placed
+/// Thin area, region count and the regions, largest first. Thin readings are placed
 /// on a grid of cells one sample spacing wide; readings in the same or
 /// touching cells join one region. A region is therefore a cluster of thin
 /// readings within about two spacings of each other: both faces of a thin
@@ -488,7 +486,6 @@ fn thin_regions(
     }
     let count = regions.len();
     regions.sort_by(|a, b| b.area_mm2.total_cmp(&a.area_mm2));
-    regions.truncate(MAX_REGIONS);
     for region in &mut regions {
         region.bounds.dimensions_mm =
             [0, 1, 2].map(|axis| region.bounds.maximum_mm[axis] - region.bounds.minimum_mm[axis]);

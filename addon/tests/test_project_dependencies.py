@@ -1,6 +1,5 @@
 """Dependency metadata contracts without Blender or external file access."""
 
-import json
 from pathlib import Path
 from types import SimpleNamespace as NS
 import unittest
@@ -19,19 +18,20 @@ class DependencyTests(unittest.TestCase):
         return NS(utils=NS(blend_paths=blend_paths), app=NS(version_string="4.5.0"),
                   context=NS(scene=NS(unit_settings=NS(system="METRIC", length_unit="MILLIMETERS", scale_length=0.001))))
 
-    def test_project_paths_external_redaction_and_pagination(self):
+    def test_project_paths_external_paths_and_pagination(self):
         bpy = self.blender(["/workspace/projects/organic/textures/leaf.png",
                             "/private/assets/library.blend",
                             "/workspace/projects/organic/../other/source.blend",
                             "/workspace/projects/organic/.hidden/state.json"])
         first = inspect_dependencies(bpy, Path("/workspace"), "organic", {"limit": 2})
         self.assertEqual(first["items"], [
-            {"index": 0, "project_path": "textures/leaf.png", "state": "requires_snapshot"},
-            {"index": 1, "project_path": None, "state": "external"}])
+            {"index": 0, "project_path": "textures/leaf.png", "state": "requires_snapshot",
+             "path": "/workspace/projects/organic/textures/leaf.png"},
+            {"index": 1, "project_path": None, "state": "external",
+             "path": "/private/assets/library.blend"}])
         self.assertEqual(first["next_offset"], 2)
         self.assertEqual(first["units"]["scale_length"], 0.001)
         self.assertEqual(first["engine"], {"name": "blender", "version": "4.5.0"})
-        self.assertNotIn("/private", json.dumps(first))
         second = inspect_dependencies(bpy, Path("/workspace"), "organic", {"offset": 2})
         self.assertIsNone(second["next_offset"])
         self.assertTrue(all(item["state"] == "external" for item in second["items"]))

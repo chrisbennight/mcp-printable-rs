@@ -198,8 +198,9 @@ impl PublishedFiles {
                 "{}{id}",
                 DOWNLOAD_PATH_PREFIX.trim_start_matches('/')
             ))
-            .map_err(|_| "file authorization unavailable".to_string())?;
-        let token = random_token().map_err(|_| "file authorization unavailable".to_string())?;
+            .map_err(|error| format!("file authorization unavailable: {error}"))?;
+        let token =
+            random_token().map_err(|error| format!("file authorization unavailable: {error}"))?;
         let token_hash = Sha256::digest(token.as_bytes()).into();
         let file = {
             let mut entries = self
@@ -226,7 +227,8 @@ impl PublishedFiles {
                 headers: BTreeMap::from([("Authorization".to_string(), format!("Bearer {token}"))]),
             },
         };
-        serde_json::to_value(result).map_err(|_| "file authorization unavailable".to_string())
+        serde_json::to_value(result)
+            .map_err(|error| format!("file authorization unavailable: {error}"))
     }
 
     pub fn spawn_reaper(self: &Arc<Self>, cancel: CancellationToken) {

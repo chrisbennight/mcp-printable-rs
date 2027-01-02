@@ -70,7 +70,7 @@ impl Client {
         patch: &PendingPatch,
     ) -> Result<UpdateReceipt, ApiError> {
         let mut body = serde_json::to_value(patch)
-            .map_err(|_| ApiError::InvalidConfiguration("print options"))?;
+            .map_err(|error| ApiError::InvalidConfiguration(format!("print options: {error}")))?;
         body["item_ids"] = serde_json::json!(ids);
         body["manual_start"] = serde_json::json!(true);
         let response = self

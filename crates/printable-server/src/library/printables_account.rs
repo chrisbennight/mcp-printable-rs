@@ -53,16 +53,6 @@ struct State {
     store_failed: bool,
 }
 
-impl std::fmt::Debug for PrintablesAccount {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("PrintablesAccount")
-            .field("passkey", &self.passkey.is_some())
-            .field("persistent", &self.store.is_some())
-            .finish_non_exhaustive()
-    }
-}
-
 impl PrintablesAccount {
     /// Read Printables sign-in settings and any stored session. Makes no
     /// network request; validates a configured state directory is writable.
@@ -71,27 +61,35 @@ impl PrintablesAccount {
         let passkey = value(PASSKEY_SETTING)
             .map(|raw| {
                 let raw = Zeroizing::new(raw);
-                PrusaPasskey::parse(&raw).map_err(|_| SettingsError::Library(PASSKEY_SETTING))
+                PrusaPasskey::parse(&raw)
+                    .map_err(|error| SettingsError::Invalid(format!("{PASSKEY_SETTING}: {error}")))
             })
             .transpose()?;
         let store = value(STATE_DIR_SETTING)
             .map(|directory| {
                 let directory = PathBuf::from(directory);
-                let writable = directory.is_absolute()
-                    && directory.is_dir()
-                    && tempfile::Builder::new()
-                        .prefix(".printable-write-check.")
-                        .tempfile_in(&directory)
-                        .is_ok();
-                writable
-                    .then(|| SessionStore {
-                        file: directory.join(SESSION_FILE),
-                    })
-                    .ok_or(SettingsError::Library(STATE_DIR_SETTING))
+                if !directory.is_absolute() {
+                    return Err(SettingsError::Library(STATE_DIR_SETTING));
+                }
+                tempfile::Builder::new()
+                    .prefix(".printable-write-check.")
+                    .tempfile_in(&directory)
+                    .map_err(|error| {
+                        SettingsError::Invalid(format!(
+                            "{STATE_DIR_SETTING}: {} is not writable: {error}",
+                            directory.display()
+                        ))
+                    })?;
+                Ok(SessionStore {
+                    file: directory.join(SESSION_FILE),
+                })
             })
             .transpose()?;
         let token = value(TOKEN_SETTING)
-            .map(|token| Token::new(token).map_err(|_| SettingsError::Library(TOKEN_SETTING)))
+            .map(|token| {
+                Token::new(token)
+                    .map_err(|error| SettingsError::Invalid(format!("{TOKEN_SETTING}: {error}")))
+            })
             .transpose()?;
         let seed_sha256 = token
             .as_ref()

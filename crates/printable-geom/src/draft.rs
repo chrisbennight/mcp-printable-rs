@@ -23,8 +23,6 @@ use serde::{Deserialize, Serialize};
 use crate::print_check::root;
 use crate::{FaceCategory, MeshBounds, TriangleMesh};
 
-/// At most this many patches are listed for each category, largest first.
-const MAX_PATCHES: usize = 10;
 /// Drafts within this many degrees of zero count as zero, so a wall parallel
 /// to the pull is not an undercut through rounding.
 const ZERO_DRAFT_DEGREES: f64 = 1e-6;
@@ -61,10 +59,10 @@ pub struct DraftReport {
     /// Faces leaning back against the pull.
     pub undercut: FaceCategory,
     pub shallow_patch_count: usize,
-    /// The largest connected shallow patches, largest first.
+    /// The connected shallow patches, largest first.
     pub shallow_patches: Vec<DraftPatch>,
     pub undercut_patch_count: usize,
-    /// The largest connected undercut patches, largest first.
+    /// The connected undercut patches, largest first.
     pub undercut_patches: Vec<DraftPatch>,
 }
 
@@ -358,7 +356,6 @@ fn patches(pieces: &[Piece], category: Category) -> (usize, Vec<DraftPatch>) {
         })
         .collect();
     patches.sort_by(|a, b| b.area_mm2.total_cmp(&a.area_mm2));
-    patches.truncate(MAX_PATCHES);
     (count, patches)
 }
 

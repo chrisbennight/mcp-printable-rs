@@ -37,9 +37,9 @@ pub enum WsError {
     #[error("workspace storage budget exceeded; inspect artifact_read usage and cleanup_preview")]
     StorageBudgetExceeded,
     #[error(
-        "workspace storage accounting is incomplete; resolve inaccessible or unreadable directory entries before admission"
+        "workspace storage accounting is incomplete; resolve inaccessible or unreadable directory entries before admission: {0}"
     )]
-    StorageAccountingIncomplete,
+    StorageAccountingIncomplete(String),
     #[error("invalid managed scratch identifier")]
     InvalidScratchId,
     #[error("workspace I/O failed: {0}")]
@@ -65,7 +65,7 @@ impl WsError {
             WsError::ChangedWhileReading => "changed_while_reading",
             WsError::InvalidLimit => "invalid_limit",
             WsError::StorageBudgetExceeded => "storage_budget_exceeded",
-            WsError::StorageAccountingIncomplete => "storage_accounting_incomplete",
+            WsError::StorageAccountingIncomplete(_) => "storage_accounting_incomplete",
             WsError::InvalidScratchId => "invalid_scratch_id",
             WsError::Io(_) => "io",
         }

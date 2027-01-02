@@ -14,7 +14,11 @@ use tokio::task::JoinHandle;
 
 use crate::{discovery::is_executable_file, find_openscad};
 
-const MAX_DIAGNOSTIC_BYTES: usize = 64 * 1024;
+/// The setting that says how much of one output stream of a tool run is kept.
+pub const LOG_SETTING: &str = "PRINTABLE_TOOL_LOG_MAX_MIB";
+const DEFAULT_LOG_BYTES: u64 = 8 * 1024 * 1024;
+/// Largest file the version request may write; it writes none.
+const READINESS_PROBE_FILE_BYTES: u64 = 64 * 1024;
 const READINESS_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
@@ -64,6 +68,7 @@ pub struct RunOutput {
 #[derive(Debug)]
 pub struct ScadRunner {
     binary: Option<PathBuf>,
+    log_bytes: u64,
     permits: Arc<Semaphore>,
     readiness: OnceCell<Result<(), String>>,
 }
@@ -75,9 +80,16 @@ impl ScadRunner {
             .or_else(find_openscad);
         Self {
             binary,
+            log_bytes: DEFAULT_LOG_BYTES,
             permits: Arc::new(Semaphore::new(concurrency)),
             readiness: OnceCell::new(),
         }
+    }
+
+    /// Keep this much of each output stream of a run.
+    pub fn with_log_bytes(mut self, bytes: u64) -> Self {
+        self.log_bytes = bytes;
+        self
     }
 
     pub fn binary(&self) -> Option<&Path> {
@@ -96,7 +108,8 @@ impl ScadRunner {
                     binary,
                     &args,
                     READINESS_PROBE_TIMEOUT,
-                    MAX_DIAGNOSTIC_BYTES as u64,
+                    READINESS_PROBE_FILE_BYTES,
+                    self.log_bytes,
                     &[],
                 )
                 .await
@@ -128,6 +141,7 @@ impl ScadRunner {
             .map_err(|_| ScadError::Task("OpenSCAD runner is shutting down".to_string()))?;
         Ok(ScadPermit {
             binary,
+            log_bytes: self.log_bytes,
             _permit: permit,
             resources: Vec::new(),
             preparations: Vec::new(),
@@ -140,6 +154,7 @@ type Preparation = Box<dyn Fn(&mut std::process::Command) -> std::io::Result<()>
 
 pub struct ScadPermit {
     binary: PathBuf,
+    log_bytes: u64,
     _permit: OwnedSemaphorePermit,
     preparations: Vec<Preparation>,
     resources: Vec<Box<dyn Send>>,
@@ -191,8 +206,15 @@ impl ScadPermit {
         }
         let binary = self.binary.clone();
         tokio::spawn(async move {
-            let output =
-                run_process(&binary, &args, budget, max_file_bytes, &self.preparations).await?;
+            let output = run_process(
+                &binary,
+                &args,
+                budget,
+                max_file_bytes,
+                self.log_bytes,
+                &self.preparations,
+            )
+            .await?;
             Ok::<_, ScadError>((self, output))
         })
         .await
@@ -209,6 +231,7 @@ async fn run_process(
     args: &[String],
     budget: Duration,
     max_file_bytes: u64,
+    log_bytes: u64,
     preparations: &[Preparation],
 ) -> Result<RunOutput, ScadError> {
     let mut command = Command::new(binary);
@@ -264,8 +287,9 @@ async fn run_process(
         .stderr
         .take()
         .ok_or_else(|| ScadError::Output(std::io::Error::other("stderr pipe unavailable")))?;
-    let mut output_task =
-        tokio::spawn(async move { tokio::try_join!(capture(stdout), capture(stderr)) });
+    let mut output_task = tokio::spawn(async move {
+        tokio::try_join!(capture(stdout, log_bytes), capture(stderr, log_bytes))
+    });
 
     let lifecycle = tokio::time::timeout(budget, async {
         match child.wait().await {
@@ -374,21 +398,34 @@ struct Captured {
     truncated: bool,
 }
 
-async fn capture(mut reader: impl AsyncRead + Unpin) -> Result<Captured, std::io::Error> {
-    let mut bytes = Vec::with_capacity(MAX_DIAGNOSTIC_BYTES);
-    let mut truncated = false;
-    let mut chunk = [0_u8; 8192];
-    loop {
-        let read = reader.read(&mut chunk).await?;
-        if read == 0 {
-            break;
-        }
-        let remaining = MAX_DIAGNOSTIC_BYTES.saturating_sub(bytes.len());
-        let retained = remaining.min(read);
-        bytes.extend_from_slice(&chunk[..retained]);
-        truncated |= retained < read;
-    }
+async fn capture(
+    reader: impl AsyncRead + Unpin,
+    log_bytes: u64,
+) -> Result<Captured, std::io::Error> {
+    let mut bytes = Vec::new();
+    let truncated = read_log(reader, &mut bytes, log_bytes).await?;
     Ok(Captured { bytes, truncated })
+}
+
+/// Read a tool's output to its end and keep the first `limit` bytes, so that a
+/// runaway tool cannot use up the memory. Returns whether the log is longer
+/// than that, which the kept text then says too.
+pub async fn read_log(
+    mut reader: impl AsyncRead + Unpin,
+    output: &mut Vec<u8>,
+    limit: u64,
+) -> Result<bool, std::io::Error> {
+    (&mut reader).take(limit).read_to_end(output).await?;
+    let rest = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?;
+    if rest > 0 {
+        output.extend_from_slice(
+            format!(
+                "\n[{rest} more bytes were not kept anywhere; {LOG_SETTING} sets how much is]\n"
+            )
+            .as_bytes(),
+        );
+    }
+    Ok(rest > 0)
 }
 
 #[cfg(test)]
@@ -653,9 +690,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn diagnostics_are_drained_but_bounded() {
+    async fn a_log_over_the_set_size_says_what_is_missing() {
         let (_directory, script_path) = script("yes x | head -c 70000");
-        let runner = shell_runner();
+        let runner = Arc::new(
+            ScadRunner::discover(Some(PathBuf::from("/bin/sh")), 1).with_log_bytes(65_536),
+        );
         let (_, output) = runner
             .acquire()
             .await
@@ -667,7 +706,11 @@ mod tests {
             )
             .await
             .expect("run");
-        assert_eq!(output.stdout.len(), 64 * 1024);
+        assert!(
+            output.stdout.contains("[4464 more bytes were not kept"),
+            "{}",
+            &output.stdout[65_000..]
+        );
         assert!(output.stdout_truncated);
     }
 

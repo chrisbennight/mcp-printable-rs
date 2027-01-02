@@ -108,7 +108,7 @@ pub(super) fn read(
     if let Some(name) = names.get("metadata/project_settings.config") {
         let bytes = model_entry(archive, name, remaining, continue_work)?;
         let settings: BTreeMap<String, Value> = serde_json::from_slice(&bytes)
-            .map_err(|_| invalid("unreadable native project settings"))?;
+            .map_err(|error| invalid(&format!("unreadable native project settings: {error}")))?;
         native.project_settings = settings
             .into_iter()
             .filter(|(key, _)| PROJECT_SETTINGS.contains(&key.as_str()))

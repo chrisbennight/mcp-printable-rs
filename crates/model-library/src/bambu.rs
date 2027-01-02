@@ -6,10 +6,7 @@
 //! Bambu Lab's website host. When that host refuses this client, Bambu Lab is
 //! asked to email a code instead, which the API host accepts.
 
-use std::{
-    fmt,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use data_encoding::{BASE32_NOPAD, BASE64URL_NOPAD};
 use hmac::{Hmac, KeyInit, Mac};
@@ -33,7 +30,7 @@ const AUTHENTICATOR_PERIOD_SECONDS: u64 = 30;
 const MINIMUM_SECRET_BYTES: usize = 10;
 const MAXIMUM_EMAIL_CHARACTERS: usize = 254;
 
-/// A Bambu Lab account password. Debug output is always redacted.
+/// A Bambu Lab account password.
 #[derive(Clone)]
 pub struct Password(Zeroizing<String>);
 
@@ -46,20 +43,16 @@ impl Password {
     pub fn new(value: String) -> Result<Self, LibraryError> {
         let value = Zeroizing::new(value);
         if value.is_empty() || value.chars().any(char::is_control) {
-            return Err(LibraryError::InvalidConfiguration("Bambu Lab password"));
+            return Err(LibraryError::InvalidConfiguration(
+                "Bambu Lab password".into(),
+            ));
         }
         Ok(Self(value))
     }
 }
 
-impl fmt::Debug for Password {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("Password([REDACTED])")
-    }
-}
-
 /// The email address and password of a Bambu Lab account.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct BambuAccount {
     email: String,
     password: Password,
@@ -82,7 +75,7 @@ impl BambuAccount {
                 .any(|character| character.is_whitespace() || character.is_control());
         if !valid {
             return Err(LibraryError::InvalidConfiguration(
-                "Bambu Lab account email address",
+                "Bambu Lab account email address".into(),
             ));
         }
         Ok(Self { email, password })
@@ -94,8 +87,7 @@ impl BambuAccount {
 }
 
 /// The shared secret behind an authenticator app's codes: the base32 text a
-/// site shows beside the QR code when two-factor sign-in is set up. Debug
-/// output is always redacted.
+/// site shows beside the QR code when two-factor sign-in is set up.
 #[derive(Clone)]
 pub struct AuthenticatorSecret(Zeroizing<Vec<u8>>);
 
@@ -113,7 +105,7 @@ impl AuthenticatorSecret {
                 .map(|character| character.to_ascii_uppercase())
                 .collect::<String>(),
         );
-        let invalid = LibraryError::InvalidConfiguration("authenticator secret");
+        let invalid = LibraryError::InvalidConfiguration("authenticator secret".into());
         let decoded = Zeroizing::new(
             BASE32_NOPAD
                 .decode(normalized.as_bytes())
@@ -149,12 +141,6 @@ impl AuthenticatorSecret {
     }
 }
 
-impl fmt::Debug for AuthenticatorSecret {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("AuthenticatorSecret([REDACTED])")
-    }
-}
-
 /// Where the code for a sign-in's second step comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -165,7 +151,7 @@ pub enum CodeSource {
     Authenticator,
 }
 
-/// A sign-in waiting for a code. Debug output is always redacted.
+/// A sign-in waiting for a code.
 #[derive(Clone)]
 pub struct Challenge {
     source: CodeSource,
@@ -185,17 +171,8 @@ impl Challenge {
     }
 }
 
-impl fmt::Debug for Challenge {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Challenge")
-            .field("source", &self.source)
-            .finish_non_exhaustive()
-    }
-}
-
 /// A signed-in MakerWorld session.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Session {
     pub token: Token,
     /// When the token expires, in Unix seconds, when Bambu Lab says.
@@ -214,7 +191,6 @@ impl Session {
 }
 
 /// The result of one sign-in step.
-#[derive(Debug)]
 pub enum SignIn {
     Complete(Session),
     CodeRequired(Challenge),
@@ -559,16 +535,13 @@ mod tests {
         );
         assert!(AuthenticatorSecret::new("GEZDGNBV").is_err());
         assert!(AuthenticatorSecret::new("not base32!").is_err());
-        let secret = AuthenticatorSecret::new(spaced).unwrap();
-        assert_eq!(format!("{secret:?}"), "AuthenticatorSecret([REDACTED])");
     }
 
     #[test]
-    fn accounts_need_an_email_address_and_never_show_the_password() {
+    fn accounts_need_an_email_address() {
         let password = || Password::new("SENTINEL pass".into()).unwrap();
         let account = BambuAccount::new(" maker@example.com ".into(), password()).unwrap();
         assert_eq!(account.email(), "maker@example.com");
-        assert!(!format!("{account:?}").contains("SENTINEL"));
         for email in ["+15551234567", "maker@", "@example.com", "a b@example.com"] {
             assert!(
                 BambuAccount::new(email.into(), password()).is_err(),

@@ -4,7 +4,6 @@
 //! from `std::env` ([`Settings::from_lookup`]) so the settings table can be
 //! tested without racing the process-global environment.
 
-use std::fmt;
 use std::io::Read;
 use std::path::PathBuf;
 
@@ -24,7 +23,7 @@ const DEFAULT_GEOMETRY_WORKER_MEMORY_MIB: u64 = 1024;
 const DEFAULT_ALLOWED_HOSTS: &[&str] = &["localhost", "127.0.0.1", "::1"];
 const MCP_BEARER_BYTES: usize = 64;
 
-/// The shared MCP client bearer. Debug output is always redacted.
+/// The shared MCP client bearer.
 #[derive(Clone)]
 pub struct BearerSecret(String);
 
@@ -47,14 +46,8 @@ impl BearerSecret {
     }
 }
 
-impl fmt::Debug for BearerSecret {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("BearerSecret([REDACTED])")
-    }
-}
-
 /// Validated server settings.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Settings {
     pub http_host: String,
     pub http_port: u16,
@@ -166,8 +159,8 @@ pub enum SettingsError {
     AllowedOriginsInvalid,
     #[error("configure only one of PRINTABLE_MCP_BEARER and PRINTABLE_MCP_BEARER_FILE")]
     McpBearerConflict,
-    #[error("PRINTABLE_MCP_BEARER_FILE could not be read")]
-    McpBearerFileUnreadable,
+    #[error("PRINTABLE_MCP_BEARER_FILE could not be read: {0}")]
+    McpBearerFileUnreadable(String),
     #[error(
         "PRINTABLE_DOWNLOAD_BASE_URL must be HTTPS (or loopback HTTP), end with /, and contain no credentials, query, or fragment"
     )]
@@ -187,7 +180,7 @@ pub enum SettingsError {
     #[error("{0} exceeds the platform address-space range")]
     GeometryWorkerMemoryOutOfRange(&'static str),
     #[error("{0}")]
-    ReconInvalid(String),
+    Invalid(String),
 }
 
 impl Settings {
@@ -259,8 +252,7 @@ impl Settings {
             printers: crate::printers::configure(&get)?,
             library: crate::library::configure(&get)?,
             flame: crate::flame::configure(&get),
-            recon: crate::recon::ReconClient::configure(&get)
-                .map_err(SettingsError::ReconInvalid)?,
+            recon: crate::recon::ReconClient::configure(&get).map_err(SettingsError::Invalid)?,
             project_index: crate::projects::index::configure(&get)?,
             scad_concurrency: positive(
                 &get,
@@ -301,10 +293,10 @@ impl Settings {
 fn read_bearer_file(path: &str) -> Result<String, SettingsError> {
     let mut value = String::new();
     std::fs::File::open(path)
-        .map_err(|_| SettingsError::McpBearerFileUnreadable)?
+        .map_err(|error| SettingsError::McpBearerFileUnreadable(error.to_string()))?
         .take((MCP_BEARER_BYTES + 3) as u64)
         .read_to_string(&mut value)
-        .map_err(|_| SettingsError::McpBearerFileUnreadable)?;
+        .map_err(|error| SettingsError::McpBearerFileUnreadable(error.to_string()))?;
     if value.len() > MCP_BEARER_BYTES + 2 {
         return Err(SettingsError::McpBearerInvalid);
     }
@@ -317,7 +309,11 @@ pub(crate) fn download_base_url(
     let Some(raw) = raw else {
         return Ok(None);
     };
-    let url = reqwest::Url::parse(&raw).map_err(|_| SettingsError::DownloadBaseInvalid)?;
+    let url = reqwest::Url::parse(&raw).map_err(|error| {
+        SettingsError::Invalid(format!(
+            "PRINTABLE_DOWNLOAD_BASE_URL is not an address: {error}"
+        ))
+    })?;
     let host = url.host_str().ok_or(SettingsError::DownloadBaseInvalid)?;
     let loopback = host == "localhost"
         || host
@@ -349,8 +345,11 @@ fn allowed_origins(raw: Option<String>) -> Result<Vec<String>, SettingsError> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(|value| {
-            let url =
-                reqwest::Url::parse(value).map_err(|_| SettingsError::AllowedOriginsInvalid)?;
+            let url = reqwest::Url::parse(value).map_err(|error| {
+                SettingsError::Invalid(format!(
+                    "PRINTABLE_ALLOWED_ORIGINS has an invalid address: {error}"
+                ))
+            })?;
             if !matches!(url.scheme(), "http" | "https")
                 || url.host_str().is_none_or(|host| host.contains('*'))
                 || url.origin().ascii_serialization() != value
@@ -589,26 +588,27 @@ mod tests {
         assert_eq!(s.allowed_hosts, vec!["localhost", "127.0.0.1", "::1"]);
         assert!(s.allowed_origins.is_empty());
         assert!(s.web.is_none());
-        assert!(format!("{s:?}").contains("BearerSecret([REDACTED])"));
-        assert!(!format!("{s:?}").contains("0123456789abcdef"));
     }
 
     #[test]
     fn mcp_bearer_is_required_and_strictly_lowercase_hex() {
         assert_eq!(
-            Settings::from_lookup(|_| None).unwrap_err(),
+            Settings::from_lookup(|_| None).err().unwrap(),
             SettingsError::McpBearerMissing
         );
         assert_eq!(
-            Settings::from_lookup(lookup(&[("PRINTABLE_MCP_BEARER", "")])).unwrap_err(),
+            Settings::from_lookup(lookup(&[("PRINTABLE_MCP_BEARER", "")]))
+                .err()
+                .unwrap(),
             SettingsError::McpBearerMissing
         );
         for invalid in [
             "abc",
             "G123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         ] {
-            let error =
-                Settings::from_lookup(lookup(&[("PRINTABLE_MCP_BEARER", invalid)])).unwrap_err();
+            let error = Settings::from_lookup(lookup(&[("PRINTABLE_MCP_BEARER", invalid)]))
+                .err()
+                .unwrap();
             assert_eq!(error, SettingsError::McpBearerInvalid);
         }
 
@@ -661,23 +661,26 @@ mod tests {
         let get = |key: &str| (key == "PRINTABLE_MCP_BEARER_FILE").then(|| path.to_owned());
         let settings = Settings::from_sources(get, read_bearer_file).unwrap();
         assert!(settings.mcp_bearer.matches(&"a".repeat(MCP_BEARER_BYTES)));
-        assert!(!format!("{settings:?}").contains(&"a".repeat(MCP_BEARER_BYTES)));
         assert_eq!(
             Settings::from_sources(lookup(&[("PRINTABLE_MCP_BEARER_FILE", path)]), |_| panic!(
                 "must not read conflicting source"
             ))
-            .unwrap_err(),
+            .err()
+            .unwrap(),
             SettingsError::McpBearerConflict
         );
         std::fs::write(path, "a".repeat(1024)).unwrap();
         assert_eq!(
-            Settings::from_sources(get, read_bearer_file).unwrap_err(),
+            Settings::from_sources(get, read_bearer_file).err().unwrap(),
             SettingsError::McpBearerInvalid
         );
         std::fs::remove_file(path).unwrap();
-        assert_eq!(
-            Settings::from_sources(get, read_bearer_file).unwrap_err(),
-            SettingsError::McpBearerFileUnreadable
+        assert!(
+            Settings::from_sources(get, read_bearer_file)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("No such file")
         );
     }
 
@@ -704,7 +707,8 @@ mod tests {
             "https://*.example.com/",
         ] {
             let error = Settings::from_lookup(lookup(&[("PRINTABLE_DOWNLOAD_BASE_URL", value)]))
-                .unwrap_err();
+                .err()
+                .unwrap();
             assert_eq!(error, SettingsError::DownloadBaseInvalid);
             assert!(!error.to_string().contains(value));
         }
@@ -712,14 +716,18 @@ mod tests {
 
     #[test]
     fn http_port_non_integer_reports_the_integer_error() {
-        let err = Settings::from_lookup(lookup(&[("PRINTABLE_HTTP_PORT", "abc")])).unwrap_err();
+        let err = Settings::from_lookup(lookup(&[("PRINTABLE_HTTP_PORT", "abc")]))
+            .err()
+            .unwrap();
         assert_eq!(err, SettingsError::PortNotInteger("PRINTABLE_HTTP_PORT"));
         assert_eq!(err.to_string(), "PRINTABLE_HTTP_PORT must be an integer");
     }
 
     #[test]
     fn http_port_empty_is_an_integer_error_not_a_default() {
-        let err = Settings::from_lookup(lookup(&[("PRINTABLE_HTTP_PORT", "")])).unwrap_err();
+        let err = Settings::from_lookup(lookup(&[("PRINTABLE_HTTP_PORT", "")]))
+            .err()
+            .unwrap();
         assert_eq!(err, SettingsError::PortNotInteger("PRINTABLE_HTTP_PORT"));
     }
 
@@ -728,7 +736,9 @@ mod tests {
         // The last is a valid integer literal too large for i64: still numeric,
         // so out-of-range, not a syntax error.
         for raw in ["0", "70000", "-1", "99999999999999999999999"] {
-            let err = Settings::from_lookup(lookup(&[("PRINTABLE_HTTP_PORT", raw)])).unwrap_err();
+            let err = Settings::from_lookup(lookup(&[("PRINTABLE_HTTP_PORT", raw)]))
+                .err()
+                .unwrap();
             assert_eq!(
                 err,
                 SettingsError::PortOutOfRange("PRINTABLE_HTTP_PORT"),
@@ -743,9 +753,13 @@ mod tests {
 
     #[test]
     fn blender_port_errors_name_the_blender_var() {
-        let err = Settings::from_lookup(lookup(&[("BLENDER_PORT", "nope")])).unwrap_err();
+        let err = Settings::from_lookup(lookup(&[("BLENDER_PORT", "nope")]))
+            .err()
+            .unwrap();
         assert_eq!(err.to_string(), "BLENDER_PORT must be an integer");
-        let err = Settings::from_lookup(lookup(&[("BLENDER_PORT", "99999")])).unwrap_err();
+        let err = Settings::from_lookup(lookup(&[("BLENDER_PORT", "99999")]))
+            .err()
+            .unwrap();
         assert_eq!(err.to_string(), "BLENDER_PORT must be between 1 and 65535");
     }
 
@@ -755,7 +769,8 @@ mod tests {
             "PRINTABLE_BLENDER_WORKSPACE_ROOT",
             "/data/blender",
         )]))
-        .unwrap_err();
+        .err()
+        .unwrap();
         assert_eq!(err, SettingsError::BlenderWorkspaceRequiresWorkspace);
         assert_eq!(
             err.to_string(),
@@ -772,7 +787,7 @@ mod tests {
             ("PRINTABLE_WEB_USERS", "alice"),
         ];
         assert_eq!(
-            Settings::from_lookup(lookup(&web)).unwrap_err(),
+            Settings::from_lookup(lookup(&web)).err().unwrap(),
             SettingsError::WebRequiresWorkspace
         );
         let mut with_workspace = web.to_vec();
@@ -859,10 +874,13 @@ mod tests {
             "https://app.example.com#fragment",
             "file:///tmp/page",
         ] {
-            let error =
-                Settings::from_lookup(lookup(&[("PRINTABLE_ALLOWED_ORIGINS", value)])).unwrap_err();
-            assert_eq!(error, SettingsError::AllowedOriginsInvalid);
-            assert!(!error.to_string().contains(value));
+            let error = Settings::from_lookup(lookup(&[("PRINTABLE_ALLOWED_ORIGINS", value)]))
+                .err()
+                .unwrap();
+            assert!(
+                error.to_string().contains("PRINTABLE_ALLOWED_ORIGINS"),
+                "{value}: {error}"
+            );
         }
     }
 
@@ -874,8 +892,9 @@ mod tests {
                 .scad_concurrency,
             4
         );
-        let err =
-            Settings::from_lookup(lookup(&[("PRINTABLE_SCAD_CONCURRENCY", "0")])).unwrap_err();
+        let err = Settings::from_lookup(lookup(&[("PRINTABLE_SCAD_CONCURRENCY", "0")]))
+            .err()
+            .unwrap();
         assert_eq!(
             err,
             SettingsError::NotPositive("PRINTABLE_SCAD_CONCURRENCY")
@@ -893,7 +912,8 @@ mod tests {
         for invalid in ["0", "1001", "-1", "nope"] {
             let error =
                 Settings::from_lookup(lookup(&[("PRINTABLE_RENDER_JOB_QUEUE_DEPTH", invalid)]))
-                    .unwrap_err();
+                    .err()
+                    .unwrap();
             assert_eq!(
                 error,
                 SettingsError::RenderJobQueueDepthOutOfRange("PRINTABLE_RENDER_JOB_QUEUE_DEPTH")
@@ -912,7 +932,8 @@ mod tests {
         for invalid in ["0", "-1", "nope"] {
             let error =
                 Settings::from_lookup(lookup(&[("PRINTABLE_GEOMETRY_WORKER_MEMORY_MIB", invalid)]))
-                    .unwrap_err();
+                    .err()
+                    .unwrap();
             assert_eq!(
                 error,
                 SettingsError::GeometryWorkerMemoryNotPositive(
@@ -924,7 +945,8 @@ mod tests {
             "PRINTABLE_GEOMETRY_WORKER_MEMORY_MIB",
             "18446744073709551615",
         )]))
-        .unwrap_err();
+        .err()
+        .unwrap();
         assert_eq!(
             error,
             SettingsError::GeometryWorkerMemoryOutOfRange("PRINTABLE_GEOMETRY_WORKER_MEMORY_MIB")

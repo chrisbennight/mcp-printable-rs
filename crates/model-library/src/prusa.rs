@@ -9,7 +9,6 @@
 
 use std::{
     collections::BTreeMap,
-    fmt,
     fmt::Write as _,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -41,7 +40,7 @@ const OAUTH_SCOPE: &str = "basic_info";
 const WEBAUTHN_FLAGS: u8 = 0x1D;
 
 /// A validated discoverable P-256 ECDSA WebAuthn passkey for `account.prusa3d.com`.
-/// Debug output is always redacted and the private key bytes are zeroized on drop.
+/// The private key bytes are zeroized on drop.
 #[derive(Clone)]
 pub struct PrusaPasskey {
     credential_id: Vec<u8>,
@@ -50,17 +49,6 @@ pub struct PrusaPasskey {
     rp_id: String,
     counter: u32,
     fingerprint: String,
-}
-
-impl fmt::Debug for PrusaPasskey {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("PrusaPasskey")
-            .field("rp_id", &self.rp_id)
-            .field("fingerprint", &self.fingerprint)
-            .field("private_key", &"[REDACTED]")
-            .finish()
-    }
 }
 
 #[derive(Deserialize)]
@@ -114,7 +102,7 @@ impl PrusaPasskey {
     /// P-256 ECDSA credential for `account.prusa3d.com` is found or the PKCS#8
     /// private key cannot be loaded.
     pub fn parse(input: &str) -> Result<Self, LibraryError> {
-        let invalid = || LibraryError::InvalidConfiguration("Prusa passkey");
+        let invalid = || LibraryError::InvalidConfiguration("Prusa passkey".into());
         let trimmed = input.trim();
         if trimmed.is_empty() {
             return Err(invalid());
@@ -192,8 +180,9 @@ impl PrusaPasskey {
             "origin": origin,
             "crossOrigin": false,
         });
-        let client_data_bytes = serde_json::to_vec(&client_data)
-            .map_err(|_| LibraryError::InvalidConfiguration("Prusa passkey"))?;
+        let client_data_bytes = serde_json::to_vec(&client_data).map_err(|error| {
+            LibraryError::InvalidConfiguration(format!("Prusa passkey: {error}"))
+        })?;
 
         let rp_id_hash = Sha256::digest(self.rp_id.as_bytes());
         let mut auth_data = Vec::with_capacity(32 + 1 + 4);
@@ -209,10 +198,12 @@ impl PrusaPasskey {
         let rng = SystemRandom::new();
         let key_pair =
             EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &self.private_key_der, &rng)
-                .map_err(|_| LibraryError::InvalidConfiguration("Prusa passkey"))?;
-        let signature = key_pair
-            .sign(&rng, &signed_payload)
-            .map_err(|_| LibraryError::InvalidConfiguration("Prusa passkey"))?;
+                .map_err(|error| {
+                    LibraryError::InvalidConfiguration(format!("Prusa passkey: {error}"))
+                })?;
+        let signature = key_pair.sign(&rng, &signed_payload).map_err(|error| {
+            LibraryError::InvalidConfiguration(format!("Prusa passkey: {error}"))
+        })?;
 
         let cred_id_b64 = BASE64URL_NOPAD.encode(&self.credential_id);
         Ok(json!({
@@ -250,17 +241,6 @@ impl PrusaSession {
             refresh_token: None,
             expires_at_unix,
         }
-    }
-}
-
-impl fmt::Debug for PrusaSession {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("PrusaSession")
-            .field("token", &self.token)
-            .field("has_refresh_token", &self.refresh_token.is_some())
-            .field("expires_at_unix", &self.expires_at_unix)
-            .finish()
     }
 }
 
@@ -307,9 +287,9 @@ impl Client {
         let origin = base.origin().ascii_serialization();
         let mut cookies = BTreeMap::new();
 
-        let mut authorize_url = base
-            .join("o/authorize/")
-            .map_err(|_| LibraryError::InvalidConfiguration("Prusa account origin"))?;
+        let mut authorize_url = base.join("o/authorize/").map_err(|error| {
+            LibraryError::InvalidConfiguration(format!("Prusa account origin: {error}"))
+        })?;
         authorize_url
             .query_pairs_mut()
             .append_pair("client_id", OAUTH_CLIENT_ID)
@@ -349,9 +329,9 @@ impl Client {
         });
 
         // Request a WebAuthn challenge.
-        let options_url = base
-            .join("login/passkey/options/")
-            .map_err(|_| LibraryError::InvalidConfiguration("Prusa account origin"))?;
+        let options_url = base.join("login/passkey/options/").map_err(|error| {
+            LibraryError::InvalidConfiguration(format!("Prusa account origin: {error}"))
+        })?;
         let mut options_req = self
             .api_post(options_url, &json!({"mediation": "optional"}))
             .header("X-CSRFToken", csrf_token.as_str())
@@ -380,9 +360,9 @@ impl Client {
 
         // Sign the WebAuthn assertion and submit it.
         let credential = passkey.sign_assertion(&options.challenge, &origin)?;
-        let verify_url = base
-            .join("login/passkey/verify/")
-            .map_err(|_| LibraryError::InvalidConfiguration("Prusa account origin"))?;
+        let verify_url = base.join("login/passkey/verify/").map_err(|error| {
+            LibraryError::InvalidConfiguration(format!("Prusa account origin: {error}"))
+        })?;
         let verify_body = json!({
             "credential": credential,
             "next": data_next,
@@ -436,9 +416,9 @@ impl Client {
         let code = self.capture_oauth_code(next_url, &mut cookies).await?;
 
         // Exchange the authorization code for an access token and refresh token.
-        let token_url = base
-            .join("o/token/")
-            .map_err(|_| LibraryError::InvalidConfiguration("Prusa account origin"))?;
+        let token_url = base.join("o/token/").map_err(|error| {
+            LibraryError::InvalidConfiguration(format!("Prusa account origin: {error}"))
+        })?;
         let form = [
             ("grant_type", "authorization_code"),
             ("client_id", OAUTH_CLIENT_ID),
@@ -464,7 +444,9 @@ impl Client {
             .endpoints
             .prusa_account
             .join("o/token/")
-            .map_err(|_| LibraryError::InvalidConfiguration("Prusa account origin"))?;
+            .map_err(|error| {
+                LibraryError::InvalidConfiguration(format!("Prusa account origin: {error}"))
+            })?;
         let form = [
             ("grant_type", "refresh_token"),
             ("client_id", OAUTH_CLIENT_ID),
@@ -484,7 +466,10 @@ impl Client {
         let allowed_origin = self.endpoints.prusa_account.origin();
         for _ in 0..=MAXIMUM_REDIRECTS {
             if url.origin() != allowed_origin {
-                return Err(LibraryError::DisallowedHost { site: SITE });
+                return Err(LibraryError::DisallowedHost {
+                    site: SITE,
+                    url: url.into(),
+                });
             }
             let mut req = self.api_get(url.clone());
             if let Some(cookie_header) = format_cookies(cookies) {
@@ -532,7 +517,10 @@ impl Client {
         let allowed_origin = self.endpoints.prusa_account.origin();
         for _ in 0..=MAXIMUM_REDIRECTS {
             if url.origin() != allowed_origin {
-                return Err(LibraryError::DisallowedHost { site: SITE });
+                return Err(LibraryError::DisallowedHost {
+                    site: SITE,
+                    url: url.into(),
+                });
             }
             let mut req = self.api_get(url.clone());
             if let Some(cookie_header) = format_cookies(cookies) {
@@ -661,16 +649,16 @@ fn parse_token_exchange(
         &exchange.body,
         "Prusa Account token endpoint",
     )?;
-    let token = Token::new(parsed.access_token).map_err(|_| LibraryError::UnexpectedReply {
+    let token = Token::new(parsed.access_token).map_err(|error| LibraryError::UnexpectedReply {
         site: SITE,
-        detail: "Prusa Account returned an unusable access token".into(),
+        detail: format!("Prusa Account returned an unusable access token: {error}"),
     })?;
     let refresh_token = match parsed.refresh_token {
         Some(value) if !value.is_empty() => {
             Some(
-                Token::new(value).map_err(|_| LibraryError::UnexpectedReply {
+                Token::new(value).map_err(|error| LibraryError::UnexpectedReply {
                     site: SITE,
-                    detail: "Prusa Account returned an unusable refresh token".into(),
+                    detail: format!("Prusa Account returned an unusable refresh token: {error}"),
                 })?,
             )
         }
@@ -726,9 +714,9 @@ fn sign_in_refusal(exchange: &Exchange, summary: &str) -> LibraryError {
 
 fn pkce_pair() -> Result<(Zeroizing<String>, String), LibraryError> {
     let mut bytes = Zeroizing::new([0u8; 48]);
-    SystemRandom::new()
-        .fill(&mut *bytes)
-        .map_err(|_| LibraryError::InvalidConfiguration("random generator"))?;
+    SystemRandom::new().fill(&mut *bytes).map_err(|error| {
+        LibraryError::InvalidConfiguration(format!("random generator: {error}"))
+    })?;
     let verifier = Zeroizing::new(BASE64URL_NOPAD.encode(&*bytes));
     let challenge = BASE64URL_NOPAD.encode(&Sha256::digest(verifier.as_bytes()));
     Ok((verifier, challenge))
@@ -908,7 +896,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_bitwarden_passkey_formats_and_redacts_debug() {
+    fn parses_bitwarden_passkey_formats() {
         let (pkcs8, pubkey) = test_pkcs8_and_pubkey();
         let key_b64 = BASE64URL_NOPAD.encode(&pkcs8);
         let cred_uuid = "11223344-5566-7788-99aa-bbccddeeff00";
@@ -929,8 +917,6 @@ mod tests {
             ]"#
         );
         let passkey = PrusaPasskey::parse(&fragment).expect("fragment should parse");
-        assert!(!format!("{passkey:?}").contains(&key_b64));
-        assert!(!format!("{passkey:?}").contains(cred_uuid));
 
         // Verify the generated WebAuthn signature with the corresponding public key.
         let assertion = passkey

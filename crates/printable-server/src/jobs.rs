@@ -38,7 +38,6 @@ const INDEX_PATH: &str = ".printable/jobs/index.json";
 const ISOLATION_PATH: &str = ".printable/render-isolation.json";
 const JOB_SCHEMA_VERSION: u8 = 3;
 const MAX_JOB_HISTORY: usize = 1000;
-const MAX_ENCODER_DIAGNOSTIC_BYTES: usize = 64 * 1024;
 const MAX_ENCODER_PROGRESS_BYTES: usize = 64 * 1024;
 const DEFAULT_SOURCE_BYTES: u64 = 1024 * 1024 * 1024;
 #[cfg(test)]
@@ -798,7 +797,7 @@ impl JobRegistry {
         for path in [&input, &output] {
             if let Err(error) = self.inner.workspace.remove_reserved_artifact(path) {
                 tracing::warn!(
-                    code = error.code(),
+                    code = error.code(), error = %error,
                     "could not remove project picture staging file"
                 );
             }
@@ -961,7 +960,7 @@ impl JobRegistry {
         .await;
         if let Err(error) = self.inner.workspace.remove_reserved_artifact(&input) {
             tracing::warn!(
-                code = error.code(),
+                code = error.code(), error = %error,
                 "could not remove comparison staging file"
             );
         }
@@ -2435,10 +2434,10 @@ async fn run_blender_frames(
             )
             .await
             .map_err(tool_failure)?;
-            u64::try_from(bytes.len()).map_err(|_| {
+            u64::try_from(bytes.len()).map_err(|error| {
                 RunFailure::new(
                     "blender_protocol",
-                    "verified product frame size could not be represented",
+                    format!("verified product frame size could not be represented: {error}"),
                 )
             })?
         } else {
@@ -2732,8 +2731,14 @@ fn validate_mechanical_analysis_report(
         message: "assembly geometry worker returned a mismatched rotational certificate"
             .to_string(),
     };
-    let complete =
-        serde_json::from_value::<AssemblyReport>(report.clone()).map_err(|_| invalid())?;
+    let complete = serde_json::from_value::<AssemblyReport>(report.clone()).map_err(|error| {
+        ToolError::GeometryWorker {
+            code: "geometry_worker_protocol",
+            message: format!(
+                "assembly geometry worker returned a mismatched rotational certificate: {error}"
+            ),
+        }
+    })?;
     if !mechanical_report_is_internally_consistent(&complete) {
         return Err(invalid());
     }
@@ -2966,10 +2971,10 @@ fn validate_mechanical_prepare_response(
     frame_end: i32,
 ) -> Result<RotationalMotion, RunFailure> {
     let response =
-        serde_json::from_value::<MechanicalPrepareResponse>(response.clone()).map_err(|_| {
+        serde_json::from_value::<MechanicalPrepareResponse>(response.clone()).map_err(|error| {
             RunFailure::new(
                 "blender_protocol",
-                "Blender mechanical preparation response was malformed",
+                format!("Blender mechanical preparation response was malformed: {error}"),
             )
         })?;
     let authored = RotationalMotion {
@@ -3081,10 +3086,10 @@ fn render_params(
         value["samples"] = json!(samples);
     }
     if let Some(presentation) = &record.spec.presentation {
-        value["presentation"] = serde_json::to_value(presentation).map_err(|_| {
+        value["presentation"] = serde_json::to_value(presentation).map_err(|error| {
             RunFailure::new(
                 "invalid_job_metadata",
-                "persisted product presentation could not be serialized",
+                format!("persisted product presentation could not be serialized: {error}"),
             )
         })?;
         if matches!(record.kind, RenderJobKind::Still | RenderJobKind::Turntable) {
@@ -3095,10 +3100,10 @@ fn render_params(
                     "static product presentation omitted its stable framing bounds",
                 )
             })?;
-            value["framing_bounds"] = serde_json::to_value(bounds).map_err(|_| {
+            value["framing_bounds"] = serde_json::to_value(bounds).map_err(|error| {
                 RunFailure::new(
                     "invalid_job_metadata",
-                    "persisted presentation bounds could not be serialized",
+                    format!("persisted presentation bounds could not be serialized: {error}"),
                 )
             })?;
         }
@@ -3125,10 +3130,10 @@ fn render_params(
                         "animation presentation omitted its stable framing bounds",
                     )
                 })?;
-                value["framing_bounds"] = serde_json::to_value(bounds).map_err(|_| {
+                value["framing_bounds"] = serde_json::to_value(bounds).map_err(|error| {
                     RunFailure::new(
                         "invalid_job_metadata",
-                        "persisted presentation bounds could not be serialized",
+                        format!("persisted presentation bounds could not be serialized: {error}"),
                     )
                 })?;
             }
@@ -3143,10 +3148,10 @@ fn render_params(
                         "mechanical presentation omitted its certified rotation envelope",
                     )
                 })?;
-                value["framing_bounds"] = serde_json::to_value(bounds).map_err(|_| {
+                value["framing_bounds"] = serde_json::to_value(bounds).map_err(|error| {
                     RunFailure::new(
                         "invalid_job_metadata",
-                        "persisted presentation bounds could not be serialized",
+                        format!("persisted presentation bounds could not be serialized: {error}"),
                     )
                 })?;
             }
@@ -3432,7 +3437,7 @@ async fn encode_video(
         .stderr
         .take()
         .ok_or_else(|| RunFailure::new("encoder_io", "FFmpeg diagnostic pipe was unavailable"))?;
-    let diagnostics = tokio::spawn(read_bounded(stderr, MAX_ENCODER_DIAGNOSTIC_BYTES));
+    let diagnostics = tokio::spawn(read_diagnostics(stderr));
     let timeout = tokio::time::sleep_until(deadline);
     tokio::pin!(timeout);
     let outcome = tokio::select! {
@@ -3576,7 +3581,7 @@ async fn validate_decodable_video(
         )
     })?;
     let progress = tokio::spawn(read_tail_bounded(stdout, MAX_ENCODER_PROGRESS_BYTES));
-    let diagnostics = tokio::spawn(read_bounded(stderr, MAX_ENCODER_DIAGNOSTIC_BYTES));
+    let diagnostics = tokio::spawn(read_diagnostics(stderr));
     let timeout = tokio::time::sleep_until(deadline);
     tokio::pin!(timeout);
     let outcome = tokio::select! {
@@ -3827,20 +3832,10 @@ fn validate_mp4(path: &std::path::Path, max_bytes: u64) -> Result<(), RunFailure
     Ok(())
 }
 
-async fn read_bounded(
-    mut stream: impl tokio::io::AsyncRead + Unpin,
-    limit: usize,
-) -> std::io::Result<Vec<u8>> {
-    let mut retained = Vec::new();
-    let mut buffer = [0u8; 8192];
-    loop {
-        let read = stream.read(&mut buffer).await?;
-        if read == 0 {
-            return Ok(retained);
-        }
-        let remaining = limit.saturating_sub(retained.len());
-        retained.extend_from_slice(&buffer[..read.min(remaining)]);
-    }
+async fn read_diagnostics(stream: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
+    let mut output = Vec::new();
+    crate::limits::read_tool_log(stream, &mut output).await?;
+    Ok(output)
 }
 
 async fn read_tail_bounded(
@@ -4120,8 +4115,13 @@ fn validate_presentation_bounds(value: Option<&Value>) -> Result<PresentationBou
             "Blender presentation bounds were malformed",
         )
     };
-    let bounds: PresentationBounds =
-        serde_json::from_value(value.cloned().ok_or_else(invalid)?).map_err(|_| invalid())?;
+    let bounds: PresentationBounds = serde_json::from_value(value.cloned().ok_or_else(invalid)?)
+        .map_err(|error| {
+            RunFailure::new(
+                "blender_protocol",
+                format!("Blender presentation bounds were malformed: {error}"),
+            )
+        })?;
     if !presentation_bounds_are_valid(&bounds) {
         return Err(invalid());
     }
@@ -4180,12 +4180,28 @@ fn mechanical_presentation_bounds(
             .get(name)
             .and_then(|part| part.get("bounds"))
             .ok_or_else(malformed)?;
-        let minimum: [f64; 3] =
-            serde_json::from_value(bounds.get("minimum_mm").cloned().ok_or_else(malformed)?)
-                .map_err(|_| malformed())?;
-        let maximum: [f64; 3] =
-            serde_json::from_value(bounds.get("maximum_mm").cloned().ok_or_else(malformed)?)
-                .map_err(|_| malformed())?;
+        let minimum: [f64; 3] = serde_json::from_value(
+            bounds.get("minimum_mm").cloned().ok_or_else(malformed)?,
+        )
+        .map_err(|error| {
+            RunFailure::new(
+                "geometry_protocol",
+                format!(
+                    "mechanical analysis omitted bounds needed for presentation framing: {error}"
+                ),
+            )
+        })?;
+        let maximum: [f64; 3] = serde_json::from_value(
+            bounds.get("maximum_mm").cloned().ok_or_else(malformed)?,
+        )
+        .map_err(|error| {
+            RunFailure::new(
+                "geometry_protocol",
+                format!(
+                    "mechanical analysis omitted bounds needed for presentation framing: {error}"
+                ),
+            )
+        })?;
         if minimum
             .iter()
             .chain(maximum.iter())
@@ -4239,10 +4255,10 @@ fn runtime_duration(value: f64, name: &str) -> Result<Duration, RunFailure> {
             format!("persisted {name} is not positive and runtime-representable"),
         ));
     }
-    Duration::try_from_secs_f64(value).map_err(|_| {
+    Duration::try_from_secs_f64(value).map_err(|error| {
         RunFailure::new(
             "invalid_job_metadata",
-            format!("persisted {name} is not positive and runtime-representable"),
+            format!("persisted {name} is not positive and runtime-representable: {error}"),
         )
     })
 }
@@ -4347,18 +4363,21 @@ fn recover_state(
         Err(error) => {
             tracing::error!(%error, "failed to read durable render job index");
             integrity.issues.push(format!(
-                "durable render job index is unreadable ({})",
+                "durable render job index is unreadable ({}): {error}",
                 error.code()
             ));
             return (state, Vec::new(), integrity);
         }
     };
-    let Ok(index) = index else {
-        tracing::error!("durable render job index is invalid JSON");
-        integrity
-            .issues
-            .push("durable render job index is invalid JSON".to_string());
-        return (state, Vec::new(), integrity);
+    let index = match index {
+        Ok(index) => index,
+        Err(error) => {
+            tracing::error!(%error, "durable render job index is invalid JSON");
+            integrity
+                .issues
+                .push(format!("durable render job index is invalid JSON: {error}"));
+            return (state, Vec::new(), integrity);
+        }
     };
     if !matches!(index.schema_version, 2 | JOB_SCHEMA_VERSION) {
         tracing::error!(
@@ -4395,18 +4414,21 @@ fn recover_state(
             Err(error) => {
                 tracing::error!(job_id, %error, "durable render job metadata is unavailable");
                 integrity.issues.push(format!(
-                    "durable render job {job_id} metadata is unavailable ({})",
+                    "durable render job {job_id} metadata is unavailable ({}): {error}",
                     error.code()
                 ));
                 continue;
             }
         };
-        let Ok(mut job) = serde_json::from_slice::<JobRecord>(&bytes) else {
-            tracing::error!(job_id, "durable render job metadata is invalid JSON");
-            integrity.issues.push(format!(
-                "durable render job {job_id} metadata is invalid JSON"
-            ));
-            continue;
+        let mut job = match serde_json::from_slice::<JobRecord>(&bytes) {
+            Ok(job) => job,
+            Err(error) => {
+                tracing::error!(job_id, %error, "durable render job metadata is invalid JSON");
+                integrity.issues.push(format!(
+                    "durable render job {job_id} metadata is invalid JSON: {error}"
+                ));
+                continue;
+            }
         };
         if job.schema_version == 2 && matches!(job.execution, JobExecution::Unspecified) {
             job.execution = JobExecution::LegacySession;
