@@ -133,7 +133,10 @@ def plan(image: Path, output: Path, params: dict) -> dict:
     usable = [i for i in range(len(rows)) if i not in excluded]
     if not usable:
         raise ValueError("exclude leaves no filament to plan with")
-    given, library, rows = ([values[i] for i in usable] for values in (given, library, rows))
+    if excluded:  # the colours depend on what is left
+        given = [given[i] for i in usable]
+        library, colour_report = resolve(given, material, params.get("color_model", "auto"))
+        rows = colour_report.pop("filaments")
     required = select(params.get("require", []), rows, material)
     for name, hits in zip(params.get("require", []), required):
         if len(hits) > 1:
@@ -163,6 +166,10 @@ def plan(image: Path, output: Path, params: dict) -> dict:
             candidate.plan, spools, settings, highest_mm, needed)
         if not needed <= set(actual.spools()):
             return  # no part of the print would show a required filament
+        runs = [(spools[s].name, n) for s, n in actual.runs]
+        if runs in printed:
+            return  # without the layers that no colour needs, it is the same print as another plan
+        printed.append(runs)
         tops = np.cumsum(heights).round(6)
         vertices, triangles = square_steps(height, tops, size)
         swaps, layer = [], 0
@@ -187,7 +194,7 @@ def plan(image: Path, output: Path, params: dict) -> dict:
         reports.append(report | {"directory": folder.relative_to(output).as_posix().strip(".")})
         plans.append(candidate.plan)
 
-    reports, plans, wanted = [], [], params.get("plans", 1)
+    reports, plans, printed, wanted = [], [], [], params.get("plans", 1)
     for count in (wanted, wanted + 4):  # look further only if no plan could be delivered
         settings, found = search(**limits, count=count)
         for candidate in found:

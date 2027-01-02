@@ -147,7 +147,7 @@ class Search(unittest.TestCase):
         self.assertGreater(palette.weight[green].sum(), 0.2)
 
         large = np.full((1000, 1000, 3), (45, 15, 25), np.float32)
-        large[40:50, 40:50] = 60, -30, 40  # the size of the part counts, not its share
+        large[40:46, 40:46] = 60, -30, 40  # the size of the part counts, not its share
         self.assertTrue((picture_palette(large, 24).lab[:, 1] < -20).any())
 
     def test_a_smooth_shadow_prints_without_a_hard_edge(self):
@@ -420,6 +420,20 @@ class ImageTo3D(unittest.TestCase):
             self.assertEqual(options[2]["estimated_colors"], [])
             self.assertLess(result["predicted_mean_delta_e_2000"], options[2]["predicted_mean_delta_e_2000"])
             self.assertIn("4_more_changes", result["gains"])
+
+    def test_plans_differ_in_print_and_do_not_depend_on_excluded_filaments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            Image.new("RGB", (20, 20), "#FFFFFF").save(directory / "input.png")
+            result = plan(directory / "input.png", directory, {
+                "printer": "P1S", "size_mm": 8, "nozzle_diameter": 0.4, "layer_height": 0.08, "max_height_mm": 1,
+                "quality": "fast", "max_swaps": 1, "plans": 3, "exclude": ["10603"],
+                "filaments": [{"name": "Paper", "color": "#FFFFFF", "td": 2}, {"name": "Ink", "color": "#101010", "td": 1},
+                              {"name": "10603"}]})
+            prints = [(o["slots"][str(o["start_slot"])]["name"], str(o["swaps"]), str(o["layer_heights_mm"]))
+                      for o in (result, *result["alternatives"])]
+            self.assertEqual(len(prints), len(set(prints)))
+            self.assertEqual(result["color_model"], "td")
 
     def test_two_colours_preserve_slots_and_match_project(self):
         with tempfile.TemporaryDirectory() as tmp:

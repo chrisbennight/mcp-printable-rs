@@ -125,6 +125,9 @@ def picture_palette(lab: np.ndarray, n_colors: int) -> Palette:
     areas = evenly >= max(4, min(50, 2e-4 * len(lab)))
     if not areas.any():
         areas[:] = True
+    # Even in a large picture, the smallest parts count if nothing else has a colour like theirs.
+    small = np.flatnonzero(~areas & (evenly >= 4))
+    areas[small[((means[small, None] - means[areas]) ** 2).sum(axis=2).min(axis=1) > 20 ** 2]] = True
     k = min(n_colors, int(areas.sum()))
     cv2.setRNGSeed(0)
     criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 0.1)
