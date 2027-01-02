@@ -597,18 +597,19 @@ fn slices(
                     .path
                     .strip_suffix("state.json")
                     .expect("filtered by suffix");
-                let path = format!("{directory}{}", summary::FILE);
-                match read_json(workspace, &path) {
-                    Ok(summary) => Ok(json!({
+                match read_json(workspace, &format!("{directory}{}", summary::FILE)) {
+                    Ok(summary) if summary["slice"].is_object() => Ok(json!({
                         "status": "completed",
                         "slice": summary["slice"],
                         "finished_unix_ms": summary["finished_unix_ms"],
                     })),
+                    Ok(_) => Err(ToolError::Validation(format!(
+                        "{error}; the summary beside it does not name its slice"
+                    ))),
                     Err(ToolError::Workspace(WsError::NotFound(_))) => Err(error),
-                    Err(damaged) => {
-                        notes.add(&path, &damaged);
-                        Err(error)
-                    }
+                    Err(damaged) => Err(ToolError::Validation(format!(
+                        "{error}; the summary beside it could not be read: {damaged}"
+                    ))),
                 }
             }
             other => other,
@@ -1138,14 +1139,20 @@ pub(crate) mod tests {
             "projects/desk/slice-2"
         );
 
-        // A damaged summary is named next to the state it stands in for.
-        let path = "projects/desk/slice-2/summary.json";
-        workspace
-            .write_generated_bytes(path, b"{not json", true)
-            .unwrap();
-        let card = super::card(&workspace, "desk").unwrap();
-        assert_eq!(card.slices.count, 1);
-        assert!(card.unreadable.iter().any(|note| note.path == path));
+        // An unusable summary is explained on the state it stands in for.
+        for (summary, cause) in [
+            (&b"{not json"[..], "could not be read: "),
+            (&b"{}"[..], "does not name its slice"),
+        ] {
+            workspace
+                .write_generated_bytes("projects/desk/slice-2/summary.json", summary, true)
+                .unwrap();
+            let card = super::card(&workspace, "desk").unwrap();
+            assert_eq!(card.slices.count, 1);
+            let note = card.unreadable.iter().find(|note| note.path == path);
+            assert!(note.unwrap().error.contains(cause));
+            assert_eq!(card.unreadable.len(), 2);
+        }
     }
 
     #[test]
