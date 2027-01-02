@@ -12,6 +12,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader, Write},
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
@@ -100,7 +101,8 @@ struct Segment {
     layer: u32,
     from: [f64; 3],
     to: [f64; 3],
-    feature: String,
+    /// Shared with the other moves of the feature: a label has no length limit.
+    feature: Arc<str>,
     material: usize,
     travel: bool,
 }
@@ -112,7 +114,7 @@ struct Parser {
     relative: bool,
     relative_e: bool,
     layer: u32,
-    feature: String,
+    feature: Arc<str>,
     material: usize,
     layer_count: u32,
     segments: Vec<Segment>,
@@ -253,7 +255,7 @@ impl Parser {
         }
         for marker in ["; FEATURE:", ";TYPE:"] {
             if let Some(feature) = trimmed.strip_prefix(marker) {
-                self.feature = feature.trim().to_owned();
+                self.feature = feature.trim().into();
             }
         }
         if let Some(value) = trimmed.strip_prefix("; estimated printing time (normal mode) =") {
@@ -701,7 +703,8 @@ impl Parser {
             && request
                 .material
                 .is_none_or(|material| material == self.material)
-            && (request.features.is_empty() || request.features.contains(&self.feature))
+            && (request.features.is_empty()
+                || request.features.iter().any(|name| **name == *self.feature))
     }
 
     fn path_role(feature: &str) -> PathRole {
@@ -845,7 +848,7 @@ impl Parser {
             .entry(if travel {
                 "travel".into()
             } else {
-                self.feature.clone()
+                self.feature.to_string()
             })
             .or_default() += length;
         self.segments.push(Segment {
@@ -1474,6 +1477,14 @@ mod tests {
                 .segments
                 .iter()
                 .all(|s| s.to[0] <= 10. && s.to[1] <= 10.)
+        );
+        // Every move shares one copy of its label.
+        let label = &parser.segments[0].feature;
+        assert!(
+            parser
+                .segments
+                .iter()
+                .all(|s| Arc::ptr_eq(&s.feature, label))
         );
     }
 }
