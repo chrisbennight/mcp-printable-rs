@@ -583,11 +583,11 @@ The `bust` report adds:
   count, because the plate holds what lies above it. A hollow bust's walls
   are measured.
 
-Each lists up to five of its largest connected regions, largest first, with
-their area, a point on the region in the bust's coordinates and, when the
-model was converted with `--masks`, `region`: the name of the smallest FLAME
-region holding the head's vertex nearest that point, or else the region of
-the nearest vertex that has one.
+Each lists all its connected regions, largest first, with their area, a point
+on the region in the bust's coordinates and, when the model was converted
+with `--masks`, `region`: the name of the smallest FLAME region holding the
+head's vertex nearest that point, or else the region of the nearest vertex
+that has one.
 
 The response adds `printer`, the settings used with their defaults, and
 `warnings`, plain sentences about parts thinner than `minimum_wall_mm`,

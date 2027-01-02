@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceBuilder;
 use tower_http::trace::TraceLayer;
 
-use printable_blender::{BlenderClient, ClientOptions};
+use printable_blender::BlenderClient;
 use printable_workspace::Workspace;
 
 use crate::{
@@ -73,6 +73,7 @@ pub fn build_router(settings: &Settings, cancel: CancellationToken) -> anyhow::R
 /// clones the `Arc`-backed server per session. The web page shares the
 /// workspace and search index but none of the MCP routes or middleware.
 pub fn build_routers(settings: &Settings, cancel: CancellationToken) -> anyhow::Result<Routers> {
+    settings.limits.apply();
     let workspace = Arc::new(
         Workspace::open(
             settings.workspace_root.as_deref(),
@@ -92,7 +93,7 @@ pub fn build_routers(settings: &Settings, cancel: CancellationToken) -> anyhow::
     let blender = Arc::new(BlenderClient::new(
         settings.blender_host.clone(),
         settings.blender_port,
-        ClientOptions::default(),
+        crate::limits::blender_options(),
     ));
     if let Some(printers) = &settings.printers {
         crate::printers::ledger::spawn(
@@ -116,7 +117,6 @@ pub fn build_routers(settings: &Settings, cancel: CancellationToken) -> anyhow::
             Arc::clone(&settings.project_index),
         )
     });
-    settings.limits.apply();
     let server = PrintableServer::new(workspace, blender, Arc::new(settings.clone()));
     let readiness_server = server.clone();
     let incoming_files = server.incoming_files();

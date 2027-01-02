@@ -46,8 +46,7 @@ they do not certify a physical part or independently attest to a printer backend
 
 Use `artifact_read.read` for retained metadata or `artifact.publish` to transfer larger
 files. Responses carry compact references; full settings and records stay in the
-workspace. Queue observations link up to 100 known submission receipts; the
-retained record explicitly reports whether that list is complete. Repeated
+workspace. Queue observations link every known submission receipt. Repeated
 identical observations reuse the same record. The response includes the fetch
 time; backend start/completion times remain in the observed queue data.
 

@@ -258,7 +258,7 @@ pub fn plan(workspace: &Workspace, params: &CoverParams) -> Result<Plan, ToolErr
 pub(crate) fn decode(bytes: &[u8]) -> Result<(&'static str, DynamicImage), ToolError> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
-        .map_err(|_| invalid("the picture cannot be read"))?;
+        .map_err(|error| invalid(format!("the picture cannot be read: {error}")))?;
     let media_type = match reader.format() {
         Some(ImageFormat::Png) => "image/png",
         Some(ImageFormat::Jpeg) => "image/jpeg",

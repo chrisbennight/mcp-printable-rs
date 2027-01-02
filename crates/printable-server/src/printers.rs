@@ -153,14 +153,6 @@ pub struct PrinterService {
     follow: Option<ledger::FollowSettings>,
 }
 
-impl std::fmt::Debug for PrinterService {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("PrinterService")
-            .finish_non_exhaustive()
-    }
-}
-
 pub fn configure(
     get: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<Arc<PrinterService>>, SettingsError> {
@@ -173,16 +165,18 @@ pub fn configure(
             .ok_or(SettingsError::Printers(name))
     };
     let read_key = ApiKey::new(required("PRINTABLE_BAMBUDDY_READ_KEY")?)
-        .map_err(|_| SettingsError::Printers("PRINTABLE_BAMBUDDY_READ_KEY"))?;
-    let control_key = ApiKey::new(required("PRINTABLE_BAMBUDDY_CONTROL_KEY")?)
-        .map_err(|_| SettingsError::Printers("PRINTABLE_BAMBUDDY_CONTROL_KEY"))?;
+        .map_err(|error| SettingsError::Invalid(format!("PRINTABLE_BAMBUDDY_READ_KEY: {error}")))?;
+    let control_key =
+        ApiKey::new(required("PRINTABLE_BAMBUDDY_CONTROL_KEY")?).map_err(|error| {
+            SettingsError::Invalid(format!("PRINTABLE_BAMBUDDY_CONTROL_KEY: {error}"))
+        })?;
     let endpoint = endpoint
         .parse::<url::Url>()
-        .map_err(|_| SettingsError::Printers("PRINTABLE_BAMBUDDY_URL"))?;
+        .map_err(|error| SettingsError::Invalid(format!("PRINTABLE_BAMBUDDY_URL: {error}")))?;
     let read = Client::new(endpoint.clone(), read_key, Duration::from_secs(10))
-        .map_err(|_| SettingsError::Printers("PRINTABLE_BAMBUDDY_URL"))?;
+        .map_err(|error| SettingsError::Invalid(format!("PRINTABLE_BAMBUDDY_URL: {error}")))?;
     let control = Client::new(endpoint, control_key, Duration::from_secs(10))
-        .map_err(|_| SettingsError::Printers("PRINTABLE_BAMBUDDY_URL"))?;
+        .map_err(|error| SettingsError::Invalid(format!("PRINTABLE_BAMBUDDY_URL: {error}")))?;
     Ok(Some(Arc::new(PrinterService {
         read: Arc::new(read),
         control: Arc::new(control),
@@ -232,7 +226,7 @@ impl PrinterService {
                     .take(params.limit)
                     .map(|p| schema::PrinterSummary {
                         id: p.id,
-                        name: bounded(p.name),
+                        name: p.name,
                         model: p.model,
                         location: p.location,
                         enabled: p.is_active,
@@ -282,7 +276,7 @@ impl PrinterService {
                 validate_id(params.printer_id)?;
                 let result = self.control.clear_plate(params.printer_id).await?;
                 return Ok(
-                    json!({"printer_id":params.printer_id,"action":"clear_plate","accepted":result.success,"message":bounded(result.message)}),
+                    json!({"printer_id":params.printer_id,"action":"clear_plate","accepted":result.success,"message":result.message}),
                 );
             }
             PrintRequest::Pause(params) => (params, ControlAction::Pause, "pause"),
@@ -293,7 +287,7 @@ impl PrinterService {
         validate_id(params.printer_id)?;
         let result = self.control.control(params.printer_id, action).await?;
         Ok(
-            json!({"printer_id":params.printer_id,"action":name,"accepted":result.success,"message":bounded(result.message)}),
+            json!({"printer_id":params.printer_id,"action":name,"accepted":result.success,"message":result.message}),
         )
     }
 }
@@ -303,16 +297,6 @@ fn validate_id(id: u64) -> Result<(), ToolError> {
         return Err(ToolError::Validation("printer_id must be positive".into()));
     }
     Ok(())
-}
-
-fn bounded(mut value: String) -> String {
-    if let Some((boundary, _)) = value.char_indices().nth(255)
-        && value.chars().count() > 256
-    {
-        value.truncate(boundary);
-        value.push('…');
-    }
-    value
 }
 
 #[cfg(test)]

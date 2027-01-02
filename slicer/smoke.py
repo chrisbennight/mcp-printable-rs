@@ -312,11 +312,12 @@ with tempfile.TemporaryDirectory() as directory:
                 log = project / model / "build-log.json"
                 raise RuntimeError(f"slice failed: {state}; {log.read_text() if log.exists() else 'no log'}")
             if model == "x1c":
-                assert state["settings_substitutions"] == {
-                    "state": "reported", "keys": ["ironing_type"], "truncated": False}
-                retained_result = (project / model / "result.json").read_text()
-                assert "warnings" not in json.loads(retained_result)
-                assert "unknown_compatibility_fixture_value" not in retained_result
+                substitutions = state["settings_substitutions"]
+                assert substitutions["state"] == "reported" and substitutions["keys"] == ["ironing_type"], substitutions
+                assert substitutions["messages"], substitutions
+                retained_result = json.loads((project / model / "result.json").read_text())
+                assert any(warning.get("key") == "ironing_type"
+                           for warning in retained_result["warnings"]), retained_result["warnings"]
             assert state["setup"]["build_plate"] == ("High Temp Plate" if model == "x1c" else "Textured PEI Plate")
             assert isinstance(state["progress"]["total_percent"], (int, float))
             toolpath = next(name for name in state["artifacts"] if name.endswith(".gcode"))
@@ -345,7 +346,7 @@ with tempfile.TemporaryDirectory() as directory:
                 with zipfile.ZipFile(project / model / "model.gcode.3mf") as package:
                     project_settings = json.loads(package.read("Metadata/project_settings.config"))
                 assert project_settings["filament_colour"][0].upper() == colours[model], project_settings["filament_colour"]
-            assert state["native_warnings"] == {"state": "reported", "items": [], "truncated": False}, state["native_warnings"]
+            assert state["native_warnings"] == {"state": "reported", "items": []}, state["native_warnings"]
             verify_package(project / model / "model.gcode.3mf")
             review = request("review", {"slice": handle, "toolpath": toolpath, "first_layer": 1, "last_layer": 1})
             assert review["kind"] == "actual_toolpath" and review["segments"] > 0
@@ -395,9 +396,12 @@ with tempfile.TemporaryDirectory() as directory:
             print("NATIVE_WARNINGS", support, json.dumps(state.get("native_warnings")), flush=True)
             assert state["status"] == "completed", state
             items = state["native_warnings"]["items"]
-            assert [item["plate"] for item in items] == plates, items
+            assert sorted({item["plate"] for item in items}) == plates, items
             assert all(item["kind"] in ("floating_regions", "floating_cantilever", "large_overhangs") for item in items)
-            assert "warning_message" not in (project / handle["output_dir"] / "result.json").read_text()
+            report = json.loads((project / handle["output_dir"] / "result.json").read_text())
+            reported = {warning.get("text") for warning in report.get("warnings", [])}
+            reported |= {plate.get("warning_message") for plate in report.get("sliced_plates", [])}
+            assert all(item["message"] in reported for item in items), (items, reported)
             handles.append(handle)
         verify_paint(project, project / "capture-template/model.gcode.3mf")
         fixture_path = project / "capture-layout.3mf"

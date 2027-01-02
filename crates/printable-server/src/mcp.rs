@@ -75,15 +75,15 @@ impl PrintableServer {
         blender: Arc<BlenderClient>,
         settings: Arc<Settings>,
     ) -> Self {
-        let scad = Arc::new(ScadRunner::discover(
-            settings.openscad_bin.clone(),
-            settings.scad_concurrency,
-        ));
+        let scad = Arc::new(
+            ScadRunner::discover(settings.openscad_bin.clone(), settings.scad_concurrency)
+                .with_log_bytes(crate::limits::limits().tool_log_bytes),
+        );
         let worker = settings.render_worker_host.as_ref().map(|host| {
             Arc::new(BlenderClient::new(
                 host.clone(),
                 settings.render_worker_port,
-                printable_blender::ClientOptions::default(),
+                crate::limits::blender_options(),
             ))
         });
         let jobs = Arc::new(JobRegistry::new_with_render_worker(
@@ -954,8 +954,9 @@ fn transfer_base_url(
         .ok_or_else(|| McpError::invalid_params("missing HTTP host authority", None))?;
     let base = match configured {
         Some(base) => base.clone(),
-        None => reqwest::Url::parse(&format!("http://{authority}/"))
-            .map_err(|_| McpError::invalid_params("invalid HTTP host authority", None))?,
+        None => reqwest::Url::parse(&format!("http://{authority}/")).map_err(|error| {
+            McpError::invalid_params(format!("invalid HTTP host authority: {error}"), None)
+        })?,
     };
     if !client_supports_http_transfer(&context.meta, direction, base.scheme()) {
         return Err(McpError::invalid_params(

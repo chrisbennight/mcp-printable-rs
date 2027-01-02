@@ -12,15 +12,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{
-    io::AsyncReadExt,
     process::Command,
     sync::{Mutex, Semaphore, oneshot},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{error::ToolError, projects};
-
-const MAX_LOG_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -236,35 +233,38 @@ pub async fn forward(
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .build()
-        .map_err(|_| ToolError::Cad("cannot initialize CAD connection".into()))?;
+        .map_err(|error| ToolError::Cad(format!("cannot initialize CAD connection: {error}")))?;
     let mut response = client
         .post(format!("{}/build", endpoint.trim_end_matches('/')))
         .json(&request)
         .send()
         .await
-        .map_err(|_| {
+        .map_err(|error| {
             ToolError::Cad(
-                "CAD connection failed; query cad_build_read.status with the same project_id and output_dir before deciding whether to submit again".into(),
+                format!("CAD connection failed; query cad_build_read.status with the same project_id and output_dir before deciding whether to submit again: {:#}", anyhow::anyhow!(error)),
             )
         })?;
     let status = response.status();
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
         ToolError::Cad(
-            "CAD response interrupted; query cad_build_read.status with the same build handle"
-                .into(),
+            format!("CAD response interrupted; query cad_build_read.status with the same build handle: {:#}", anyhow::anyhow!(error)),
         )
     })? {
         bytes.extend_from_slice(&chunk);
     }
-    let value: Value = serde_json::from_slice(&bytes)?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|error| {
+        ToolError::Cad(format!(
+            "CAD worker returned HTTP {status} without a readable answer ({error}): {}",
+            String::from_utf8_lossy(&bytes)
+        ))
+    })?;
     if !status.is_success() {
         return Err(ToolError::Cad(
-            value
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("CAD worker rejected build")
-                .into(),
+            value.get("error").and_then(Value::as_str).map_or_else(
+                || format!("CAD worker rejected the build with HTTP {status}: {value}"),
+                str::to_owned,
+            ),
         ));
     }
     Ok(value)
@@ -397,8 +397,10 @@ impl CadWorker {
             let response = match worker.persist_state(&output, &terminal, true) {
                 Ok(()) => result,
                 Err(error) => {
-                    tracing::error!(code = error.code(), "could not persist terminal CAD state");
-                    Err(ToolError::Cad("CAD completion could not be recorded; inspect status and retained outputs before retrying".into()))
+                    tracing::error!(code = error.code(), error = %error, "could not persist terminal CAD state");
+                    Err(ToolError::Cad(format!(
+                        "CAD completion could not be recorded: {error}; inspect status and retained outputs before retrying"
+                    )))
                 }
             };
             *active = None;
@@ -407,10 +409,10 @@ impl CadWorker {
         if background {
             Ok(state)
         } else {
-            receiver.await.map_err(|_| {
-                ToolError::Cad(
-                    "CAD result delivery ended; query retained status before retrying".into(),
-                )
+            receiver.await.map_err(|error| {
+                ToolError::Cad(format!(
+                    "CAD result delivery ended; query retained status before retrying: {error}"
+                ))
             })?
         }
     }
@@ -517,7 +519,7 @@ impl CadWorker {
                 sources.push(json!({"path":path,"snapshot":format!("inputs/{name}"),"sha256":sha256}));
             }
             Ok::<_,ToolError>(sources)
-        }).await.map_err(|_| ToolError::Cad("CAD input staging task failed".into()))??;
+        }).await.map_err(|error| ToolError::Cad(format!("CAD input staging task failed: {error}")))??;
         let mut native = json!({"action":action,"source":format!("inputs/{}",params.source),"parameters":params.parameters,"linear_tolerance_mm":params.linear_tolerance_mm,"angular_tolerance_rad":params.angular_tolerance_rad});
         if let CadRequest::Inspect(inspection) | CadRequest::Export(inspection) = &request {
             native["inspection"] = serde_json::to_value(inspection)?;
@@ -591,10 +593,10 @@ impl CadWorker {
                     }
                 }
                 for name in retained {
-                    let (path, maximum) = if name == "build-log.json" {
-                        (log.clone(), MAX_LOG_BYTES * 16)
+                    let path = if name == "build-log.json" {
+                        log.clone()
                     } else {
-                        (staging.path().join("output").join(&name), u64::MAX)
+                        staging.path().join("output").join(&name)
                     };
                     let destination = format!("{output}/{name}");
                     let published = (|| -> Result<Value, ToolError> {
@@ -602,7 +604,7 @@ impl CadWorker {
                             &destination,
                             &path,
                             false,
-                            maximum,
+                            u64::MAX,
                         )?;
                         Ok(json!({"artifact":artifact,"sha256":hash_file(&path)?}))
                     })();
@@ -616,7 +618,7 @@ impl CadWorker {
                     &format!("{output}/build-log.json"),
                     &log,
                     false,
-                    MAX_LOG_BYTES * 16,
+                    u64::MAX,
                 )?;
                 self.record_available(json!({"artifact":artifact,"sha256":hash_file(&log)?}))
                     .await;
@@ -691,17 +693,17 @@ impl CadWorker {
             vec![json!({"artifact":artifact, "sha256":projects::revisions::digest(&bytes)})];
         let mut publication_errors = Vec::new();
         let mut publish = |name: &str| {
-            let (path, maximum) = if name == "build-log.json" {
-                (staging.join(name), MAX_LOG_BYTES * 16)
+            let path = if name == "build-log.json" {
+                staging.join(name)
             } else {
-                (staging.join("output").join(name), u64::MAX)
+                staging.join("output").join(name)
             };
             let attempt = (|| -> Result<Value, ToolError> {
                 let artifact = self.workspace.commit_generated_artifact_bounded(
                     &format!("{output}/{name}"),
                     &path,
                     false,
-                    maximum,
+                    u64::MAX,
                 )?;
                 Ok(json!({"artifact":artifact,"sha256":hash_file(&path)?}))
             })();
@@ -824,8 +826,8 @@ impl CadWorker {
         let run = async {
             let (status, stdout, stderr) = tokio::join!(
                 child.wait(),
-                bounded_log(stdout, &mut out),
-                bounded_log(stderr, &mut err),
+                crate::limits::read_tool_log(stdout, &mut out),
+                crate::limits::read_tool_log(stderr, &mut err),
             );
             stdout?;
             stderr?;
@@ -930,22 +932,6 @@ fn hash_file(path: &Path) -> Result<String, ToolError> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect())
-}
-
-async fn bounded_log(
-    mut pipe: impl tokio::io::AsyncRead + Unpin,
-    result: &mut Vec<u8>,
-) -> Result<(), std::io::Error> {
-    let mut buffer = [0; 8192];
-    loop {
-        let count = pipe.read(&mut buffer).await?;
-        if count == 0 {
-            break;
-        }
-        let keep = count.min((MAX_LOG_BYTES as usize).saturating_sub(result.len()));
-        result.extend_from_slice(&buffer[..keep]);
-    }
-    Ok(())
 }
 
 struct ProcessGroup(u32);

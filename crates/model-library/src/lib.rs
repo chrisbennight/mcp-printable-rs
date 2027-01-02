@@ -16,8 +16,6 @@ mod thingiverse;
 mod types;
 mod wire;
 
-use std::fmt;
-
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -32,7 +30,7 @@ pub use types::{
     SearchQuery, SearchSort, Site,
 };
 
-/// One site access token. Debug output is always redacted.
+/// One site access token.
 #[derive(Clone)]
 pub struct Token(Zeroizing<String>);
 
@@ -50,7 +48,7 @@ impl Token {
                 .chars()
                 .any(|character| character.is_whitespace() || character.is_control())
         {
-            return Err(LibraryError::InvalidConfiguration("access token"));
+            return Err(LibraryError::InvalidConfiguration("access token".into()));
         }
         Ok(Self(value))
     }
@@ -63,12 +61,6 @@ impl Token {
     /// it. Never log or return it.
     pub fn expose_secret(&self) -> &str {
         self.0.as_str()
-    }
-}
-
-impl fmt::Debug for Token {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("Token([REDACTED])")
     }
 }
 
@@ -85,7 +77,7 @@ fn answered(answer: &Option<String>) -> String {
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum LibraryError {
     #[error("invalid model library configuration: {0}")]
-    InvalidConfiguration(&'static str),
+    InvalidConfiguration(String),
     #[error("{0}")]
     InvalidRequest(String),
     #[error("{site} requires an access token for this operation; none is configured{}", answered(.said))]
@@ -114,8 +106,8 @@ pub enum LibraryError {
     ResponseTooLarge { site: Site },
     #[error("the file is larger than the configured limit of {limit} bytes")]
     FileTooLarge { limit: u64 },
-    #[error("{site} sent the download to a host outside its allowed file hosts")]
-    DisallowedHost { site: Site },
+    #[error("{site} sent the request to a host outside its allowed hosts: {url}")]
+    DisallowedHost { site: Site, url: String },
     #[error("the download from {site} was interrupted: {reason}")]
     Interrupted { site: Site, reason: String },
     #[error("{site} sign-in failed: {reason}")]

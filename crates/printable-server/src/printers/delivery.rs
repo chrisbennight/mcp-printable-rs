@@ -139,19 +139,18 @@ pub(super) fn observe(workspace: &Workspace, job: &QueueItem) -> Result<Evidence
         return Ok(evidence);
     };
     provenance::read(workspace, delivery, Kind::ImportReceipt, &source.project_id)?;
-    let files = match workspace
-        .list_artifacts(&format!(".printable/evidence/print_jobs/{}", job.id), 101)
-    {
+    let files = match workspace.list_artifacts(
+        &format!(".printable/evidence/print_jobs/{}", job.id),
+        usize::MAX,
+    ) {
         Ok(files) => files,
         Err(WsError::NotFound(_)) => Vec::new(),
         Err(error) => return Err(error.into()),
     };
-    let complete = files.len() < 101;
     let mut submissions = Vec::new();
     // A record still being written has no `.json` suffix yet.
     for file in files
         .into_iter()
-        .take(100)
         .filter(|file| file.path.ends_with(".json"))
     {
         let (_, bytes) = workspace.read_artifact(&file.path)?;
@@ -170,7 +169,7 @@ pub(super) fn observe(workspace: &Workspace, job: &QueueItem) -> Result<Evidence
         Kind::Observation,
         &source.project_id,
         json!({"print_id":job.id,"import_receipt":delivery,"submissions":submissions,
-            "submission_list_complete":complete,"queue_observation":job,"execution":evidence.execution,
+            "submission_list_complete":true,"queue_observation":job,"execution":evidence.execution,
             "backend_digest_verification":"unverified","physical_qualification":"unverified"}),
     )?);
     evidence.import_receipt = source.delivery;

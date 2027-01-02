@@ -57,7 +57,6 @@ const MAX_PAGE: usize = MAX_OFFSET / PAGE_SIZE + 1;
 /// the cap bounds parsing before search validation runs.
 const MAX_QUERY_BYTES: usize = 16 * 1024;
 /// Files listed on a project page.
-const MAX_LISTED_FILES: usize = 500;
 /// Workspace reads that web requests run at once, apart from MCP tool calls.
 const MAX_CONCURRENT_READS: usize = 4;
 /// Downloads in progress at once. Each keeps a copy of its file until it ends.
@@ -384,7 +383,7 @@ fn failure(paths: &Paths, error: &ToolError) -> Response {
             "The file changed while it was being read. Try again.".to_owned(),
         ),
         ToolError::Workspace(
-            WsError::StorageBudgetExceeded | WsError::StorageAccountingIncomplete,
+            WsError::StorageBudgetExceeded | WsError::StorageAccountingIncomplete(_),
         ) => (
             StatusCode::INSUFFICIENT_STORAGE,
             "No room to prepare the download",
@@ -823,7 +822,6 @@ impl ProjectView {
         let files = inputs
             .project_files()
             .filter(|(path, _)| !classified.contains(*path))
-            .take(MAX_LISTED_FILES)
             .map(|(path, meta)| FileEntry {
                 path: path.to_owned(),
                 size_bytes: meta.size_bytes,

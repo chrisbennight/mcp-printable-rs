@@ -1107,8 +1107,11 @@ impl ReconWorker {
             Ok::<_, ToolError>((digest, analysis))
         })
         .await
-        .map_err(|_| {
-            reconstruction_error("failed", "reading the photograph stopped unexpectedly")
+        .map_err(|error| {
+            reconstruction_error(
+                "failed",
+                format!("reading the photograph stopped unexpectedly: {error}"),
+            )
         })??;
         let staging = tempfile::Builder::new()
             .prefix("printable-object-")
@@ -1262,7 +1265,12 @@ impl ReconWorker {
             })
         })
         .await
-        .map_err(|_| reconstruction_error("failed", "the solid rebuild stopped unexpectedly"))
+        .map_err(|error| {
+            reconstruction_error(
+                "failed",
+                format!("the solid rebuild stopped unexpectedly: {error}"),
+            )
+        })
         .and_then(|rebuilt| rebuilt);
         let prepared = match rebuilt {
             Ok(prepared) => prepared,
@@ -1484,7 +1492,7 @@ impl ReconWorker {
                 // Keep the GPU lane until the killed process has actually
                 // exited, including on explicit job cancellation.
                 child.wait().await?;
-                log_error_output(activity, &errors_path);
+                log_error_output(activity, &errors_path).await;
                 return Err(reconstruction_error(
                     if outcome.is_none() {
                         "cancelled"
@@ -1502,7 +1510,7 @@ impl ReconWorker {
                 ));
             }
         };
-        let errors = log_error_output(activity, &errors_path);
+        let errors = log_error_output(activity, &errors_path).await;
         let stopped = || stopped_without_answer(activity, status, &errors);
         let envelope: Value = serde_json::from_slice(&response).map_err(|error| {
             if status.success() {
@@ -1688,13 +1696,34 @@ impl Drop for ProcessGroup {
     }
 }
 
-/// Log a runtime's whole error output, also when the run succeeded, and
-/// return it.
-fn log_error_output(activity: &str, path: &Path) -> String {
-    let output = std::fs::read(path).map_or_else(
-        |error| format!("the error output could not be read: {error}"),
-        |bytes| String::from_utf8_lossy(&bytes).into_owned(),
-    );
+/// Log a runtime's error output, also when the run succeeded, and return it.
+/// Of an output over the tool log limit, the end is kept: it has the exception
+/// that stopped the runtime.
+async fn log_error_output(activity: &str, path: &Path) -> String {
+    let mut bytes = Vec::new();
+    let read = async {
+        use std::io::{Seek as _, SeekFrom};
+        let mut file = std::fs::File::open(path)?;
+        let limit = crate::limits::limits().tool_log_bytes;
+        let skipped = file.metadata()?.len().saturating_sub(limit);
+        if skipped > 0 {
+            file.seek(SeekFrom::Start(skipped))?;
+            let setting = printable_scad::LOG_SETTING;
+            bytes.extend_from_slice(
+                format!(
+                    "[{skipped} earlier bytes were not kept anywhere; {setting} sets how much is]\n"
+                )
+                .as_bytes(),
+            );
+        }
+        crate::limits::read_tool_log(tokio::fs::File::from_std(file), &mut bytes).await
+    }
+    .await;
+    let mut output = String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
+    if let Err(error) = read {
+        output.push_str(&format!("the error output could not be read: {error}"));
+    }
     if !output.trim().is_empty() {
         tracing::warn!(activity, error_output = %output, "photograph runtime error output");
     }
@@ -2770,6 +2799,24 @@ print(json.dumps({"result": result}))
     }
 
     #[tokio::test]
+    async fn a_memory_error_after_a_long_error_output_is_a_resource_limit() {
+        use std::os::unix::process::ExitStatusExt;
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let end = b"\nMemoryError\n";
+        let limit = crate::limits::limits().tool_log_bytes as usize;
+        let mut output = vec![b'x'; limit];
+        output.extend_from_slice(end);
+        std::fs::write(file.path(), output).unwrap();
+        let errors = log_error_output("the model", file.path()).await;
+        let notice = format!("[{} earlier bytes were not kept", end.len());
+        assert!(errors.starts_with(&notice), "{}", &errors[..100]);
+        assert!(errors.ends_with("\nMemoryError\n"));
+        let status = std::process::ExitStatus::from_raw(1 << 8);
+        let error = stopped_without_answer("the model", status, &errors);
+        assert_eq!(error.code(), "resource_limit");
+    }
+
+    #[tokio::test]
     async fn one_reconstruction_runs_at_a_time() {
         let (_root, worker) = worker(Duration::from_secs(60));
         let _permit = worker.admission.try_acquire().unwrap();
@@ -3067,7 +3114,7 @@ impl ReconClient {
             return Ok(None);
         };
         let url = reqwest::Url::parse(endpoint.trim())
-            .map_err(|_| "PRINTABLE_RECON_ENDPOINT must be an http URL".to_string())?;
+            .map_err(|error| format!("PRINTABLE_RECON_ENDPOINT must be an http URL: {error}"))?;
         if url.scheme() != "http" && url.scheme() != "https" {
             return Err("PRINTABLE_RECON_ENDPOINT must be an http URL".into());
         }
@@ -3306,32 +3353,42 @@ impl ReconClient {
             .json(body)
             .send()
             .await
-            .map_err(|_| {
+            .map_err(|error| {
                 reconstruction_error(
                     "outcome_unknown",
                     format!(
-                        "the photograph worker could not be reached or the connection was lost; {advice}"
+                        "the photograph worker could not be reached or the connection was lost; {advice}: {:#}",
+                        anyhow::anyhow!(error)
                     ),
                 )
             })?;
         let status = response.status();
-        let body = response.bytes().await.map_err(|_| {
+        let body = response.bytes().await.map_err(|error| {
             reconstruction_error(
                 "outcome_unknown",
-                format!("the photograph worker's answer was interrupted; {advice}"),
+                format!(
+                    "the photograph worker's answer was interrupted; {advice}: {:#}",
+                    anyhow::anyhow!(error)
+                ),
             )
         })?;
-        let value: Value = serde_json::from_slice(&body).map_err(|_| {
-            reconstruction_error("protocol", "the photograph worker returned no answer")
+        let value: Value = serde_json::from_slice(&body).map_err(|error| {
+            reconstruction_error(
+                "protocol",
+                format!(
+                    "the photograph worker returned HTTP {status} without a readable answer ({error}): {}",
+                    String::from_utf8_lossy(&body)
+                ),
+            )
         })?;
         if status.is_success() {
             return Ok(value);
         }
         let code = foreground_code(value.get("code").and_then(Value::as_str));
-        let message = value
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("the photograph worker refused the request");
+        let message = value.get("message").and_then(Value::as_str).map_or_else(
+            || format!("the photograph worker refused the request with HTTP {status}: {value}"),
+            str::to_owned,
+        );
         Err(reconstruction_error(code, message))
     }
 }

@@ -15,7 +15,7 @@ def inspect_dependencies(bpy, workspace_root, project_id, params):
     project_root = Path(os.path.abspath(workspace_root)) / "projects" / project_id
     items = []
     for index, raw in enumerate(paths[offset:offset + limit], start=offset):
-        entry = {"index": index, "project_path": None, "state": "external"}
+        entry = {"index": index, "project_path": None, "state": "external", "path": raw}
         if isinstance(raw, str) and raw and Path(raw).is_absolute():
             normalized = Path(os.path.normpath(raw))
             try:

@@ -20,8 +20,8 @@ use crate::protocol::{Params, Request, Response};
 use crate::version::VersionState;
 
 /// 64 MiB default inbound frame cap — headroom above the addon's 50 MiB limit
-/// (large base64 renders are the biggest legitimate payloads) while still
-/// bounding allocation against a malformed length.
+/// (large base64 renders) while still bounding allocation against a malformed
+/// length. The server raises it when its tool log setting needs more.
 pub const DEFAULT_MAX_FRAME_LENGTH: usize = 64 * 1024 * 1024;
 
 /// Default per-command budget.
@@ -496,10 +496,10 @@ fn is_retryable_connect_failure(err: &BlenderError) -> bool {
 }
 
 fn validate_bridge_instance_id(observed: &str) -> Result<(), BlenderError> {
-    let parsed = Uuid::parse_str(observed).map_err(|_| {
-        BlenderError::Protocol(
-            "Blender bridge response contained an invalid process identity".to_string(),
-        )
+    let parsed = Uuid::parse_str(observed).map_err(|error| {
+        BlenderError::Protocol(format!(
+            "Blender bridge response contained an invalid process identity: {error}"
+        ))
     })?;
     if parsed.to_string() != observed.to_lowercase() {
         return Err(BlenderError::Protocol(

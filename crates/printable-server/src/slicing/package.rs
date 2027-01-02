@@ -12,7 +12,6 @@ use crate::{error::ToolError, nozzle::Nozzle};
 
 const MAX_ENTRIES: usize = 100_000;
 const MAX_SETTINGS_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_FILAMENTS: usize = 64;
 pub const MAX_THUMBNAIL_BYTES: u64 = 16 * 1024 * 1024;
 const SETTINGS_ENTRY: &str = "Metadata/project_settings.config";
 const SLICE_INFO_ENTRY: &str = "Metadata/slice_info.config";
@@ -27,8 +26,6 @@ pub struct PackageFacts {
     pub printer_profile: Option<String>,
     pub process_profile: Option<String>,
     pub filaments: Vec<PackageFilament>,
-    /// True when the package listed more filament slots than are reported.
-    pub filaments_truncated: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
@@ -138,15 +135,11 @@ fn colour(value: &Value) -> Option<String> {
         .then(|| text.to_ascii_uppercase())
 }
 
-/// Up to `MAX_FILAMENTS` values, and whether the package listed more.
-fn list(settings: &Value, key: &str) -> (Vec<Value>, bool) {
+fn list(settings: &Value, key: &str) -> Vec<Value> {
     match &settings[key] {
-        Value::Array(values) => (
-            values.iter().take(MAX_FILAMENTS).cloned().collect(),
-            values.len() > MAX_FILAMENTS,
-        ),
-        Value::String(_) => (vec![settings[key].clone()], false),
-        _ => (Vec::new(), false),
+        Value::Array(values) => values.clone(),
+        Value::String(_) => vec![settings[key].clone()],
+        _ => Vec::new(),
     }
 }
 
@@ -168,13 +161,12 @@ pub fn facts(path: &Path) -> Result<PackageFacts, ToolError> {
     if archive.index_for_name(SETTINGS_ENTRY).is_some() {
         let bytes = read_entry(&mut archive, SETTINGS_ENTRY, MAX_SETTINGS_BYTES)?;
         let settings: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| invalid("has unreadable project settings"))?;
+            .map_err(|error| invalid(&format!("has unreadable project settings: {error}")))?;
         facts.printer_profile = text(&settings["printer_settings_id"]);
         facts.process_profile = text(&settings["print_settings_id"]);
-        let (profiles, cut_profiles) = list(&settings, "filament_settings_id");
-        let (types, cut_types) = list(&settings, "filament_type");
-        let (colours, cut_colours) = list(&settings, "filament_colour");
-        facts.filaments_truncated = cut_profiles || cut_types || cut_colours;
+        let profiles = list(&settings, "filament_settings_id");
+        let types = list(&settings, "filament_type");
+        let colours = list(&settings, "filament_colour");
         let count = profiles.len().max(types.len()).max(colours.len());
         facts.filaments = (0..count)
             .map(|index| PackageFilament {
@@ -191,8 +183,8 @@ pub fn facts(path: &Path) -> Result<PackageFacts, ToolError> {
 /// imported configuration, including printer connection data, stays internal.
 pub(super) fn collision_settings(archive: &mut ZipArchive<File>) -> Result<Value, ToolError> {
     let bytes = read_entry(archive, SETTINGS_ENTRY, MAX_SETTINGS_BYTES)?;
-    let settings: Value =
-        serde_json::from_slice(&bytes).map_err(|_| invalid("has unreadable project settings"))?;
+    let settings: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| invalid(&format!("has unreadable project settings: {error}")))?;
     let configured = |value: &Value| {
         !value.is_null() && !value.as_str().is_some_and(|text| text.trim().is_empty())
     };
@@ -230,7 +222,7 @@ pub(super) fn filament_maps(path: &Path) -> Result<Vec<Vec<Nozzle>>, ToolError> 
     loop {
         match reader
             .read_event_into(&mut buffer)
-            .map_err(|_| unreadable())?
+            .map_err(|error| invalid(&format!("has unreadable slice information: {error}")))?
         {
             Event::Start(element) | Event::Empty(element)
                 if element.name().as_ref() == b"metadata" =>
@@ -388,14 +380,13 @@ mod tests {
         assert!(super::facts(&path).is_err());
         let path = write(&dir, &fixture::package(&[(SETTINGS_ENTRY, b"{")]));
         assert!(super::facts(&path).is_err());
-        let many = json!({"filament_colour": vec!["#FFFFFF"; MAX_FILAMENTS + 1]}).to_string();
+        let many = json!({"filament_colour": vec!["#FFFFFF"; 65]}).to_string();
         let path = write(
             &dir,
             &fixture::package(&[(SETTINGS_ENTRY, many.as_bytes())]),
         );
         let facts = super::facts(&path).unwrap();
-        assert_eq!(facts.filaments.len(), MAX_FILAMENTS);
-        assert!(facts.filaments_truncated);
+        assert_eq!(facts.filaments.len(), 65);
     }
 
     #[test]

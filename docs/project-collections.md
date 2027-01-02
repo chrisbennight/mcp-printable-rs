@@ -38,7 +38,7 @@ all still members; if any is not, it is refused, so use `add_projects` to add
 projects to an existing collection. The same ID with a different name or
 description is refused. A workspace can have up to 1000 collections.
 
-Add more projects later with `add_projects`, up to 500 per request:
+Add more projects later with `add_projects`:
 
 ```json
 {"action": "add_projects", "params": {

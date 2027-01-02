@@ -247,8 +247,11 @@ impl PhotoJobs {
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Store>, ToolError> {
-        self.store.lock().map_err(|_| {
-            reconstruction_error("jobs_unavailable", "photograph job history is unavailable")
+        self.store.lock().map_err(|error| {
+            reconstruction_error(
+                "jobs_unavailable",
+                format!("photograph job history is unavailable: {error}"),
+            )
         })
     }
 
@@ -419,7 +422,7 @@ impl PhotoJobs {
             if let Some(cancel) = store.active.get(&request.job_id) {
                 cancel.cancel();
             }
-            persisted.map_err(|_| reconstruction_error("outcome_unknown", "cancellation was requested but its record could not be saved; inspect the retained job"))?;
+            persisted.map_err(|error| reconstruction_error("outcome_unknown", format!("cancellation was requested but its record could not be saved; inspect the retained job: {error}")))?;
         }
         Ok(record.response(request.detail))
     }
@@ -456,8 +459,16 @@ impl PhotoJobs {
         store.active.remove(id);
         if let Err(error) = self.persist(&record) {
             record.state = JobState::OutcomeUnknown;
+            let earlier = record.failure.as_ref().map_or_else(String::new, |failure| {
+                format!(
+                    "; before that the job ended with {}: {}",
+                    failure["code"].as_str().unwrap_or_default(),
+                    failure["message"].as_str().unwrap_or_default()
+                )
+            });
             record.failure = Some(json!({"code":"persistence","message":format!(
-                "the final job record could not be saved; {}",
+                "the final job record could not be saved: {}{earlier}; {}",
+                worker_message(&error),
                 record.request.advice()
             )}));
             store.records.insert(id.to_owned(), record);
@@ -692,7 +703,7 @@ impl ReconWorker {
                     for path in [record_path(&id), input.clone()] {
                         if let Err(cleanup) = self.workspace.remove_reserved_artifact(&path) {
                             cleanup_failed = true;
-                            tracing::error!(job_id=%id, code=cleanup.code(), "rejected photograph admission cleanup failed");
+                            tracing::error!(job_id=%id, code=cleanup.code(), error=%cleanup, "rejected photograph admission cleanup failed");
                         }
                     }
                     if !cleanup_failed {
@@ -701,11 +712,17 @@ impl ReconWorker {
                 }
                 let mut uncertain = record.clone();
                 uncertain.state = JobState::OutcomeUnknown;
-                uncertain.failure = Some(
-                    json!({"code":"persistence", "message":"admission persistence could not be confirmed; generation was not started; inspect retained job storage before retrying"}),
+                let message = format!(
+                    "admission persistence could not be confirmed: {}; generation was not started; inspect retained job storage before retrying",
+                    worker_message(&error)
                 );
-                if self.photo_jobs.persist(&uncertain).is_err() {
-                    tracing::error!(job_id=%id, "uncertain photograph admission could not be persisted");
+                uncertain.failure = Some(json!({"code":"persistence","message":message}));
+                if let Err(error) = self.photo_jobs.persist(&uncertain) {
+                    tracing::error!(job_id=%id, %error, "uncertain photograph admission could not be persisted");
+                    uncertain.failure = Some(json!({"code":"persistence","message":format!(
+                        "{message}; this record could not be saved either: {}",
+                        worker_message(&error)
+                    )}));
                 }
                 store.order = order;
                 store.records.insert(id, uncertain.clone());
@@ -736,7 +753,7 @@ impl ReconWorker {
                 JobInput::Analysis(request) => worker.analyze_controlled(request, &control).await,
             };
             if let Err(error) = worker.photo_jobs.finish(&control.id, outcome) {
-                tracing::error!(job_id=%control.id, code=error.code(), "photograph job completion could not be persisted");
+                tracing::error!(job_id=%control.id, code=error.code(), %error, "photograph job completion could not be persisted");
             }
         });
         Ok(record.response(false))
@@ -761,7 +778,7 @@ impl ReconWorker {
         tokio::select! {
             biased;
             _ = control.cancel.cancelled() => Err(reconstruction_error("cancelled", "photograph job was cancelled while waiting for the worker")),
-            permit = self.admission.acquire() => permit.map_err(|_| reconstruction_error("unavailable", "the photograph worker is stopping")),
+            permit = self.admission.acquire() => permit.map_err(|error| reconstruction_error("unavailable", format!("the photograph worker is stopping: {error}"))),
         }
     }
 }
@@ -941,14 +958,66 @@ print(json.dumps({'result':{'seed':request['seed'],'triangles':1}}))
         );
     }
 
+    #[test]
+    fn an_unsaved_final_record_names_the_cause_and_the_earlier_failure() {
+        let (_root, worker, request) = fixture();
+        worker.initialize_photo_jobs().unwrap();
+        let id = "a".repeat(32);
+        let record = Record {
+            format_version: 1,
+            job_id: id.clone(),
+            state: JobState::Running,
+            phase: Phase::Generating,
+            created_unix_ms: now(),
+            updated_unix_ms: now(),
+            request: JobInput::Object(request),
+            image_sha256: "0".repeat(64),
+            execution: json!({}),
+            cancellation_requested: false,
+            result: None,
+            failure: None,
+        };
+        // A directory in the record's place makes every save fail.
+        let path = worker.workspace.resolve(ROOT, true).unwrap();
+        std::fs::create_dir_all(path.join(&id).join("job.json")).unwrap();
+        let jobs = &worker.photo_jobs;
+        jobs.lock().unwrap().records.insert(id.clone(), record);
+        let cause = jobs
+            .finish(
+                &id,
+                Err(reconstruction_error(
+                    "failed",
+                    "the model ran out of memory",
+                )),
+            )
+            .unwrap_err()
+            .to_string();
+        let state = jobs.status(query(&id)).unwrap();
+        check_output("photo_read", &state);
+        assert_eq!(state["state"], "outcome_unknown");
+        let message = state["failure"]["message"].as_str().unwrap();
+        assert!(
+            message.contains(&cause) && message.contains("failed: the model ran out of memory"),
+            "{message}"
+        );
+    }
+
     #[tokio::test]
     async fn uncertain_index_publication_keeps_evidence_without_starting_generation() {
         let (_root, worker, request) = fixture();
         worker.initialize_photo_jobs().unwrap();
         std::fs::create_dir(worker.workspace.resolve(INDEX, false).unwrap()).unwrap();
+        let cause = worker
+            .workspace
+            .write_reserved_artifact(INDEX, b"{}", true)
+            .map_err(ToolError::from)
+            .unwrap_err()
+            .to_string();
         let outcome = worker.submit_object(request).unwrap();
         check_output("photo", &outcome);
         assert_eq!(outcome["state"], "outcome_unknown");
+        let message = outcome["failure"]["message"].as_str().unwrap();
+        assert!(message.contains(&cause), "{message} lacks {cause}");
         let id = outcome["job_id"].as_str().unwrap();
         assert_eq!(
             worker.photo_job_status(query(id)).unwrap()["state"],

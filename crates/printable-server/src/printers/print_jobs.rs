@@ -167,7 +167,9 @@ impl PrinterService {
                     Ok::<_, ToolError>((source, sha256))
                 })
                 .await
-                .map_err(|_| std::io::Error::other("print source snapshot task failed"))??;
+                .map_err(|error| {
+                    std::io::Error::other(format!("print source snapshot task failed: {error}"))
+                })??;
                 let filename = std::path::Path::new(&path)
                     .file_name()
                     .and_then(|v| v.to_str())
@@ -189,7 +191,9 @@ impl PrinterService {
                     Ok::<_, ToolError>((source, path))
                 })
                 .await
-                .map_err(|_| std::io::Error::other("print source retention task failed"))??;
+                .map_err(|error| {
+                    std::io::Error::other(format!("print source retention task failed: {error}"))
+                })??;
                 let intent = provenance::store(
                     workspace,
                     provenance::Kind::ImportIntent,
@@ -207,11 +211,11 @@ impl PrinterService {
                 let receipt = provenance::store(workspace, provenance::Kind::ImportReceipt, &params.project_id,
                     json!({"intent":intent,"library_file_id":file.id,"outcome":"import_accepted",
                         "backend_digest_verification":"unverified","execution":"not_observed"}))
-                    .map_err(|_| invalid(&format!("library file {} was uploaded but its receipt could not be saved; inspect the retained import intent before retrying", file.id)))?;
+                    .map_err(|error| invalid(&format!("library file {} was uploaded but its receipt could not be saved; inspect the retained import intent before retrying: {error}", file.id)))?;
                 workspace.write_reserved_artifact(
                     &format!(".printable/bambuddy-library/{}.json", file.id),
                     &serde_json::to_vec(&json!({"project_id":params.project_id,"source":path,"delivery":receipt,"slice_check":slice_check}))?, false,
-                ).map_err(|_| invalid(&format!("library file {} was uploaded but its project association could not be saved; inspect before retrying", file.id)))?;
+                ).map_err(|error| invalid(&format!("library file {} was uploaded but its project association could not be saved; inspect before retrying: {error}", file.id)))?;
                 Ok(
                     json!({"library_file":file,"project_id":params.project_id,"source":path,"starts_printing":false,
                         "provenance":receipt,"local_sha256":source_sha256,"backend_digest_verification":"unverified",
@@ -276,7 +280,7 @@ impl PrinterService {
                 )?;
                 let staged = self.control.stage_print(&job).await?;
                 let evidence = super::delivery::accepted(workspace, intent, &staged)
-                    .map_err(|_| invalid(&format!("print {} was staged but its receipt could not be saved; inspect the retained attempt before retrying", staged.id)))?;
+                    .map_err(|error| invalid(&format!("print {} was staged but its receipt could not be saved; inspect the retained attempt before retrying: {error}", staged.id)))?;
                 Ok(
                     json!({"print":job_result(workspace,staged)?,"starts_printing":false,"setup":setup,
                     "compatibility":compatibility,"delivery_evidence":evidence}),
@@ -361,7 +365,7 @@ impl PrinterService {
                     .start_with_options(params.print_id, params.skip_filament_check)
                     .await?;
                 let evidence = super::delivery::accepted(workspace,intent,&started)
-                    .map_err(|_| invalid(&format!("print {} start was accepted but its receipt could not be saved; inspect the retained attempt before retrying", params.print_id)))?;
+                    .map_err(|error| invalid(&format!("print {} start was accepted but its receipt could not be saved; inspect the retained attempt before retrying: {error}", params.print_id)))?;
                 Ok(
                     json!({"print":job_result(workspace,started)?,"may_start_printing":true,
                     "compatibility":compatibility,"delivery_evidence":evidence}),

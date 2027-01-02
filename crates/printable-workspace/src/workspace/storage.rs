@@ -15,9 +15,10 @@ pub struct StorageUsage {
     pub reserved_remaining_bytes: u64,
     pub charged_bytes: u64,
     pub by_project: BTreeMap<String, u64>,
-    pub project_groups_truncated: bool,
     pub by_class: BTreeMap<String, u64>,
     pub complete: bool,
+    /// What could not be counted, and why, when `complete` is false.
+    pub uncounted: Vec<String>,
     pub scan_limit: Option<usize>,
     pub accounting: &'static str,
 }
@@ -27,7 +28,7 @@ pub struct CleanupEntry {
     pub id: String,
     pub bytes: Option<u64>,
     pub state: &'static str,
-    pub reason: &'static str,
+    pub reason: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -233,8 +234,8 @@ impl Workspace {
             charged_bytes: 0,
             by_project: BTreeMap::new(),
             by_class: BTreeMap::new(),
-            project_groups_truncated: false,
             complete: true,
+            uncounted: Vec::new(),
             scan_limit: None,
             accounting: "Logical file bytes plus unused live reservations. Hard links count per name. Symlinks are not followed. Native writes, external temporary directories, filesystem metadata and allocation overhead are outside the enforced service boundary.",
         };
@@ -243,8 +244,8 @@ impl Workspace {
         while let Some(prefix) = stack.pop() {
             let dir = match self.walk_to(&split_rel(&prefix), &prefix, Missing::Error) {
                 Ok(v) => v,
-                Err(_) => {
-                    usage.complete = false;
+                Err(error) => {
+                    usage.uncounted.push(format!("{prefix}: {error}"));
                     continue;
                 }
             };
@@ -255,7 +256,9 @@ impl Workspace {
                     continue;
                 }
                 let Ok(name) = raw.to_str() else {
-                    usage.complete = false;
+                    usage
+                        .uncounted
+                        .push(format!("{prefix}/{raw:?}: the name is not UTF-8"));
                     continue;
                 };
                 let path = if prefix.is_empty() {
@@ -265,8 +268,8 @@ impl Workspace {
                 };
                 let stat = match rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
                     Ok(v) => v,
-                    Err(_) => {
-                        usage.complete = false;
+                    Err(error) => {
+                        usage.uncounted.push(format!("{path}: {error}"));
                         continue;
                     }
                 };
@@ -276,17 +279,12 @@ impl Workspace {
                         let bytes = stat.st_size.max(0) as u64;
                         usage.logical_bytes = usage.logical_bytes.saturating_add(bytes);
                         let parts = split_rel(&path);
-                        let mut project =
+                        let project =
                             if parts.first().is_some_and(|s| s == "projects") && parts.len() > 2 {
                                 parts[1].as_str()
                             } else {
                                 "_workspace"
                             };
-                        if usage.by_project.len() >= 1000 && !usage.by_project.contains_key(project)
-                        {
-                            usage.project_groups_truncated = true;
-                            project = "_other_projects";
-                        }
                         *usage.by_project.entry(project.to_owned()).or_default() += bytes;
                         let class = if let Some(rest) = path.strip_prefix(&format!("{SCRATCH}/")) {
                             let id = rest.split('/').next().expect("nonempty suffix");
@@ -319,11 +317,14 @@ impl Workspace {
                             .reserved_remaining_bytes
                             .saturating_add(reservation.bytes.saturating_sub(actual))
                     }
-                    None => usage.complete = false,
+                    None => usage
+                        .uncounted
+                        .push(format!("scratch {id} has no reservation.json")),
                 }
             }
             drop(lease);
         }
+        usage.complete = usage.uncounted.is_empty();
         usage.charged_bytes = usage
             .logical_bytes
             .saturating_add(usage.reserved_remaining_bytes);
@@ -336,7 +337,9 @@ impl Workspace {
         }
         let usage = self.storage_usage_locked()?;
         if !usage.complete {
-            return Err(WsError::StorageAccountingIncomplete);
+            return Err(WsError::StorageAccountingIncomplete(
+                usage.uncounted.join("; "),
+            ));
         }
         if usage
             .budget_bytes
@@ -390,8 +393,9 @@ impl Workspace {
     pub fn retain_scratch(&self, id: &str) -> Result<ManagedScratch, WsError> {
         let _lock = self.storage_lock()?;
         let dir = self.scratch_directory(id)?;
-        let reservation: Reservation =
-            read_json(&dir, "reservation.json")?.ok_or(WsError::StorageAccountingIncomplete)?;
+        let reservation: Reservation = read_json(&dir, "reservation.json")?.ok_or_else(|| {
+            WsError::StorageAccountingIncomplete(format!("scratch {id} has no reservation.json"))
+        })?;
         let (probe, active) = inspect_lease(&dir)?;
         drop(probe);
         if !active {
@@ -466,7 +470,8 @@ impl Workspace {
                     "live owner lease"
                 } else {
                     "abandoned service temporary data; deletion not yet confirmed"
-                },
+                }
+                .into(),
             });
         }
         entries.sort_by(|a, b| a.id.cmp(&b.id));
@@ -494,7 +499,7 @@ impl Workspace {
                         id: id.clone(),
                         bytes: Some(0),
                         state: "deleted",
-                        reason: "absence confirmed",
+                        reason: "absence confirmed".into(),
                     });
                     continue;
                 }
@@ -506,7 +511,7 @@ impl Workspace {
                     id: id.clone(),
                     bytes: None,
                     state: "protected",
-                    reason: "live owner acquired or retained a lease",
+                    reason: "live owner acquired or retained a lease".into(),
                 });
                 continue;
             }
@@ -523,10 +528,11 @@ impl Workspace {
                 } else {
                     "pending"
                 },
-                reason: if deleted.is_ok() {
-                    "directory removal and parent synchronization confirmed"
-                } else {
-                    "cleanup failed or durability is uncertain; inspect and retry"
+                reason: match deleted {
+                    Ok(()) => "directory removal and parent synchronization confirmed".into(),
+                    Err(error) => format!(
+                        "cleanup failed or durability is uncertain; inspect and retry: {error}"
+                    ),
                 },
             });
         }
@@ -597,11 +603,13 @@ fn read_json<T: serde::de::DeserializeOwned>(
         return Err(WsError::NotRegularFile);
     }
     if file.metadata()?.len() > 4096 {
-        return Err(WsError::StorageAccountingIncomplete);
+        return Err(WsError::StorageAccountingIncomplete(format!(
+            "{name} is larger than 4096 bytes"
+        )));
     }
     serde_json::from_reader(file.take(4097))
         .map(Some)
-        .map_err(|_| WsError::StorageAccountingIncomplete)
+        .map_err(|error| WsError::StorageAccountingIncomplete(format!("{name}: {error}")))
 }
 
 fn write_json<T: Serialize>(dir: &OwnedFd, name: &str, value: &T) -> Result<(), WsError> {

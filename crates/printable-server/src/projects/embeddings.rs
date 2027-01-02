@@ -15,7 +15,6 @@
 //! status.
 
 use std::{
-    fmt,
     io::{Cursor, Read as _},
     time::{Duration, SystemTime},
 };
@@ -90,20 +89,6 @@ pub(crate) struct Embeddings {
     pictures: bool,
 }
 
-impl fmt::Debug for Embeddings {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Embeddings")
-            .field("endpoint", &self.endpoint.as_str())
-            .field("model", &self.model)
-            .field("dimensions", &self.dimensions)
-            .field("revision", &self.revision)
-            .field("pictures", &self.pictures)
-            .field("api_key", &self.authorization.is_some())
-            .finish_non_exhaustive()
-    }
-}
-
 /// The re-ranking service.
 pub(crate) struct Reranker {
     http: HttpClient,
@@ -112,20 +97,9 @@ pub(crate) struct Reranker {
     model: String,
 }
 
-impl fmt::Debug for Reranker {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Reranker")
-            .field("endpoint", &self.endpoint.as_str())
-            .field("model", &self.model)
-            .field("api_key", &self.authorization.is_some())
-            .finish_non_exhaustive()
-    }
-}
-
 /// Read the service settings. The other embedding settings take effect only
 /// with `PRINTABLE_EMBEDDING_URL`, and the re-ranking ones only with
-/// `PRINTABLE_RERANK_URL`. Errors name the setting, never its value.
+/// `PRINTABLE_RERANK_URL`. Errors name the setting.
 pub(crate) fn configure(get: &impl Fn(&str) -> Option<String>) -> Result<Services, SettingsError> {
     let set = |key: &str| get(key).filter(|value| !value.trim().is_empty());
     let embeddings = match set(URL_KEY) {
@@ -186,7 +160,7 @@ fn client(key: &'static str) -> Result<HttpClient, SettingsError> {
         .redirect(Policy::none())
         .no_proxy()
         .build()
-        .map_err(|_| SettingsError::ProjectSearch(key))
+        .map_err(|error| SettingsError::Invalid(format!("{key}: {error}")))
 }
 
 /// `<base>/<path>` for an HTTPS base, or a plain-HTTP base on a private or
@@ -194,7 +168,8 @@ fn client(key: &'static str) -> Result<HttpClient, SettingsError> {
 /// or fragment.
 fn endpoint(raw: &str, key: &'static str, path: &str) -> Result<Url, SettingsError> {
     let invalid = || SettingsError::ProjectSearch(key);
-    let mut url = Url::parse(raw.trim()).map_err(|_| invalid())?;
+    let mut url = Url::parse(raw.trim())
+        .map_err(|error| SettingsError::Invalid(format!("{key} is not an address: {error}")))?;
     let private = match url.host() {
         Some(Host::Ipv4(address)) => address.is_private() || address.is_loopback(),
         Some(Host::Ipv6(address)) => address.is_loopback() || address.is_unique_local(),
@@ -241,7 +216,7 @@ fn prefix(raw: Option<String>, key: &'static str) -> Result<String, SettingsErro
 }
 
 /// An API key from its setting or from the file another setting names, but
-/// not both. Errors name the setting, never the key or the path.
+/// not both. Errors name the setting.
 fn secret(
     set: &impl Fn(&str) -> Option<String>,
     key: &'static str,
@@ -259,14 +234,17 @@ fn secret(
                     file.take(MAX_API_KEY_BYTES as u64 + 3)
                         .read_to_string(&mut text)
                 })
-                .map_err(|_| SettingsError::ProjectSearch(file_key))?;
+                .map_err(|error| {
+                    SettingsError::Invalid(format!(
+                        "the file {file_key} names is unreadable: {error}"
+                    ))
+                })?;
             Ok(Some(text.trim_end_matches(['\r', '\n']).to_owned()))
         }
     }
 }
 
-/// The `Authorization` header for an API key, marked sensitive so it is
-/// never shown in debug output.
+/// The `Authorization` header for an API key.
 fn authorization(
     raw: Option<String>,
     key: &'static str,
@@ -280,10 +258,9 @@ fn authorization(
         return Err(SettingsError::ProjectSearch(key));
     }
     let header = Zeroizing::new(format!("Bearer {secret}"));
-    let mut value =
-        HeaderValue::from_str(&header).map_err(|_| SettingsError::ProjectSearch(key))?;
-    value.set_sensitive(true);
-    Ok(Some(value))
+    HeaderValue::from_str(&header)
+        .map(Some)
+        .map_err(|error| SettingsError::Invalid(format!("{key}: {error}")))
 }
 
 /// One input to embed.
@@ -769,14 +746,14 @@ mod tests {
         .unwrap();
         let header = services.embeddings.unwrap().authorization.unwrap();
         assert_eq!(header.to_str().unwrap(), "Bearer sk-file-secret");
-        for (pairs, refused) in [
+        for (pairs, cause) in [
             (
                 vec![(API_KEY, "sk-inline"), (API_KEY_FILE, path.as_str())],
-                API_KEY_FILE,
+                "missing or invalid",
             ),
             (
                 vec![(API_KEY_FILE, "/nonexistent/printable-key")],
-                API_KEY_FILE,
+                "No such file or directory",
             ),
         ] {
             let mut pairs = pairs;
@@ -785,13 +762,13 @@ mod tests {
                 (MODEL_KEY, "nomic-embed-text"),
             ]);
             let Err(error) = configure(&lookup(&pairs)) else {
-                panic!("{refused} is refused");
+                panic!("{API_KEY_FILE} is refused");
             };
-            assert_eq!(
-                error.to_string(),
-                SettingsError::ProjectSearch(refused).to_string()
+            let error = error.to_string();
+            assert!(
+                error.contains(API_KEY_FILE) && error.contains(cause),
+                "{error}"
             );
-            assert!(!error.to_string().contains("printable-key"), "{error}");
         }
         std::fs::write(dir.path().join("long"), "k".repeat(MAX_API_KEY_BYTES + 1)).unwrap();
         let long = dir.path().join("long").to_str().unwrap().to_owned();
@@ -806,7 +783,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_build_endpoints_and_reject_unsafe_values_without_echoing_them() {
+    fn settings_build_endpoints_and_reject_unsafe_values() {
         let services = configure(&lookup(&[
             (URL_KEY, "https://embed.example.com/v1"),
             (MODEL_KEY, " nomic-embed-vision "),
@@ -833,8 +810,6 @@ mod tests {
         assert!(embeddings.pictures());
         let reranker = services.reranker.unwrap();
         assert_eq!(reranker.endpoint.as_str(), "http://reranker:8080/rerank");
-        let shown = format!("{embeddings:?} {reranker:?}");
-        assert!(!shown.contains("secret"), "{shown}");
 
         for (base, expected) in [
             (
@@ -885,15 +860,15 @@ mod tests {
                 _ => setting,
             };
             let error = configure(&lookup(&pairs)).map(|_| ()).unwrap_err();
-            assert_eq!(error, SettingsError::ProjectSearch(expected), "{setting}");
-            assert!(!error.to_string().contains("hunter2"), "{error}");
+            assert!(error.to_string().contains(expected), "{setting}: {error}");
         }
         let error = crate::config::Settings::from_lookup(|key| match key {
             "PRINTABLE_MCP_BEARER" => Some("0".repeat(64)),
             URL_KEY => Some("https://embed.example.com/v1".into()),
             _ => None,
         })
-        .unwrap_err();
+        .err()
+        .unwrap();
         assert_eq!(error, SettingsError::ProjectSearch(MODEL_KEY));
     }
 

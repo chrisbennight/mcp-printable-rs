@@ -323,7 +323,8 @@ fn optional_configuration_does_not_require_a_printer_for_modeling() {
     assert!(configure(&|_| None).unwrap().is_none());
     let error =
         configure(&|key| (key == "PRINTABLE_BAMBUDDY_URL").then(|| "http://localhost:8000".into()))
-            .unwrap_err();
+            .err()
+            .unwrap();
     assert_eq!(
         error,
         SettingsError::Printers("PRINTABLE_BAMBUDDY_READ_KEY")

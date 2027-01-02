@@ -1433,6 +1433,53 @@ async fn scad_cross_section_wraps_the_requested_plane_and_persists_svg() {
 }
 
 #[tokio::test]
+async fn a_failed_projection_keeps_the_output_of_the_model_run() {
+    for (projection, timeout, code) in [
+        (
+            "echo 'projection broke' >&2; exit 3",
+            30.0,
+            "openscad_failed",
+        ),
+        (
+            "echo 'projection broke' >&2; sleep 60",
+            3.0,
+            "openscad_timeout",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().expect("workspace tempdir");
+        let ws = workspace(Some(tmp.path()));
+        let fake = fake_openscad();
+        let script = std::fs::read_to_string(&fake.binary).expect("read fake OpenSCAD");
+        let failing = script
+            .replace("  *.svg) ", &format!("  *.svg) {projection}; "))
+            .replace("'fake-openscad'", "'model warning'");
+        std::fs::write(&fake.binary, failing).expect("write failing OpenSCAD");
+        let error = dispatch(
+            &ws,
+            &uploads(),
+            &client("127.0.0.1", 9),
+            &settings_with_openscad(fake.binary.clone()),
+            "printable_scad_cross_section",
+            json!({
+                "source": "size = 1; cube(size);",
+                "path": "sections/cube.svg",
+                "z_mm": 0.5,
+                "defines": {"size": 2},
+                "timeout_seconds": timeout,
+            }),
+        )
+        .await
+        .expect_err("the projection fails");
+        assert_eq!(error.code(), code);
+        let message = error.to_string();
+        assert!(
+            message.contains("projection broke") && message.contains("model warning"),
+            "{message}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn scad_rejects_invalid_requests_before_starting_the_process() {
     let tmp = tempfile::tempdir().expect("workspace tempdir");
     let ws = workspace(Some(tmp.path()));
@@ -1874,8 +1921,11 @@ async fn workspace_write_refuses_overwrite_and_bad_base64() {
     )
     .await
     .expect_err("bad base64 rejected");
-    assert!(matches!(err, ToolError::InvalidBase64));
-    assert_eq!(err.to_string(), "data_base64 is not valid base64");
+    assert!(matches!(err, ToolError::InvalidBase64(_)));
+    assert_eq!(
+        err.to_string(),
+        "data_base64 is not valid base64: Invalid symbol 32, offset 3."
+    );
 }
 
 #[tokio::test]

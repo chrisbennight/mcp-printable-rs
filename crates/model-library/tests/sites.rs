@@ -669,7 +669,8 @@ async fn downloads_refuse_foreign_hosts_redirect_loops_and_oversized_bodies() {
     assert_eq!(
         client.open_file(&model, "1", 1024).await.unwrap_err(),
         LibraryError::DisallowedHost {
-            site: Site::Thingiverse
+            site: Site::Thingiverse,
+            url: "https://evil.example/x.stl".into()
         }
     );
     assert_eq!(
@@ -1005,6 +1006,10 @@ async fn signed_in_refusals_give_the_site_answer() {
         ),
         (
             200,
+            r#"{"data":{"getDownloadLink":{"ok":true,"errors":[{"messages":["MESSAGE"]}],"output":{"link":null}}}}"#,
+        ),
+        (
+            200,
             r#"{"data":{"getDownloadLink":{"ok":false}},"errors":[{"message":"MESSAGE"}]}"#,
         ),
         (400, r#"{"errors":[{"message":"MESSAGE"}]}"#),
@@ -1179,7 +1184,7 @@ async fn prusa_passkey_sign_in_and_refresh_flow_works_against_loopback_server() 
         "(HTTP 302 Found) did not include an authorization code",
         "HTTP 403 Forbidden: bad session sess9999",
     ] {
-        let error = client.prusa_sign_in(&passkey).await.unwrap_err();
+        let error = client.prusa_sign_in(&passkey).await.err().unwrap();
         assert!(error.to_string().contains(expected), "{error}");
     }
     Mock::given(path("/prusa-account/login/passkey/verify/"))
@@ -1190,7 +1195,7 @@ async fn prusa_passkey_sign_in_and_refresh_flow_works_against_loopback_server() 
         .with_priority(1)
         .mount(&site)
         .await;
-    let error = client.prusa_sign_in(&passkey).await.unwrap_err();
+    let error = client.prusa_sign_in(&passkey).await.err().unwrap();
     assert!(error.to_string().contains("Passkey is disabled"), "{error}");
 }
 
@@ -1228,7 +1233,8 @@ async fn refused_printables_sign_ins_give_the_site_answer() {
         let error = client(&site, Credentials::default())
             .prusa_refresh(&token("SENT_REFRESH").unwrap())
             .await
-            .unwrap_err()
+            .err()
+            .unwrap()
             .to_string();
         assert!(error.contains(expected), "{error}");
     }

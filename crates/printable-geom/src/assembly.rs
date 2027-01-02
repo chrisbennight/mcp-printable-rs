@@ -380,8 +380,9 @@ fn static_analysis(
         &moving.trimesh,
         f64::MAX,
     )
-    .map_err(|_| GeometryError::Kernel("surface proximity query is unsupported".to_string()))?
-    {
+    .map_err(|error| {
+        GeometryError::Kernel(format!("surface proximity query is unsupported: {error}"))
+    })? {
         ClosestPoints::Intersecting => (0.0, None),
         ClosestPoints::WithinMargin(fixed, moving) => (
             (moving - fixed).length(),
@@ -466,7 +467,7 @@ fn linear_motion_analysis(
             compute_impact_geometry_on_penetration: true,
         },
     )
-    .map_err(|_| GeometryError::Kernel("linear mesh sweep is unsupported".to_string()))?;
+    .map_err(|error| GeometryError::Kernel(format!("linear mesh sweep is unsupported: {error}")))?;
 
     if let Some(hit) = hit {
         match hit.status {
@@ -726,7 +727,9 @@ fn surface_distance(
         moving_pose,
         &moving.trimesh,
     )
-    .map_err(|_| GeometryError::Kernel("surface-distance query is unsupported".to_string()))?;
+    .map_err(|error| {
+        GeometryError::Kernel(format!("surface-distance query is unsupported: {error}"))
+    })?;
     finite_nonnegative(clearance_mm, "surface distance")
 }
 

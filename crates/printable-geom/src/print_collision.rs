@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use crate::GeometryError;
 
 const CONTACT_TOLERANCE_MM: f64 = 1e-6;
-pub const MAX_COLLISION_FINDINGS: usize = 512;
 /// Maximum XY deviation between the generated curve and a chord in the plan.
 pub const MAX_ARC_ERROR_MM: f64 = 0.01;
 /// Shared with G-code review; keeps orientation predicates and swept bounds in
@@ -400,10 +399,13 @@ fn interrupted_report() -> CollisionReport {
 /// Analyze explicit machine motion against material deposited by that time.
 /// The caller supplies a cancellation/deadline predicate. An interrupted check
 /// retains established findings and marks unfinished checks unmeasured.
+/// `max_findings` bounds the memory of both lists: dense unlabeled paths can
+/// overlap in every combination. A full list is reported as truncated.
 pub fn check_print_paths(
     paths: &[PlannedMove],
     plate: Option<&PlateGeometry>,
     boxes: &[ClearanceBox],
+    max_findings: usize,
     mut continue_work: impl FnMut() -> bool,
 ) -> Result<CollisionReport, GeometryError> {
     if !validate(paths, plate, boxes, &mut continue_work)? {
@@ -431,7 +433,10 @@ pub fn check_print_paths(
         missing_deposition_dimensions: false,
         findings: Vec::new(),
     };
-    let mut seen = BTreeSet::new();
+    let mut seen = Seen {
+        keys: BTreeSet::new(),
+        max_findings,
+    };
     'paths: for (index, path) in paths.iter().enumerate() {
         if report.findings_truncated || !continue_work() {
             report.complete = false;
@@ -657,9 +662,15 @@ type FindingKey = (
     Option<String>,
 );
 
+/// The findings already reported, and how many each list may hold.
+struct Seen {
+    keys: BTreeSet<FindingKey>,
+    max_findings: usize,
+}
+
 fn add_finding(
     report: &mut CollisionReport,
-    seen: &mut BTreeSet<FindingKey>,
+    seen: &mut Seen,
     path: &PlannedMove,
     other: Option<&PlannedMove>,
     component: Option<&str>,
@@ -677,11 +688,11 @@ fn add_finding(
             CollisionKind::TowerInterference => report.tower_interference = CheckState::Unmeasured,
             CollisionKind::ToolheadInterference => report.toolhead = CheckState::Unmeasured,
         }
-        if report.potential_findings.len() >= MAX_COLLISION_FINDINGS {
+        if report.potential_findings.len() >= seen.max_findings {
             report.potential_findings_truncated = true;
             return;
         }
-    } else if report.findings.len() >= MAX_COLLISION_FINDINGS {
+    } else if report.findings.len() >= seen.max_findings {
         report.findings_truncated = true;
         report.complete = false;
         return;
@@ -700,7 +711,7 @@ fn add_finding(
         other.map(|p| p.role),
         component.map(str::to_owned),
     );
-    if !seen.insert(key) {
+    if !seen.keys.insert(key) {
         return;
     }
     let (findings, evidence) = if potential {
@@ -852,6 +863,17 @@ fn overlap_witness(polygon: &[[f64; 2]], rectangle: &[[f64; 2]; 4]) -> Option<[f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MAX_COLLISION_FINDINGS: usize = 512;
+
+    fn check_print_paths(
+        paths: &[PlannedMove],
+        plate: Option<&PlateGeometry>,
+        boxes: &[ClearanceBox],
+        continue_work: impl FnMut() -> bool,
+    ) -> Result<CollisionReport, GeometryError> {
+        super::check_print_paths(paths, plate, boxes, MAX_COLLISION_FINDINGS, continue_work)
+    }
 
     fn line(from: [f64; 3], to: [f64; 3], role: PathRole, index: u64) -> PlannedMove {
         PlannedMove {

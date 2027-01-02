@@ -77,8 +77,6 @@ const MAX_FILTER_CHARS: usize = 128;
 const MAX_PICTURE_PATH_CHARS: usize = 1024;
 /// Three-character pieces compared when words match nothing.
 const MAX_PIECES: usize = 64;
-const MAX_LISTED_FAILURES: usize = 16;
-const MAX_ERROR_CHARS: usize = 512;
 /// bm25 weights for the name, tags, description, source and files columns.
 const WEIGHTS: &str = "10.0, 5.0, 3.0, 2.0, 1.0";
 /// Project texts one pass embeds.
@@ -223,19 +221,6 @@ enum Made {
     Nothing,
     /// The slicer was busy, so the attempt waits for a later pass.
     Deferred,
-}
-
-impl std::fmt::Debug for ProjectIndex {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("ProjectIndex")
-            .field("storage", &self.storage_kind())
-            .field("interval", &self.interval)
-            .field("embeddings", &self.embeddings)
-            .field("reranker", &self.reranker)
-            .field("pictures", &self.pictures)
-            .finish_non_exhaustive()
-    }
 }
 
 impl Default for ProjectIndex {
@@ -743,13 +728,6 @@ fn invalid(message: impl Into<String>) -> ToolError {
     ToolError::Validation(message.into())
 }
 
-fn clipped(message: &str) -> &str {
-    match message.char_indices().nth(MAX_ERROR_CHARS) {
-        Some((end, _)) => &message[..end],
-        None => message,
-    }
-}
-
 /// Project IDs with a record, in ID order.
 fn project_ids(workspace: &Workspace) -> Result<Vec<String>, ToolError> {
     super::ids(workspace)
@@ -921,7 +899,7 @@ fn store_failure(
         "INSERT INTO projects (project_id, input_hash, error) VALUES (?1, ?2, ?3)
          ON CONFLICT (project_id) DO UPDATE SET input_hash = excluded.input_hash,
              error = excluded.error",
-        params![project_id, hash, clipped(&message)],
+        params![project_id, hash, message],
     )?;
     Ok(())
 }
@@ -1743,17 +1721,15 @@ fn tally(
         counts.embedded += 1;
     } else if let Some(error) = &slot.error {
         counts.failed += 1;
-        if failures.len() < MAX_LISTED_FAILURES {
-            failures.push(VectorFailure {
-                project_id: project_id.to_owned(),
-                kind: kind.name().to_owned(),
-                error: error.clone(),
-                retry_unix_ms: slot
-                    .retry_unix_ms
-                    .and_then(|ms| u64::try_from(ms).ok())
-                    .unwrap_or(0),
-            });
-        }
+        failures.push(VectorFailure {
+            project_id: project_id.to_owned(),
+            kind: kind.name().to_owned(),
+            error: error.clone(),
+            retry_unix_ms: slot
+                .retry_unix_ms
+                .and_then(|ms| u64::try_from(ms).ok())
+                .unwrap_or(0),
+        });
     } else {
         counts.pending += 1;
     }
@@ -2461,15 +2437,15 @@ impl ProjectIndex {
                         }
                         Ok(())
                     })?;
-                    if entry.summary_problem.is_some() {
-                        tracing::warn!(project_id = %id, "could not record an older slice's summary for its card");
+                    if let Some(problem) = &entry.summary_problem {
+                        tracing::warn!(project_id = %id, %problem, "could not record an older slice's summary for its card");
                         report.failed += 1;
                     } else {
                         report.rebuilt += 1;
                     }
                 }
                 Err(error) => {
-                    tracing::warn!(project_id = %id, code = error.code(), "could not index a project card");
+                    tracing::warn!(project_id = %id, code = error.code(), error = %error, "could not index a project card");
                     self.with_connection(|connection| {
                         Ok(store_failure(connection, id, &hash, &error)?)
                     })?;
@@ -2596,7 +2572,7 @@ impl ProjectIndex {
                 Err(error) => {
                     tracing::warn!(
                         project_id = %project_id,
-                        code = error.code(),
+                        code = error.code(), error = %error,
                         "could not make or record a project picture"
                     );
                     // Nothing records this failure, so hold the project
@@ -2786,7 +2762,7 @@ impl ProjectIndex {
         if deferred {
             return Ok(Made::Deferred);
         }
-        tracing::warn!(project_id = %plan.project_id, "could not make a project picture");
+        tracing::warn!(project_id = %plan.project_id, %problem, "could not make a project picture");
         let workspace = Arc::clone(workspace);
         tokio::task::spawn_blocking(move || {
             if super::get(&workspace, &plan.project_id).is_err() {
@@ -3041,7 +3017,6 @@ impl ProjectIndex {
             .iter()
             .map(|work| (work.row, work.key.clone(), work.attempts.saturating_add(1)))
             .collect();
-        let error = clipped(&error).to_owned();
         self.db(move |connection| write_vector_failures(connection, kind, &failed, &error, now))
             .await
     }
@@ -3624,7 +3599,6 @@ impl ProjectIndex {
             failures: failures
                 .into_iter()
                 .filter(|failure| present.contains(failure.project_id.as_str()))
-                .take(MAX_LISTED_FAILURES)
                 .collect(),
             interval_seconds: self.interval.map(|interval| interval.as_secs()),
             last_pass: self
@@ -4264,7 +4238,7 @@ mod tests {
             let pairs: &'static [(&'static str, &'static str)] =
                 Box::leak(vec![(key, value)].into_boxed_slice());
             assert_eq!(
-                configure(&lookup(pairs)).unwrap_err(),
+                configure(&lookup(pairs)).err().unwrap(),
                 SettingsError::ProjectIndex(key)
             );
         }
@@ -4273,7 +4247,8 @@ mod tests {
             INTERVAL_KEY => Some("never".into()),
             _ => None,
         })
-        .unwrap_err();
+        .err()
+        .unwrap();
         assert_eq!(error, SettingsError::ProjectIndex(INTERVAL_KEY));
     }
 
@@ -5864,7 +5839,6 @@ mod tests {
                 serde_json::to_string(&status).unwrap(),
                 serde_json::to_string(&refused).unwrap(),
                 serde_json::to_string(&wrong_status).unwrap(),
-                format!("{index:?} {wrong:?}"),
                 settings_error.to_string(),
                 logged,
             ];
