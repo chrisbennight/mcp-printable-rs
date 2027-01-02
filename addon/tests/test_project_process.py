@@ -99,6 +99,19 @@ class ProcessTests(unittest.TestCase):
             with self.assertRaisesRegex(ProjectPackingError, "exit code 1.*cannot read model.blend"):
                 self.invoke()
 
+    def test_a_reported_packing_error_keeps_the_output(self):
+        child = Child()
+
+        def launch(command, **kwargs):
+            kwargs["stdout"].write(b"Error: missing image leaf.png")
+            kwargs["stdout"].flush()
+            Path(command[-1]).write_text(json.dumps({"error": "native asset packing did not finish"}))
+            return child
+
+        with patch("printable_bridge.project_process.subprocess.Popen", side_effect=launch):
+            with self.assertRaisesRegex(ProjectPackingError, "did not finish.*missing image leaf.png"):
+                self.invoke()
+
     def test_failed_child_or_missing_metadata_cannot_claim_completion(self):
         module = "printable_bridge.project_process"
         for code in (1, 0):

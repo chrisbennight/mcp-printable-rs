@@ -66,13 +66,14 @@ def prepare_in_child(binary: str, original_root: Path, staged_root: Path,
                     except ProcessLookupError:
                         pass
                     child.wait()
+        said = output.read_text(encoding="utf-8", errors="replace")
         if not response.is_file():
-            raise ProjectPackingError("native preparation returned no metadata")
+            raise ProjectPackingError(f"native preparation returned no metadata: {said}")
         result = json.loads(response.read_text(encoding="utf-8"))
         if not isinstance(result, dict):
             raise ProjectPackingError("native preparation returned invalid metadata")
         if "error" in result:
-            raise ProjectPackingError(result["error"])
+            raise ProjectPackingError(f"{result['error']}; Blender's output: {said}")
         if result.get("entrypoint") != entrypoint or result.get("registered_external_files") != 0:
             raise ProjectPackingError("native preparation did not confirm the selected entrypoint")
         return result
