@@ -126,6 +126,24 @@ fn native_bambu_estimates_keep_normal_total_and_reject_ambiguous_headers() {
 }
 
 #[test]
+fn a_record_may_use_the_whole_input_budget_and_is_charged_its_size() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = workspace(root.path());
+    let data = json!({"preflight": "x".repeat(5 * 1024 * 1024)});
+    let reference = provenance::store(&ws, Kind::Slice, "part", data.clone()).unwrap();
+    let size = ws.stat_artifact(&reference.path).unwrap().size_bytes;
+    let mut budget = Budget {
+        remaining: size + 1,
+        deadline: Instant::now() + Duration::from_secs(30),
+        cancellation: CancellationToken::new(),
+    };
+    let read = |budget: &mut Budget| budget.record(&ws, &reference, Kind::Slice, "part");
+    assert_eq!(read(&mut budget).unwrap(), data);
+    assert_eq!(budget.remaining, 1);
+    assert!(read(&mut budget).is_err());
+}
+
+#[test]
 fn comparison_retains_baseline_transforms_reviews_unknowns_and_restart_readback() {
     let root = tempfile::tempdir().unwrap();
     let ws = workspace(root.path());

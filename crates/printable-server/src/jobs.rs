@@ -4707,7 +4707,11 @@ fn validate_recovered_mechanical_analysis(job: &JobRecord) -> Result<(), ToolErr
     let authored_rotation =
         recovered_mechanical_rotation(&analysis.report, spec).ok_or_else(invalid)?;
     let report_certified = validate_mechanical_analysis_report(&analysis.report, authored_rotation)
-        .map_err(|error| ToolError::Validation(format!("{}: {error}", invalid())))?;
+        .map_err(|error| {
+            ToolError::Validation(format!(
+                "persisted render job mechanical analysis metadata is invalid: {error}"
+            ))
+        })?;
     if analysis.generation > job.recovery_count
         || analysis.fixed_artifact.path != mechanical_fixed_path(&job.job_id, analysis.generation)
         || analysis.moving_artifact.path != mechanical_moving_path(&job.job_id, analysis.generation)

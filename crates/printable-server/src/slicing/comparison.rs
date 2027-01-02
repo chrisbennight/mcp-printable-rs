@@ -18,7 +18,6 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-const RECORD_BYTES: u64 = 4 * 1024 * 1024;
 const INPUT_BYTES: u64 = 512 * 1024 * 1024;
 
 #[cfg(test)]
@@ -148,11 +147,12 @@ impl Budget {
         project: &str,
     ) -> Result<Value, ToolError> {
         self.check()?;
+        let size = ws.stat_artifact(&reference.path)?.size_bytes;
+        let record = provenance::read_bounded(ws, reference, kind, project, self.remaining)?;
         self.remaining = self
             .remaining
-            .checked_sub(RECORD_BYTES)
-            .ok_or_else(|| invalid("comparison record byte budget exceeded"))?;
-        let record = provenance::read_bounded(ws, reference, kind, project, RECORD_BYTES)?;
+            .checked_sub(size)
+            .ok_or_else(|| invalid("comparison input byte budget exceeded"))?;
         self.check()?;
         Ok(record.data)
     }
@@ -572,9 +572,6 @@ fn compare(
         "strength_evidence":"stated_design_rationale_only; no strength_score or physical result inferred",
         "physical_result":"not_observed","missing_values":"unknown; never zero"});
     let bytes = serde_json::to_vec(&report)?;
-    if bytes.len() > 48 * 1024 * 1024 {
-        return Err(invalid("comparison report exceeds its byte budget"));
-    }
     budget.check()?;
     if !ws.create_public_directory(&output)? {
         return Err(invalid(

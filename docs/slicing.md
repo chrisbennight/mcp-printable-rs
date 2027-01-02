@@ -555,9 +555,8 @@ Historical evidence remains applicable to its original bytes. Physical
 equivalence and strength remain unverified. Global resolved inputs are distinct
 from native per-object settings. Native G-code estimate strings retain units
 and ordered material slots; unsupported support/tower/flushing breakdowns are
-null. Parsing is bounded to 30 seconds, 512 MiB of inputs (including conservative
-record charges), 4 MiB per retained record and 64 KiB per toolpath line. Larger
-comparisons require smaller completed candidates, not truncated conclusions.
+null. Parsing is bounded to 30 seconds, 512 MiB of inputs (including retained
+records) and 64 KiB per toolpath line. Larger comparisons require smaller completed candidates, not truncated conclusions.
 
 The worker accepts source artifacts and nonempty material-profile lists without
 fixed product capacity ceilings. Preparation uses a positive caller-selected
