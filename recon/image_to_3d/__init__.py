@@ -129,7 +129,7 @@ def plan(image: Path, output: Path, params: dict) -> dict:
     given = params.get("filaments") or candidates(params.get("filament_set") or "table", material)
     library, colour_report = resolve(given, material, params.get("color_model", "auto"))
     rows = colour_report.pop("filaments")
-    excluded = {i for hits in select(params.get("exclude", []), rows, material) for i in hits}
+    excluded = {i for hits in select(params.get("exclude", []), rows, material, lines=True) for i in hits}
     usable = [i for i in range(len(rows)) if i not in excluded]
     if not usable:
         raise ValueError("exclude leaves no filament to plan with")

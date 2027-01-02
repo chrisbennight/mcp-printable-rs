@@ -123,6 +123,11 @@ class Filaments(unittest.TestCase):
         cyan, matte = select(["10603", "PLA Matte"], report["filaments"], "PLA")
         self.assertEqual(len(cyan), 1)
         self.assertGreater(len(matte), 10)
+        # PETG Translucent is a line, and PETG Basic has a colour called Translucent.
+        _, report = resolve(candidates("table", "PETG"), "PETG", "auto")
+        line, = select(["PETG Translucent"], report["filaments"], "PETG", lines=True)
+        self.assertEqual(line, [i for i, row in enumerate(report["filaments"]) if "PETG Translucent" in row["name"]])
+        self.assertGreater(len(line), 1)
         with self.assertRaisesRegex(ValueError, "not one of the candidate"):
             select(["Polymaker Teal"], report["filaments"], "PLA")
 

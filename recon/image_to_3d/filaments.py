@@ -111,14 +111,18 @@ def candidates(filament_set: str, material: str) -> list[dict]:
     return [{"name": title(e)} for e in chosen]
 
 
-def select(names: list[str], rows: list[dict], material: str) -> list[list[int]]:
-    """The candidates each name stands for: a label, a code, a colour name or a whole product line."""
+def select(names: list[str], rows: list[dict], material: str, lines: bool = False) -> list[list[int]]:
+    """The candidates each name stands for: a label, a code, a colour name or a whole product line.
+
+    With `lines`, the name of a line means the line even if a colour has the same name.
+    """
     entries = json.loads(TABLE.read_text(encoding="utf-8"))["filaments"]
     found = []
     for name in names:
         hits = [i for i, row in enumerate(rows) if row["name"].lower() == name.strip().lower()]
         if not hits:
-            titles = [title(e) for e in matches(name, material, entries)]
+            line = [e for e in entries if lines and words(name) - words(e["brand"]) == words(e["line"])]
+            titles = [title(e) for e in line or matches(name, material, entries)]
             hits = [i for i, row in enumerate(rows) if row["filament"] in titles]
         if not hits:
             raise ValueError(f"{name!r} is not one of the candidate filaments")

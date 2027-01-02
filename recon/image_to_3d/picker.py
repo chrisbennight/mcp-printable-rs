@@ -109,8 +109,8 @@ def picture_palette(lab: np.ndarray, n_colors: int, drawn: np.ndarray | None = N
     Area alone would let a plan drop a colour such as the green of an animal's
     eyes. So most of the weight is shared between distinct colours, whatever
     their area. They come from places where neighbouring cells are alike,
-    because blends along an edge are not colours of their own. Cells of thin
-    `drawn` lines are not blends.
+    because blends along an edge are not colours of their own. Cells of `drawn`
+    lines count too if their colour does not lie between two others.
     """
     picture = lab = lab.astype(np.float32)
     near = np.ones((3, 3), np.uint8)
@@ -126,11 +126,11 @@ def picture_palette(lab: np.ndarray, n_colors: int, drawn: np.ndarray | None = N
     areas = evenly >= max(4, min(50, 2e-4 * len(lab)))
     if not areas.any():
         areas[:] = True
-    # Even in a large picture, the smallest parts count if nothing else has a colour like theirs.
-    if drawn is not None:
-        evenly = np.bincount(cube[even | drawn.ravel()], minlength=found[-1] + 1)[found]
-    small = np.flatnonzero(~areas & (evenly >= 4))
-    areas[small[((means[small, None] - means[areas]) ** 2).sum(axis=2).min(axis=1) > 20 ** 2]] = True
+    # Even in a large picture, the smallest parts and lines count if nothing else has a colour like theirs.
+    lines = np.bincount(cube[drawn.ravel()], minlength=found[-1] + 1)[found] if drawn is not None else evenly * 0
+    small = np.flatnonzero(~areas & ((evenly >= 4) | (lines >= 16)))
+    small = small[((means[small, None] - means[areas]) ** 2).sum(axis=2).min(axis=1) > 20 ** 2]
+    areas[[i for i in small if evenly[i] >= 4 or not _between(means[i], means[areas])]] = True
     k = min(n_colors, int(areas.sum()))
     cv2.setRNGSeed(0)
     criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 0.1)
@@ -146,6 +146,14 @@ def picture_palette(lab: np.ndarray, n_colors: int, drawn: np.ndarray | None = N
     colour_of[found] = nearest
     borders = _borders(picture, colour_of[cube].reshape(picture.shape[:2]), colours)
     return Palette(colours, area, 0.3 * area + 0.7 * distinct / distinct.sum(), borders)
+
+
+def _between(colour: np.ndarray, others: np.ndarray) -> bool:
+    """Whether a colour could be a blend of two others."""
+    a, b = others[:, None], others[None]
+    along = ((colour - a) * (b - a)).sum(axis=2) / np.maximum(((b - a) ** 2).sum(axis=2), 1e-9)
+    nearest = a + along.clip(0, 1)[..., None] * (b - a)
+    return bool((((colour - nearest) ** 2).sum(axis=2) <= 20 ** 2).any())
 
 
 def _borders(picture: np.ndarray, colour: np.ndarray, palette: np.ndarray) -> Borders | None:
