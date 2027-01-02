@@ -588,7 +588,13 @@ fn slices(
     // The newest completed slice: finish time, directory, state, state time.
     let mut newest: Option<(u64, &str, Value, u64)> = None;
     for meta in states {
-        let state = match read_json(workspace, &meta.path) {
+        // A slice of many plates can keep more preflight evidence than one
+        // file transfer allows.
+        let state: Value = match workspace
+            .read_generated_bytes(&meta.path)
+            .map_err(ToolError::from)
+            .and_then(|(_, bytes)| Ok(serde_json::from_slice(&bytes)?))
+        {
             Ok(state) => state,
             Err(error) => {
                 notes.add(&meta.path, &error);
@@ -1083,6 +1089,27 @@ pub(crate) mod tests {
         let root = tempfile::tempdir().unwrap();
         let workspace = Workspace::open(Some(root.path()), None).unwrap();
         (root, workspace)
+    }
+
+    #[test]
+    fn a_slice_state_larger_than_one_transfer_still_counts() {
+        let (_root, workspace) = workspace();
+        create(&workspace, "desk", "Desk organizer", "");
+        slice(&workspace, "desk", "slice-1", 5_000);
+        slice(&workspace, "desk", "slice-2", 6_000);
+        let path = "projects/desk/slice-2/state.json";
+        let mut state = read_json(&workspace, path).unwrap();
+        let bytes = usize::try_from(printable_workspace::MAX_TRANSFER_BYTES).unwrap();
+        state["preflight"] = json!("x".repeat(bytes));
+        workspace
+            .write_generated_bytes(path, &serde_json::to_vec(&state).unwrap(), true)
+            .unwrap();
+        let card = card(&workspace, "desk").unwrap();
+        assert_eq!(card.slices.count, 2);
+        assert_eq!(
+            card.slices.newest.unwrap().output_dir,
+            "projects/desk/slice-2"
+        );
     }
 
     #[test]

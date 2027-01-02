@@ -106,8 +106,9 @@ impl Upload {
         let size = file["size"]
             .as_f64()
             .filter(|n| n.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(n))
-            .ok_or_else(|| invalid("`file.size` must be a whole number of bytes"))?
-            as u64;
+            .ok_or_else(|| {
+                invalid("`file.size` must be a whole number of bytes from 0 to 9007199254740991")
+            })? as u64;
         let digest = &file["digest"];
         let hash = URL_SAFE_NO_PAD
             .decode(
@@ -137,7 +138,7 @@ impl Upload {
         let mime = file["mimeType"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| invalid("`file.mimeType` must be text"))?;
+            .ok_or_else(|| invalid("`file.mimeType` must be text that is not empty"))?;
         Ok(Self {
             id: id.into(),
             binding,
