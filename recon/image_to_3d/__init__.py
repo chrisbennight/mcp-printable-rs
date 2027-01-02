@@ -34,9 +34,10 @@ def _profile(params, size):
         raise ValueError(f"No {material} temperature for this build plate on {printer}. Select a compatible surface.")
     if min(size) < float(profile["outer_wall_line_width"]) - 1e-9:
         raise ValueError("Image is narrower than one line of filament")
-    if round(params["layer_height"], 6) <= 0:
-        raise ValueError("layer_height is too small to write to the print file, which has six decimals")
     first_layer, reach = float(profile["initial_layer_print_height"]), float(profile["printable_height"])
+    if reach / params["layer_height"] > plan_file.MOST_LAYERS:
+        raise ValueError(f"layer_height is too small: up to {reach:g} mm, what the {printer} can print, "
+                         f"a plan file has room for {plan_file.MOST_LAYERS} layers")
     if not first_layer <= params["max_height_mm"] <= reach:
         raise ValueError(f"max_height_mm must be from {first_layer:g} mm, the first layer, to {reach:g} mm, "
                          f"what the {printer} can print")
@@ -346,9 +347,11 @@ def plan(image: Path, output: Path, params: dict) -> dict:
 def _restore(job, sections, height):
     """The print in a plan file, if this printer can make its layers."""
     heights = np.array([h for section in sections for h in section["layer_heights_mm"]])
-    if abs(heights[0] - job.first_layer) > 1e-6 or heights.max() > job.highest_mm + 1e-6:
-        raise ValueError(f"The first layer of the plan must be {job.first_layer:g} mm high "
-                         f"and no layer more than {job.highest_mm:g} mm with this printer and nozzle")
+    lowest = job.params["layer_height"]
+    if (abs(heights[0] - job.first_layer) > 1e-6 or heights.max() > job.highest_mm + 1e-6
+            or (heights[1:] < lowest - 1e-6).any()):
+        raise ValueError(f"The first layer of the plan must be {job.first_layer:g} mm high and the others from "
+                         f"{lowest:g} to {job.highest_mm:g} mm with this layer_height, printer and nozzle")
     if height.max() >= len(heights):
         raise ValueError("heights.png in the plan file has more layers than the sections")
     spools = job.index(section["filament"] for section in sections for _ in section["layer_heights_mm"])

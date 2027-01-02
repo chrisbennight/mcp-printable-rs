@@ -480,7 +480,7 @@ class EditPlans(unittest.TestCase):
 
     def test_a_damaged_plan_file_is_refused(self):
         with self.assertRaisesRegex(ValueError, "layer_height is too small"):
-            _profile({"printer": "P1S", "nozzle_diameter": 0.4, "layer_height": 1e-10}, (12, 12))
+            _profile({"printer": "P1S", "nozzle_diameter": 0.4, "layer_height": 1e-6}, (12, 12))
         broken = self.root / "broken.zip"
         with ZipFile(self.root / "plan.zip") as source, ZipFile(broken, "w") as archive:
             for name in source.namelist():
@@ -490,7 +490,9 @@ class EditPlans(unittest.TestCase):
             self.edit(file=broken)
         heights = np.zeros((4, 4), np.uint16)
         heights[:2, :2] = heights[2:, 2:] = 1
-        job = mock.Mock(first_layer=0.2, highest_mm=0.28)
+        job = mock.Mock(first_layer=0.2, highest_mm=0.28, params={"layer_height": 0.08})
+        with self.assertRaisesRegex(ValueError, "the others from 0.08 to 0.28 mm"):
+            _restore(job, [{"filament": "White", "layer_heights_mm": [0.2, 1e-10]}], heights)
         with self.assertRaisesRegex(ValueError, "only at a corner"):
             _restore(job, [{"filament": "White", "layer_heights_mm": [0.2, 0.08]}], heights)
 

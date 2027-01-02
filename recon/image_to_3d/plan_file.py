@@ -27,6 +27,7 @@ from PIL import Image
 
 NAME = "printable-image-plan"
 VERSION = 1
+MOST_LAYERS = 2 ** 16  # heights.png has 16 bits for each cell
 # What planning again needs from a request; `filaments` already leaves out what the request excluded.
 SETTINGS = ("printer", "size_mm", "nozzle_diameter", "layer_height", "material", "require", "max_colors",
             "max_height_mm", "max_swaps", "quality", "color_model", "build_plate")
