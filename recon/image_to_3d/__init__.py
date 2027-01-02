@@ -12,10 +12,10 @@ from skimage.color import deltaE_ciede2000, rgb2lab
 
 from .detail import LENGTH, LINE, printable
 from .export import PrintPlan, _print_settings, misfit, write_3mf
-from .filaments import outside_measured_conditions, resolve
+from .filaments import candidates, outside_measured_conditions, resolve, select
 from .grid import to_grid
 from .mesh import square_steps
-from .picker import Plan, PlanSettings, StackModel, join_layers, lab_palette, pick_plans
+from .picker import MOST_FILAMENTS, Plan, PlanSettings, Scorer, StackModel, join_layers, pick_plans, picture_palette
 from .verification import verify
 
 Image.MAX_IMAGE_PIXELS = None  # the worker's memory is the only limit
@@ -39,41 +39,66 @@ def _artwork(image, length, nozzle, printer, material, layer_mm, temperature_key
     return Image.fromarray(cells), line_width, size, profile
 
 
-def _choose(image, drawn, library, settings, highest_mm, quality):
-    # Use a small sample to identify promising sequences. Compare the best
-    # candidates again after assigning heights to every pixel at print scale.
-    colors, refine, count = {"fast": (12, 4, 2), "standard": (24, 12, 4), "high": (36, 24, 8)}[quality]
-    sample = image.copy()
-    sample.thumbnail((192, 192), Image.Resampling.BOX)
-    palette = lab_palette(rgb2lab(np.asarray(sample)), colors)
-    candidates = pick_plans(palette, library, settings, top_n=count, refine_top=refine,
-                            repeat_rounds=settings.max_swaps)
-    model = StackModel(library)
-    target = rgb2lab(np.asarray(image))
-    # Match each distinct colour once, however many pixels have it.
-    rgb = np.asarray(image).astype(np.uint32)
-    labels, first, inverse = np.unique((rgb[..., 0] << 16) | (rgb[..., 1] << 8) | rgb[..., 2],
-                                       return_index=True, return_inverse=True)
-    inverse = inverse.reshape(target.shape[:2])
-    colours = target.reshape(-1, 3)[first]
-    best = None
-    for candidate in candidates:
+# How many palette colours to plan with, and how widely to search.
+SEARCH = {
+    "fast": (48, {"width": 32, "variants": 2, "starts": 5}),
+    "standard": (96, {"width": 128, "variants": 4, "starts": 20}),
+    "high": (96, {"width": 256, "variants": 8, "starts": 40}),
+}
+
+
+class _Picture:
+    """A picture at print scale, with each distinct colour once, however many cells have it."""
+
+    def __init__(self, image, drawn):
+        self.drawn = drawn
+        self.lab = rgb2lab(np.asarray(image))
+        rgb = np.asarray(image).astype(np.uint32)
+        _, first, inverse = np.unique((rgb[..., 0] << 16) | (rgb[..., 1] << 8) | rgb[..., 2],
+                                      return_index=True, return_inverse=True)
+        self.inverse = inverse.reshape(self.lab.shape[:2])
+        self.colours = self.lab.reshape(-1, 3)[first]
+
+    def fit(self, candidate, library, settings, highest_mm, required):
+        """Give every cell a height, and the plan the layers that are needed for them."""
         spools = candidate.layer_spools()
-        table = model.tables(spools[None], settings.thickness())[0]
+        table = StackModel(library).tables(spools[None], settings.thickness())[0]
         lab = rgb2lab(table)
-        errors = np.empty((len(labels), len(lab)), dtype=np.float32)
-        for i in range(0, len(labels), 2048):
-            a, b = np.broadcast_arrays(colours[i:i+2048, None, :], lab[None, :, :])
-            errors[i:i+2048] = deltaE_ciede2000(a, b)
-        kept, heights, levels = join_layers(errors, spools, settings.thickness(), highest_mm)
-        height, adjusted = printable(levels[inverse], drawn)
+        errors = np.empty((len(self.colours), len(lab)), dtype=np.float32)
+        for i in range(0, len(errors), 2048):
+            errors[i:i+2048] = deltaE_ciede2000(*np.broadcast_arrays(self.colours[i:i+2048, None, :], lab[None, :, :]))
+        kept, heights, levels = join_layers(errors, spools, settings.thickness(), highest_mm, required)
+        height, adjusted = printable(levels[self.inverse], self.drawn)
         kept, heights = kept[:height.max() + 1], heights[:height.max() + 1]
         actual = Plan(tuple((int(s), len(list(run))) for s, run in itertools.groupby(spools[kept])))
-        error = float(deltaE_ciede2000(target, lab[kept][height]).mean())
-        score = error + settings.swap_penalty * (len(actual.runs) - 1)
-        if best is None or score < best[0]:
-            best = score, actual, heights, height, adjusted, table[kept][height], error
-    return (*best[1:], len(candidates))
+        error = float(deltaE_ciede2000(self.lab, lab[kept][height]).mean())
+        return actual, heights, height, adjusted, table[kept][height], error
+
+
+def _rough_minutes(height, heights, changes, cell_mm, profile):
+    """Printing time without slicing, to compare plans with. Slicing gives the real one.
+
+    Filling takes the profile's speed and flow. The outlines of this kind of
+    picture are mostly short, so they print at about 17 mm/s, and they never
+    take more than the whole layer. That speed and the 600 s to prepare are
+    fitted to six sliced 60 mm pictures, which all came within a fifth.
+    """
+    def number(key):
+        value = profile[key]
+        return float(value[0] if isinstance(value, list) else value)
+
+    flow, width = number("filament_max_volumetric_speed"), number("line_width")
+    area = np.bincount(height.ravel(), minlength=len(heights))[::-1].cumsum()[::-1] * cell_mm ** 2
+    speed = np.minimum(number("internal_solid_infill_speed"), flow / (width * heights))
+    speed[0] = min(speed[0], number("initial_layer_infill_speed"))
+    around = np.pad(height.astype(np.int32), 1, constant_values=-1) + 1
+    # An edge between two heights is an outline of every layer between them.
+    edges = sum(np.bincount(np.maximum(a, b).ravel(), minlength=len(heights) + 1)
+                - np.bincount(np.minimum(a, b).ravel(), minlength=len(heights) + 1)
+                for a, b in ((around[1:], around[:-1]), (around[:, 1:], around[:, :-1])))[1:]
+    walls = np.minimum(edges[::-1].cumsum()[::-1] * cell_mm * number("wall_loops"), area / width)
+    change = number("machine_load_filament_time") + number("machine_unload_filament_time") + 300 / flow
+    return round(float(600 + ((area / width - walls) / speed + walls / 17).sum() + changes * change) / 60)
 
 
 def _thin_features(adjusted, line_width, size, profile, printer):
@@ -101,8 +126,19 @@ def plan(image: Path, output: Path, params: dict) -> dict:
     nozzle = params["nozzle_diameter"]
     plate = params.get("build_plate", "Textured PEI Plate")
     material = params.get("material", "PLA")
-    library, colour_report = resolve(params["filaments"], material, params.get("color_model", "auto"))
-    colors = params["max_colors"]
+    given = params.get("filaments") or candidates(params.get("filament_set") or "table", material)
+    library, colour_report = resolve(given, material, params.get("color_model", "auto"))
+    rows = colour_report.pop("filaments")
+    excluded = {i for hits in select(params.get("exclude", []), rows, material) for i in hits}
+    usable = [i for i in range(len(rows)) if i not in excluded]
+    if not usable:
+        raise ValueError("exclude leaves no filament to plan with")
+    given, library, rows = ([values[i] for i in usable] for values in (given, library, rows))
+    required = select(params.get("require", []), rows, material)
+    for name, hits in zip(params.get("require", []), required):
+        if len(hits) > 1:
+            raise ValueError(f"{name!r} can be any of these, so require one: " + "; ".join(rows[i]["name"] for i in hits))
+    required = {hits[0] for hits in required}
     image, line_width, size, profile = _artwork(image, params["size_mm"], nozzle, printer, material,
                                                 params["layer_height"],
                                                 params.get("temperature_key", "textured_plate_temp"))
@@ -110,28 +146,75 @@ def plan(image: Path, output: Path, params: dict) -> dict:
     if not first_layer <= params["max_height_mm"] <= reach:
         raise ValueError(f"max_height_mm must be from {first_layer:g} mm, the first layer, to {reach:g} mm, "
                          f"what the {printer} can print")
-    settings = PlanSettings(params["max_height_mm"], params["layer_height"], first_layer, colors,
-                            params.get("max_swaps", max(3, colors - 1)))
-    winner, heights, height, adjusted, preview, error, count = _choose(
-        image, line_width > 0, library, settings, min(map(float, profile["max_layer_height"])), params["quality"])
-    tops = np.cumsum(heights).round(6)
-    vertices, triangles = square_steps(height, tops, size)
-    start = library[winner.runs[0][0]].name
-    swaps = []
-    layer = 0
-    for spool, layers in winner.runs:
-        if layer:
-            swaps.append((float(tops[layer]), library[spool].name))
-        layer += layers
-    mesh = PrintPlan(vertices, triangles, tuple(heights.tolist()), start, tuple(swaps))
-    spools = {f["name"]: f | {"color": spool.hex_color} for f, spool in zip(params["filaments"], library)}
-    report = write_3mf(mesh, spools, output / "model.3mf", printer, nozzle, material, plate)
-    report.update(resolution_px=list(image.size),
-                  thin_features=_thin_features(adjusted, line_width, size, profile, printer),
-                  layers=layer, candidates=count, predicted_mean_delta_e_2000=round(error, 3))
-    report.update(colour_report, outside_measured_conditions=outside_measured_conditions(
-        winner.runs, library, heights, nozzle))
-    report["temperature_key"] = params.get("temperature_key", "textured_plate_temp")
-    Image.fromarray(np.rint(preview * 255).astype(np.uint8)).save(output / "preview.png")
-    (output / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    return report
+    most_layers = PlanSettings(params["max_height_mm"], params["layer_height"], first_layer, 1, 0).max_layers
+    limits = {"filaments": min(params.get("max_colors") or MOST_FILAMENTS, MOST_FILAMENTS, len(library)),
+              "changes": most_layers - 1 if params.get("max_swaps") is None else min(params["max_swaps"], most_layers - 1)}
+    picture = _Picture(image, line_width > 0)
+    colours, effort = SEARCH[params["quality"]]
+    palette = picture_palette(picture.lab, colours)
+
+    def search(filaments, changes, spools=library, needed=required, count=1):
+        settings = PlanSettings(params["max_height_mm"], params["layer_height"], first_layer, filaments, changes)
+        return settings, pick_plans(Scorer(palette, spools, settings, needed), count, **effort)
+
+    def deliver(settings, candidate, spools, spool_rows, requested, needed, folder):
+        actual, heights, height, adjusted, preview, error = picture.fit(
+            candidate.plan, spools, settings, min(map(float, profile["max_layer_height"])), needed)
+        tops = np.cumsum(heights).round(6)
+        vertices, triangles = square_steps(height, tops, size)
+        swaps, layer = [], 0
+        for spool, layers in actual.runs:
+            if layer:
+                swaps.append((float(tops[layer]), spools[spool].name))
+            layer += layers
+        mesh = PrintPlan(vertices, triangles, tuple(heights.tolist()), spools[actual.runs[0][0]].name, tuple(swaps))
+        report = write_3mf(mesh, {f["name"]: f | {"color": spool.hex_color} for f, spool in zip(requested, spools)},
+                           folder / "model.3mf", printer, nozzle, material, plate)
+        used = [spool_rows[s] for s in dict.fromkeys(actual.spools())]
+        report.update(
+            resolution_px=list(image.size),
+            thin_features=_thin_features(adjusted, line_width, size, profile, printer),
+            layers=layer, predicted_mean_delta_e_2000=round(error, 3),
+            rough_minutes=_rough_minutes(height, heights, len(swaps), size[0] / image.width, profile),
+            **colour_report, filaments=used if not params.get("filaments") else spool_rows,
+            estimated_colors=[row["name"] for row in used if not row["measured"]],
+            outside_measured_conditions=outside_measured_conditions(actual.runs, spools, heights, nozzle),
+            temperature_key=params.get("temperature_key", "textured_plate_temp"))
+        Image.fromarray(np.rint(preview * 255).astype(np.uint8)).save(folder / "preview.png")
+        return report
+
+    settings, found = search(**limits, count=params.get("plans", 1))
+    if not found:
+        raise ValueError("No plan within these limits shows every required filament")
+    reports = []
+    for number, candidate in enumerate(found, 1):
+        directory = f"plan-{number}" if number > 1 else ""
+        (output / directory).mkdir(exist_ok=True)
+        reports.append(deliver(settings, candidate, library, rows, given, required, output / directory) | {"directory": directory})
+    best = reports[0]
+    best["candidates"] = len(library)
+    best["gains"] = {}
+    used = {"filaments": len(set(found[0].plan.spools())), "changes": len(found[0].plan.runs) - 1}
+    for limit, more, highest in (("filaments", 1, min(MOST_FILAMENTS, len(library))), ("changes", 4, most_layers - 1)):
+        if used[limit] < limits[limit]:
+            gain = 0.0  # the plan does not use all it may
+        elif limits[limit] < highest:
+            _, wider = search(**limits | {limit: min(limits[limit] + more, highest)})
+            gain = max([0.0, *(found[0].error - w.error for w in wider)])
+        else:
+            continue
+        best["gains"][f"{more}_more_{limit}"] = round(gain, 2)
+    if not params.get("filaments") and best["estimated_colors"] and best["color_model"] == "blended_layers":
+        known = [i for i, row in enumerate(rows) if row["measured"]]
+        if known and required <= set(known):
+            spools, spool_rows, requested = ([values[i] for i in known] for values in (library, rows, given))
+            needed = {known.index(i) for i in required}
+            settings, found = search(**limits, spools=spools, needed=needed)
+            for candidate in found:
+                (output / "measured").mkdir()
+                reports.append(deliver(settings, candidate, spools, spool_rows, requested, needed, output / "measured")
+                               | {"directory": "measured"})
+    for report in reports:
+        (output / report["directory"] / "report.json").write_text(
+            json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    return best | {"alternatives": reports[1:]}

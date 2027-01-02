@@ -330,17 +330,17 @@ fn image_to_3d_job() -> Value {
         value["properties"]["sha256"] = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
         value
     };
-    let result = object(
-        json!({
-            "artifacts":object(json!({"project":file(),"preview":file(),"report":file()}), &["project","preview","report"]),
-            "plan":{"type":"object"},
-            "slice":{"type":"object"},
-            "verification":{"type":"object"},
-            "estimates":{"type":"object"},
-            "package":file(),
-        }),
-        &["artifacts", "plan"],
-    );
+    let mut plan = json!({
+        "artifacts":object(json!({"project":file(),"preview":file(),"report":file()}), &["project","preview","report"]),
+        "plan":{"type":"object"},
+        "slice":{"type":"object"},
+        "verification":{"type":"object"},
+        "estimates":{"type":"object"},
+        "package":file(),
+    });
+    plan["alternatives"] =
+        json!({"type":"array","items":object(plan.clone(), &["artifacts", "plan"])});
+    let result = object(plan, &["artifacts", "plan"]);
     object(
         json!({
             "job_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},

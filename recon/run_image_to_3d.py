@@ -47,15 +47,16 @@ def run(request: dict) -> dict:
         raise ValueError("the input is not a supported image") from error
     # Override the slicer's defaults explicitly. A profile alone can change
     # the layer heights and shift every filament change in the project.
-    result["prepare"] = {
-        "printer": {"name": result["printer_profile"], "overrides": result["printer_overrides"]},
-        "process": {"name": result["process_profile"], "overrides": result["process_overrides"]},
-        "filaments": [
-            {"name": result["filament_profile"], "colour": colour,
-             "nozzle": "right" if request["printer"] == "H2D" else None}
-            for colour in result["colors"]
-        ],
-    }
+    for option in (result, *result["alternatives"]):
+        option["prepare"] = {
+            "printer": {"name": option["printer_profile"], "overrides": option["printer_overrides"]},
+            "process": {"name": option["process_profile"], "overrides": option["process_overrides"]},
+            "filaments": [
+                {"name": option["filament_profile"], "colour": colour,
+                 "nozzle": "right" if request["printer"] == "H2D" else None}
+                for colour in option["colors"]
+            ],
+        }
     return result
 
 

@@ -32,10 +32,13 @@ def check_image_to_3d(call, project):
          {"name": "White", "color": "#ECEADE", "td": 5.6, "slot": 1}], nozzle_diameter=0.2, size_mm=15, max_swaps=1)
     # Five saturated bands need all five spools, with the black spool on a second AMS.
     trays = {"#FFFFFF": 2, "#0000FF": 0, "#00FF00": 3, "#FF0000": 1, "#000000": 7}
-    plan = check_picture(call, project, "bands",
-        "iVBORw0KGgoAAAANSUhEUgAAADIAAAAUCAIAAABAqPnNAAAAQ0lEQVR4nM3OsQ0AIBDDQOP9d4YF0DcU+ForUhajPdb1kPe4lSRJkiRJkiRJkiRJkiRJkiRJkiRJkiRJkiRJ8veBuwMn0gUlUZJhswAAAABJRU5ErkJggg==",
+    bands = (
+        "iVBORw0KGgoAAAANSUhEUgAAADIAAAAUCAIAAABAqPnNAAAAQ0lEQVR4nM3OsQ0AIBDDQOP9d4YF0DcU+ForUhajPdb1kPe4lSRJkiRJkiRJkiRJkiRJkiRJkiRJkiRJkiRJ8veBuwMn0gUlUZJhswAAAABJRU5ErkJggg==")
+    plan = check_picture(call, project, "bands", bands,
         [{"name": c, "color": c, "td": 3, "mapping_id": i} for c, i in trays.items()],
-        size_mm=20, material="PETG", max_colors=5)
+        size_mm=20, material="PETG", max_swaps=4)
+    # From the whole filament table, each plan asked for is sliced and one shows the measured colours.
+    check_picture(call, project, "table", bands, None, size_mm=15, max_swaps=3, plans=2)
     # The checked toolpaths must include a filament change above a change of layer height.
     for planned in (split, plan):
         heights = planned["layer_heights_mm"]
@@ -71,7 +74,7 @@ def check_picture(call, project, name, png, filaments, **settings):
     job = call("photo", "image_to_3d", {
         "project_id": project["project_id"], "image": path, "output_dir": name,
         "printer": "P1S", "build_plate": "Textured PEI Plate",
-        "quality": "fast", "filaments": filaments, **settings})
+        "quality": "fast", **({"filaments": filaments} if filaments else {}), **settings})
     deadline = time.monotonic() + 360
     while job["state"] in ("queued", "running") and time.monotonic() < deadline:
         time.sleep(1)
@@ -81,9 +84,12 @@ def check_picture(call, project, name, png, filaments, **settings):
     result = job["result"]
     plan = result["plan"]
     used = {plan["start_slot"], *(swap["slot"] for swap in plan["swaps"])}
-    if (not result["verification"]["ok"] or len(used) != len(filaments)
-            or not result["package"]["path"].endswith("/model.gcode.3mf")):
-        raise ValueError(f"Image to 3D did not deliver a checked {len(filaments)}-colour package")
+    others = result.get("alternatives", [])
+    if (any(not option["verification"]["ok"] or not option["package"]["path"].endswith("/model.gcode.3mf")
+            for option in (result, *others) if option["plan"]["directory"] != "measured")
+            or [option["plan"]["directory"] for option in others] != ([] if filaments else ["plan-2", "measured"])
+            or filaments and len(used) != len(filaments)):
+        raise ValueError(f"Image to 3D did not deliver the checked packages for {name}")
     return plan
 
 

@@ -19,10 +19,13 @@ struct Spool {
     /// Unique label. Without color, a Bambu Lab filament name or code.
     #[schemars(length(min = 1, max = 80))]
     name: String,
-    /// #RRGGBB
+    /// #RRGGBB, or the eight digits a printer reports.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(regex(pattern = "^#[0-9a-fA-F]{6}$"))]
+    #[schemars(regex(pattern = "^#?[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"))]
     color: Option<String>,
+    /// As the printer reports it, with color.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filament_id: Option<String>,
     /// Transmission distance in millimetres.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(max = 100.0), extend("exclusiveMinimum" = 0.0))]
@@ -46,6 +49,14 @@ struct Measured {
     solid: [f64; 3],
     /// Absorption per millimetre.
     absorption: [f64; 3],
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum FilamentSet {
+    Table,
+    Measured,
+    Cmykw,
 }
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize, JsonSchema)]
@@ -94,8 +105,11 @@ fn nozzle() -> f64 {
 fn layer() -> f64 {
     0.04
 }
-fn colors() -> u8 {
-    4
+fn swaps() -> Option<u32> {
+    Some(12)
+}
+fn plans() -> u32 {
+    1
 }
 fn height() -> f64 {
     2.6
@@ -124,19 +138,32 @@ pub struct ImageTo3dRequest {
     #[serde(default)]
     material: Material,
     /// Candidate spools of the chosen material.
-    #[schemars(length(min = 1, max = 32))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     filaments: Vec<Spool>,
-    #[serde(default = "colors")]
-    #[schemars(range(min = 1, max = 32))]
-    max_colors: u8,
+    /// Candidates instead of filaments: the whole table (default), measured ones, or cyan, magenta, yellow, black and white.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filament_set: Option<FilamentSet>,
+    /// Names or codes every plan must use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    require: Vec<String>,
+    /// Names, codes or product lines no plan may use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    exclude: Vec<String>,
+    /// Default no limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    max_colors: Option<u32>,
     /// Greatest print height in millimetres.
     #[serde(default = "height")]
     #[schemars(extend("exclusiveMinimum" = 0))]
     max_height_mm: f64,
-    /// Defaults to three or max_colors minus one, whichever is greater.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(range(max = 63))]
-    max_swaps: Option<u8>,
+    /// Filament changes. null for no limit.
+    #[serde(default = "swaps")]
+    max_swaps: Option<u32>,
+    /// How many clearly different plans to return, best first.
+    #[serde(default = "plans")]
+    #[schemars(range(min = 1))]
+    plans: u32,
     #[serde(default)]
     quality: Quality,
     /// td ignores measured filament values.
@@ -164,13 +191,11 @@ impl ImageTo3dRequest {
                 "use a long side above 0 and up to 350 mm, a 0.2 or 0.4 mm nozzle and a layer_height and max_height_mm above 0",
             ));
         }
-        if !(1..=32).contains(&self.max_colors)
-            || self.max_swaps.is_some_and(|n| n > 63)
-            || !(1..=32).contains(&self.filaments.len())
-        {
-            return Err(invalid(
-                "give 1 to 32 spools, 1 to 32 colours and at most 63 changes",
-            ));
+        if self.max_colors == Some(0) || self.plans == 0 {
+            return Err(invalid("max_colors and plans must be at least 1"));
+        }
+        if self.filament_set.is_some() && !self.filaments.is_empty() {
+            return Err(invalid("give either filaments or filament_set"));
         }
         let mut names = HashSet::new();
         let mut slots = HashSet::new();
@@ -190,13 +215,12 @@ impl ImageTo3dRequest {
                 ));
             }
             if spool.color.as_ref().is_some_and(|color| {
-                !color
-                    .strip_prefix('#')
-                    .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+                let hex = color.strip_prefix('#').unwrap_or(color);
+                ![6, 8].contains(&hex.len()) || !hex.bytes().all(|b| b.is_ascii_hexdigit())
             }) || spool.td.is_some_and(|td| !(td > 0.0 && td <= 100.0))
             {
                 return Err(invalid(
-                    "give color as #RRGGBB and td as a positive distance up to 100 mm",
+                    "give color as #RRGGBB or RRGGBBAA and td as a positive distance up to 100 mm",
                 ));
             }
             if spool.measured.as_ref().is_some_and(|m| {
@@ -221,6 +245,14 @@ impl ImageTo3dRequest {
             .strip_suffix("/model.3mf")
             .expect("resolved model path")
             .to_owned())
+    }
+}
+
+/// Where a plan's file is, relative to the output directory.
+fn within(result: &Value, name: &str) -> String {
+    match result["plan"]["directory"].as_str() {
+        Some(directory) if !directory.is_empty() => format!("{directory}/{name}"),
+        _ => name.into(),
     }
 }
 
@@ -290,7 +322,7 @@ impl ReconWorker {
             .wait_for_worker(control, Phase::WaitingForWorker)
             .await?;
         control.enter(Phase::Generating)?;
-        let plan = self
+        let mut plan = self
             .run_command(
                 self.python_command(&self.image_to_3d_script()),
                 &job,
@@ -308,13 +340,48 @@ impl ReconWorker {
                 "output_dir exists, choose a new directory for a revision",
             ));
         }
+        let alternatives = plan["alternatives"].take();
+        if let Some(fields) = plan.as_object_mut() {
+            fields.remove("alternatives");
+        }
+        let mut result = self.publish_plan(plan, staging.path(), &destination)?;
+        let mut others = Vec::new();
+        for plan in alternatives.as_array().into_iter().flatten() {
+            others.push(self.publish_plan(plan.clone(), staging.path(), &destination)?);
+        }
+        if let Some(plate) = request.build_plate {
+            self.slice_plan(&request, plate, staging.path(), &mut result, control)
+                .await?;
+            // The plan from measured colours is there to compare with.
+            for other in others
+                .iter_mut()
+                .filter(|other| other["plan"]["directory"] != "measured")
+            {
+                self.slice_plan(&request, plate, staging.path(), other, control)
+                    .await?;
+            }
+        }
+        if !others.is_empty() {
+            result["alternatives"] = json!(others);
+        }
+        Ok(result)
+    }
+
+    /// The best plan is in the output directory and every other one in its own subdirectory.
+    fn publish_plan(
+        &self,
+        plan: Value,
+        staging: &Path,
+        destination: &str,
+    ) -> Result<Value, ToolError> {
         let mut result = json!({"plan":plan,"artifacts":{}});
         for (key, name) in [
             ("project", "model.3mf"),
             ("preview", "preview.png"),
             ("report", "report.json"),
         ] {
-            let path = staging.path().join(name);
+            let name = within(&result, name);
+            let path = staging.join(&name);
             let meta = self.workspace.commit_generated_artifact(
                 &format!("{destination}/{name}"),
                 &path,
@@ -323,61 +390,75 @@ impl ReconWorker {
             result["artifacts"][key] = json!(meta);
             result["artifacts"][key]["sha256"] = json!(slicing::hash_file(&path)?);
         }
-        if let Some(plate) = request.build_plate {
-            control.enter(Phase::Slicing)?;
-            let state = self.slice_image(&request, plate, &result, control).await?;
-            control.enter(Phase::Verifying)?;
-            let snapshot_output = |name: &str| {
-                let artifact = &state["artifacts"][name];
-                let snapshot = self
-                    .workspace
-                    .snapshot_artifact(&format!("{destination}/slice/{name}"))?;
-                if artifact["sha256"] != slicing::hash_file(snapshot.path())? {
-                    return Err(reconstruction_error(
-                        "input_changed",
-                        "sliced artifact differs from its recorded hash",
-                    ));
-                }
-                Ok(snapshot)
-            };
-            let gcode = snapshot_output("plate_1.gcode")?;
-            let package = snapshot_output("model.gcode.3mf")?;
-            let check = json!({"project_3mf":staging.path().join("model.3mf"),"gcode":gcode.path(),"package_3mf":package.path(),"plan":plan});
-            let verification = self
-                .run_command(
-                    self.python_command(&self.image_to_3d_script()),
-                    &check,
-                    staging.path(),
-                    UNTIL_CANCELLED,
-                    "filament change verification",
-                    Some(control),
-                )
-                .await?;
-            if verification["ok"] != true {
-                return Err(reconstruction_error(
-                    "print_check_failed",
-                    "the filament changes could not be verified",
-                ));
-            }
-            result["estimates"] = slicing::comparison::native_estimates(gcode.path(), || {
-                if control.cancel.is_cancelled() {
-                    return Err(reconstruction_error("cancelled", "verification cancelled"));
-                }
-                Ok(())
-            })?;
-            result["verification"] = verification;
-            result["slice"] = json!({"handle":state["slice"],"preflight":state["preflight"]["status"],"native_warnings":state["native_warnings"],"settings_substitutions":state["settings_substitutions"]});
-            let package = &state["artifacts"]["model.gcode.3mf"];
-            if package["artifact"]["path"] != format!("{destination}/slice/model.gcode.3mf") {
-                return Err(reconstruction_error(
-                    "protocol",
-                    "slicer reported a different package path",
-                ));
-            }
-            result["package"] = package["artifact"].clone();
-            result["package"]["sha256"] = package["sha256"].clone();
-        }
         Ok(result)
+    }
+
+    async fn slice_plan(
+        &self,
+        request: &ImageTo3dRequest,
+        plate: BuildPlate,
+        staging: &Path,
+        result: &mut Value,
+        control: &JobControl,
+    ) -> Result<(), ToolError> {
+        let output = format!(
+            "{}/{}",
+            request.destination(&self.workspace)?,
+            within(result, "slice")
+        );
+        control.enter(Phase::Slicing)?;
+        let state = self.slice_image(request, plate, result, control).await?;
+        control.enter(Phase::Verifying)?;
+        let snapshot_output = |name: &str| {
+            let artifact = &state["artifacts"][name];
+            let snapshot = self
+                .workspace
+                .snapshot_artifact(&format!("{output}/{name}"))?;
+            if artifact["sha256"] != slicing::hash_file(snapshot.path())? {
+                return Err(reconstruction_error(
+                    "input_changed",
+                    "sliced artifact differs from its recorded hash",
+                ));
+            }
+            Ok(snapshot)
+        };
+        let gcode = snapshot_output("plate_1.gcode")?;
+        let package = snapshot_output("model.gcode.3mf")?;
+        let check = json!({"project_3mf":staging.join(within(result, "model.3mf")),"gcode":gcode.path(),"package_3mf":package.path(),"plan":result["plan"]});
+        let verification = self
+            .run_command(
+                self.python_command(&self.image_to_3d_script()),
+                &check,
+                staging,
+                UNTIL_CANCELLED,
+                "filament change verification",
+                Some(control),
+            )
+            .await?;
+        if verification["ok"] != true {
+            return Err(reconstruction_error(
+                "print_check_failed",
+                "the filament changes could not be verified",
+            ));
+        }
+        result["estimates"] = slicing::comparison::native_estimates(gcode.path(), || {
+            if control.cancel.is_cancelled() {
+                return Err(reconstruction_error("cancelled", "verification cancelled"));
+            }
+            Ok(())
+        })?;
+        result["verification"] = verification;
+        result["slice"] = json!({"handle":state["slice"],"preflight":state["preflight"]["status"],"native_warnings":state["native_warnings"],"settings_substitutions":state["settings_substitutions"]});
+        let package = &state["artifacts"]["model.gcode.3mf"];
+        if package["artifact"]["path"] != format!("{output}/model.gcode.3mf") {
+            return Err(reconstruction_error(
+                "protocol",
+                "slicer reported a different package path",
+            ));
+        }
+        result["package"] = package["artifact"].clone();
+        result["package"]["sha256"] = package["sha256"].clone();
+        Ok(())
     }
 
     async fn slice_image(
@@ -390,14 +471,14 @@ impl ReconWorker {
         let profiles = &result["plan"]["prepare"];
         let handle = SliceHandle {
             project_id: request.project_id.clone(),
-            output_dir: format!("{}/slice", request.output_dir),
+            output_dir: format!("{}/{}", request.output_dir, within(result, "slice")),
         };
         let params = serde_json::from_value(json!({
             "printer":profiles["printer"],"process":profiles["process"],"filaments":profiles["filaments"],
             "project_id":request.project_id,"output_dir":handle.output_dir,"build_plate":plate,
             "timeout_seconds":UNTIL_CANCELLED.as_secs(),
             "clearance":{"timeout_seconds":UNTIL_CANCELLED.as_secs()},
-            "source":format!("{}/model.3mf",request.output_dir)
+            "source":format!("{}/{}",request.output_dir,within(result, "model.3mf"))
         }))?;
         let endpoint = self.config.slicer_endpoint.as_deref();
         let mut state = slicing::forward(endpoint, SliceRequest::Prepare(Box::new(params)))
@@ -498,7 +579,8 @@ mod tests {
     fn request() -> ImageTo3dRequest {
         let request = json!({"action":"image_to_3d","params":{
             "project_id":"part","image":"face.jpg","output_dir":"one","size_mm":40,"printer":"P1S",
-            "filaments":[{"name":"Black","color":"#010203","td":1.2,"slot":1},{"name":"10603"}]
+            "filaments":[{"name":"Black","color":"#010203","td":1.2,"slot":1},{"name":"10603"},
+             {"name":"A1","filament_id":"GFA00","color":"0086D6FF","mapping_id":0}]
         }});
         let contract = crate::resources::contracts::read(
             "printable://contracts/photo/image_to_3d",
@@ -540,10 +622,15 @@ if "project_3mf" in job:
 else:
     assert Path(job["image"]).read_bytes() == b"image bytes"
     assert job["nozzle_diameter"] == 0.4 and job["layer_height"] == 0.04 and job["max_height_mm"] == 2.6
-    Path("model.3mf").write_bytes(b"model")
-    Path("preview.png").write_bytes(b"preview")
-    Path("report.json").write_bytes(b"{}")
-    print(json.dumps({"result":{"prepare":{"printer":{"name":"printer"},"process":{"name":"process"},"filaments":[{"name":"PLA"}]}}}))
+    assert job["max_swaps"] == (None if job["plans"] == 2 else 12)
+    plans = []
+    for directory in ["", "plan-2", "measured"] if job["plans"] == 2 else [""]:
+        Path(directory).mkdir(exist_ok=True)
+        Path(directory, "model.3mf").write_bytes(b"model")
+        Path(directory, "preview.png").write_bytes(b"preview")
+        Path(directory, "report.json").write_bytes(b"{}")
+        plans.append({"directory":directory,"prepare":{"printer":{"name":"printer"},"process":{"name":"process"},"filaments":[{"name":"PLA"}]}})
+    print(json.dumps({"result":plans[0] | {"alternatives":plans[1:]}}))
 "#).unwrap();
         (root, worker)
     }
@@ -600,6 +687,9 @@ else:
             absorption: [1.0; 3],
         });
         assert!(worker.submit_image_to_3d(bad).is_err());
+        let mut bad = request();
+        bad.filament_set = Some(FilamentSet::Table);
+        assert!(worker.submit_image_to_3d(bad).is_err());
         let done = finish(&worker, request()).await;
         assert_eq!(done["state"], "succeeded", "{done}");
         assert_eq!(
@@ -632,6 +722,52 @@ else:
                 .stat_artifact("projects/part/one/model.3mf")
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn image_to_3d_publishes_every_plan_and_slices_the_requested_ones() {
+        let (_root, mut worker) = fixture();
+        let server = MockServer::start().await;
+        worker.config.slicer_endpoint = Some(server.uri());
+        let worker = Arc::new(worker);
+        let workspace = Arc::clone(&worker.workspace);
+        Mock::given(method("POST")).and(path("/slice"))
+        .respond_with(move |request:&wiremock::Request|{
+            let params=request.body_json::<Value>().unwrap()["params"].clone();
+            let output=params["output_dir"].as_str().unwrap();
+            assert_eq!(params["source"], format!("{}/model.3mf", output.strip_suffix("/slice").unwrap()));
+            let mut artifacts=json!({});
+            for (name,bytes) in [("plate_1.gcode",b"; estimated printing time (normal mode) = 2m\n".as_slice()),("model.gcode.3mf",b"package".as_slice())]{
+                let meta=workspace.write_artifact(&format!("projects/part/{output}/{name}"),bytes,false).unwrap();
+                artifacts[name]=json!({"artifact":meta,"sha256":crate::provenance::digest(bytes)});
+            }
+            ResponseTemplate::new(200).set_body_json(json!({"id":"one","status":"completed","source_sha256":crate::provenance::digest(b"model"),"slice":{"project_id":"part","output_dir":output},"preflight":{"status":"modeled_checks_passed"},"final_layout":{"state":"passed"},"artifacts":artifacts}))
+        }).expect(2).mount(&server).await;
+        let job = serde_json::from_value(json!({
+            "project_id":"part","image":"face.jpg","output_dir":"one","size_mm":40,"printer":"P1S",
+            "plans":2,"max_swaps":null,"require":["Black"],"build_plate":"Textured PEI Plate"
+        }))
+        .unwrap();
+        let done = finish(&worker, job).await;
+        assert_eq!(done["state"], "succeeded", "{done}");
+        let result = &done["result"];
+        assert!(result["plan"]["alternatives"].is_null());
+        assert_eq!(
+            result["package"]["path"],
+            "projects/part/one/slice/model.gcode.3mf"
+        );
+        let second = &result["alternatives"][0];
+        assert_eq!(
+            second["package"]["path"],
+            "projects/part/one/plan-2/slice/model.gcode.3mf"
+        );
+        assert_eq!(second["estimates"]["time_native"], "2m");
+        let measured = &result["alternatives"][1];
+        assert_eq!(
+            measured["artifacts"]["preview"]["path"],
+            "projects/part/one/measured/preview.png"
+        );
+        assert!(measured["package"].is_null());
     }
 
     #[tokio::test]

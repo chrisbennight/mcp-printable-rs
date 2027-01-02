@@ -1,6 +1,12 @@
-"""Rank sequences using mean plus half the 95th percentile colour error.
+"""Choose filaments, their order and their thicknesses for one picture.
 
-The ranking follows Kromacut (vycdev/Kromacut, src/lib/autoPaint.ts).
+A plan is scored by how far its colours are from the picture's, both where the
+picture has most area and in every distinct colour it contains, plus a small
+cost for each filament and change. The search builds stacks from the bottom,
+keeps the most promising at every filament change, and then improves the best
+ones step by step. `pick_plans` does both. Another way to lay out filaments
+needs only a function that returns candidates like it.
+
 StackModel predicts the colours. With a solid colour and absorption for each
 filament it blends every layer over the ones below. With only transmission
 distances it uses Garnet Liu's stacked-filament model, doi:10.31224/7794,
@@ -11,9 +17,9 @@ equations 1 to 7. Shared coefficients of that model were fitted on photos of
 from __future__ import annotations
 
 import itertools
-import math
 from dataclasses import dataclass
-from typing import Sequence
+from functools import cached_property
+from typing import Iterable, Iterator, Sequence
 
 import cv2
 import numpy as np
@@ -22,6 +28,13 @@ from skimage.color import deltaE_ciede2000, rgb2lab
 
 # CIEDE2000. Joining layers may cost any colour of the picture at most this much; about 2 is just noticeable.
 JOIN_LOSS = 1.0
+# What a filament change, and a filament, must at least improve the score by.
+CHANGE_COST = 0.1
+FILAMENT_COST = 0.1
+# The slicer's MAXIMUM_EXTRUDER_NUMBER.
+MOST_FILAMENTS = 64
+# Steps along each side of the sRGB cube for which colour errors are looked up.
+CUBE = 65
 
 
 @dataclass(frozen=True)
@@ -42,7 +55,6 @@ class PlanSettings:
     first_layer_mm: float
     max_colors: int
     max_swaps: int
-    swap_penalty: float = 0.1
 
     @property
     def max_layers(self) -> int:
@@ -57,16 +69,52 @@ class PlanSettings:
 @dataclass
 class Palette:
     lab: np.ndarray
-    weight: np.ndarray
+    area: np.ndarray  # share of the picture nearest to each colour
+    weight: np.ndarray  # what an error in each colour counts
+
+    @cached_property
+    def lookup(self) -> np.ndarray:
+        """The error of each colour (column) for evenly spaced sRGB colours, to look up instead of calculating."""
+        steps = np.linspace(0, 1, CUBE)
+        cube = rgb2lab(np.stack(np.meshgrid(steps, steps, steps, indexing="ij"), -1).reshape(-1, 3)).astype(np.float32)
+        return np.stack([deltaE_ciede2000(np.broadcast_to(c, cube.shape), cube)
+                         for c in self.lab.astype(np.float32)], axis=1)
 
 
-def lab_palette(lab: np.ndarray, n_colors: int) -> Palette:
-    pixels = lab.reshape(-1, 3).astype(np.float32)
-    k = min(n_colors, len(np.unique(pixels.round(1), axis=0)))
+def picture_palette(lab: np.ndarray, n_colors: int) -> Palette:
+    """The colours of a picture, including those of small areas.
+
+    Area alone would let a plan drop a colour such as the green of an animal's
+    eyes. So most of the weight is shared between distinct colours, whatever
+    their area. They come from places where neighbouring cells are alike,
+    because blends along an edge are not colours of their own.
+    """
+    lab = lab.astype(np.float32)
+    near = np.ones((3, 3), np.uint8)
+    even = (cv2.dilate(lab, near) - cv2.erode(lab, near)).max(axis=2).ravel() < 12
+    lab = lab.reshape(-1, 3)
+    # Group the cells into cubes with sides of 4 in Lab.
+    cube = ((lab + [0, 128, 128]) // 4).astype(np.int64) @ [4096, 64, 1]
+    count = np.bincount(cube)
+    found = np.flatnonzero(count)
+    count = count[found]
+    means = np.stack([np.bincount(cube, c)[found] for c in lab.T], axis=1) / count[:, None]
+    evenly = np.bincount(cube[even], minlength=found[-1] + 1)[found]
+    areas = evenly >= max(4, 2e-4 * len(lab))
+    if not areas.any():
+        areas[:] = True
+    k = min(n_colors, int(areas.sum()))
     cv2.setRNGSeed(0)
     criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 0.1)
-    _, labels, centres = cv2.kmeans(pixels, k, None, criteria, 3, cv2.KMEANS_PP_CENTERS)
-    return Palette(centres.astype(np.float64), np.bincount(labels.ravel(), minlength=k) / len(labels))
+    _, group, _ = cv2.kmeans(means[areas].astype(np.float32), k, None, criteria, 3, cv2.KMEANS_PP_CENTERS)
+    group = group.ravel()
+    size = np.bincount(group, count[areas], minlength=k)
+    colours = np.stack([np.bincount(group, count[areas] * c, minlength=k) for c in means[areas].T], axis=1) / size[:, None]
+    nearest = ((means[:, None] - colours) ** 2).sum(axis=2).argmin(axis=1)
+    area = np.bincount(nearest, count, minlength=k) / len(lab)
+    apart = deltaE_ciede2000(*np.broadcast_arrays(colours[:, None], colours[None]))
+    distinct = 1 / np.exp(-(apart / 14) ** 2).sum(axis=1)
+    return Palette(colours, area, 0.3 * area + 0.7 * distinct / distinct.sum())
 
 
 @dataclass(frozen=True)
@@ -109,180 +157,237 @@ class StackModel:
         effective_td = 1.48 * np.array([f.td_mm for f in library]) ** 0.22
         self.rate = 13.46 / effective_td[:, None] + k[:, None] * self.absorb
 
+    def bare(self, shape: tuple[int, ...]) -> np.ndarray:
+        """The state of stacks without any layer."""
+        if self.blend:
+            return np.broadcast_to(np.array(self.base), (*shape, 3))
+        return np.broadcast_to([[1.0], [0.0]], (*shape, 2, 3))
+
+    def add(self, state: np.ndarray, spools: np.ndarray, thickness: float) -> np.ndarray:
+        """Put one layer on each stack."""
+        transmission = np.exp(-self.rate[spools] * thickness)
+        if self.blend:
+            return (1.0 - transmission) * self.solid[spools] + transmission * state
+        remaining, loss = state[..., 0, :], state[..., 1, :]
+        return np.stack([remaining * transmission, loss * transmission + self.absorb[spools] * (1.0 - transmission)], -2)
+
+    def colours(self, state: np.ndarray) -> np.ndarray:
+        """What each stack looks like from above (sRGB)."""
+        return to_srgb(state) if self.blend else 1.0 - (1.0 - state[..., 0, :]) * state[..., 1, :]
+
     def tables(self, layer_spools: np.ndarray, thickness: np.ndarray) -> np.ndarray:
         """Add each new layer above the previous stack, keeping every possible height (sRGB)."""
         table = np.ones((*layer_spools.shape, 3))
-        if self.blend:
-            below = np.array(self.base)
-            for i, spools in enumerate(layer_spools.T):
-                transmission = np.exp(-self.rate[spools] * thickness[i])
-                below = (1.0 - transmission) * self.solid[spools] + transmission * below
-                table[:, i] = below
-            return to_srgb(table)
-        remaining = 1.0
-        loss = 0.0
+        state = self.bare(layer_spools.shape[:1])
         for i, spools in enumerate(layer_spools.T):
-            transmission = np.exp(-self.rate[spools] * thickness[i])
-            remaining = remaining * transmission
-            loss = loss * transmission + self.absorb[spools] * (1.0 - transmission)
-            table[:, i] = 1.0 - (1.0 - remaining) * loss
+            state = self.add(state, spools, thickness[i])
+            table[:, i] = self.colours(state)
         return table
 
 
-def weighted_percentile(values: np.ndarray, weight: np.ndarray, q: float) -> np.ndarray:
-    """Per row of `values` (B, P): smallest value whose cumulative weight reaches q."""
-    order = np.argsort(values, axis=1)
-    v = np.take_along_axis(values, order, axis=1)
-    cw = np.cumsum(weight[order], axis=1)
-    idx = np.argmax(cw >= q * cw[:, -1:] - 1e-12, axis=1)
-    return v[np.arange(len(v)), idx]
-
-
-def plan_scores(plans: Sequence[Plan], palette: Palette, model: StackModel, settings: PlanSettings,
-                chunk: int = 128) -> np.ndarray:
-    thickness = settings.thickness()
-    out = np.empty(len(plans))
-    for start in range(0, len(plans), chunk):
-        batch = plans[start:start + chunk]
-        layers = np.stack([p.layer_spools() for p in batch])
-        tables = rgb2lab(model.tables(layers, thickness))
-        a, b = np.broadcast_arrays(palette.lab[None, :, None, :], tables[:, None, :, :])
-        err = deltaE_ciede2000(a, b).min(axis=2)
-        score = err @ palette.weight + 0.5 * weighted_percentile(err, palette.weight, 0.95)
-        swaps = np.array([len(p.runs) - 1 for p in batch])
-        out[start:start + len(batch)] = score + settings.swap_penalty * swaps
-    return out
-
-
-def even_split(spools: Sequence[int], n_layers: int) -> Plan:
-    r = len(spools)
-    counts = [n_layers // r + (1 if i < n_layers % r else 0) for i in range(r)]
-    return Plan(tuple(zip(spools, counts)))
-
-
-def valid_sequence(spools: Sequence[int], settings: PlanSettings) -> bool:
-    return (len(spools) <= settings.max_swaps + 1 and len(set(spools)) <= settings.max_colors
-            and all(a != b for a, b in zip(spools, spools[1:])) and len(spools) <= settings.max_layers)
-
-
-def refine_split(plan: Plan, palette: Palette, model: StackModel, settings: PlanSettings,
-                 max_rounds: int = 60) -> tuple[Plan, float]:
-    """Move layers between runs while that lowers the score (best move first)."""
-    best = plan
-    best_score = float(plan_scores([plan], palette, model, settings)[0])
-    for _ in range(max_rounds):
-        counts = [n for _, n in best.runs]
-        moves = []
-        for i, j in itertools.permutations(range(len(counts)), 2):
-            for step in (8, 4, 2, 1):
-                if counts[i] - step >= 1:
-                    c = counts.copy()
-                    c[i] -= step
-                    c[j] += step
-                    moves.append(Plan(tuple(zip(best.spools(), c))))
-        if not moves:
-            break
-        scores = plan_scores(moves, palette, model, settings)
-        k = int(scores.argmin())
-        if scores[k] >= best_score - 1e-6:
-            break
-        best, best_score = moves[k], float(scores[k])
-    return best, best_score
-
-
-def _insertions(plan: Plan, n_spools: int, settings: PlanSettings) -> list[Plan]:
-    """Plans with one more run, taking layers from the run it is inserted into or next to."""
-    seq = list(plan.spools())
-    counts = [n for _, n in plan.runs]
-    allowed = range(n_spools) if len(set(seq)) < settings.max_colors else sorted(set(seq))
-    out = []
-    for pos in range(len(seq) + 1):
-        for s in allowed:
-            new_seq = seq[:pos] + [s] + seq[pos:]
-            if not valid_sequence(new_seq, settings):
-                continue
-            donor = min(pos, len(seq) - 1)
-            give = counts[donor] // 2
-            if give < 1:
-                continue
-            c = counts.copy()
-            c[donor] -= give
-            c.insert(pos, give)
-            out.append(Plan(tuple(zip(new_seq, c))))
-    return out
-
-
-@dataclass
+@dataclass(frozen=True)
 class Candidate:
     plan: Plan
     score: float
+    error: float  # expected mean dE2000 over the picture
 
 
-def pick_plans(palette: Palette, library: Sequence[Spool], settings: PlanSettings,
-               top_n: int = 5, refine_top: int = 40,
-               exhaustive_limit: int = 1500, beam_width: int = 64, repeat_rounds: int = 3) -> list[Plan]:
-    model = StackModel(library)
-    n = len(library)
-    max_distinct_runs = min(settings.max_colors, settings.max_swaps + 1, settings.max_layers, n)
-    total = sum(math.perm(n, r) for r in range(1, max_distinct_runs + 1))
-    pool: dict[tuple[int, ...], float] = {}
-    exhaustive = total <= exhaustive_limit
-    if exhaustive:
-        seqs = [s for r in range(1, max_distinct_runs + 1) for s in itertools.permutations(range(n), r)]
-        scores = plan_scores([even_split(s, settings.max_layers) for s in seqs], palette, model, settings)
-        pool = dict(zip(seqs, scores))
-    else:
-        frontier = [(s,) for s in range(n)]
-        for r in range(1, max_distinct_runs + 1):
-            scores = plan_scores([even_split(s, settings.max_layers) for s in frontier], palette, model, settings)
-            pool.update(zip(frontier, scores))
-            keep = [frontier[i] for i in np.argsort(scores)[:beam_width]]
-            frontier = [s + (x,) for s in keep for x in range(n) if x not in s]
-    ranked = sorted(pool, key=pool.get)[:refine_top]
-    refined: dict[tuple, Candidate] = {}
-    for seq in ranked:
-        plan, score = refine_split(even_split(seq, settings.max_layers), palette, model, settings)
-        refined[plan.runs] = Candidate(plan, score)
-    # Repeated filaments and extra runs within the swap limit.
-    # Every refined plan may grow: a short plan (white, black) can become the
-    # best once a run is repeated (white, black, white) even when it ranked
-    # low without the repeat.
-    frontier = list(refined.values())
-    for _ in range(repeat_rounds):
-        grown = []
-        for cand in frontier:
-            options = _insertions(cand.plan, n, settings)
-            if not options:
-                continue
-            scores = plan_scores(options, palette, model, settings)
-            for k in np.argsort(scores)[:3]:
-                plan, score = refine_split(options[k], palette, model, settings)
-                if score < cand.score - 0.05 and plan.runs not in refined:
-                    c = Candidate(plan, score)
-                    refined[plan.runs] = c
-                    grown.append(c)
-        if not grown:
+class Scorer:
+    """Score plans for one picture. Lower is better."""
+
+    def __init__(self, palette: Palette, library: Sequence[Spool], settings: PlanSettings,
+                 required: Iterable[int] = ()):
+        self.model = StackModel(library)
+        self.library, self.settings, self.required = library, settings, frozenset(required)
+        self.area, self.weight = palette.area.astype(np.float32), palette.weight.astype(np.float32)
+        lab = rgb2lab(np.array([list(bytes.fromhex(f.hex_color[1:])) for f in library]) / 255.0)
+        self.alike = deltaE_ciede2000(*np.broadcast_arrays(lab[:, None], lab[None])) < 6
+        self.lookup = palette.lookup
+
+    def errors(self, srgb: np.ndarray) -> np.ndarray:
+        """The error of each palette colour (last axis) for each given colour."""
+        r, g, b = np.moveaxis(np.rint(srgb.clip(0, 1) * (CUBE - 1)).astype(np.intp), -1, 0)
+        return self.lookup[(r * CUBE + g) * CUBE + b]
+
+    def mismatch(self, errors: np.ndarray) -> np.ndarray:
+        """Combine palette errors so that one large error counts more than several small ones."""
+        return errors @ self.weight + 0.5 * np.sqrt(errors ** 2 @ self.weight)
+
+    def rate(self, plans: Sequence[Plan]) -> list[Candidate]:
+        thickness = self.settings.thickness()
+        rated = []
+        for start in range(0, len(plans), 256):
+            batch = plans[start:start + 256]
+            layers = np.stack([p.layer_spools() for p in batch])
+            errors = self.errors(self.model.tables(layers, thickness))
+            best = errors.min(axis=1)
+            score = self.mismatch(best) + [CHANGE_COST * (len(p.runs) - 1) + FILAMENT_COST * len(set(p.spools()))
+                                           for p in batch]
+            if self.required:
+                # A filament above the highest layer any colour needs is not printed.
+                top = errors.argmin(axis=1).max(axis=1)
+                score[[not self.required <= set(row[:t + 1]) for row, t in zip(layers, top)]] = np.inf
+            rated += map(Candidate, batch, score.tolist(), (best @ self.area).tolist())
+        return rated
+
+    def different(self, candidates: Iterable[Candidate], others: Sequence[Candidate]) -> Iterator[Candidate]:
+        """The candidates that differ from all the others in the colours they use or by at least three changes."""
+        for c in candidates:
+            for other in others:
+                same = self.alike[np.ix_(list(set(c.plan.spools())), list(set(other.plan.spools())))]
+                if same.any(axis=0).all() and same.any(axis=1).all() and abs(len(c.plan.runs) - len(other.plan.runs)) < 3:
+                    break
+            else:
+                yield c
+
+
+def build_stacks(scorer: Scorer, width: int, variants: int) -> list[Candidate]:
+    """Add one filament at a time to the most promising stacks, from the bottom up.
+
+    `variants` is how many thicknesses to keep of stacks with the same filaments
+    and the same one on top.
+    """
+    model, settings = scorer.model, scorer.settings
+    n, most = len(scorer.library), settings.max_layers
+    spools = np.arange(n)
+    required = np.isin(spools, list(scorer.required))
+    sizes = np.unique(np.geomspace(1, max(1, most // 2), 12).astype(int))
+    # The bottom filament fills whatever height the others leave, so start from a thick one.
+    state = model.add(model.bare((n,)), spools, settings.layer_mm * max(1, most // 2))
+    errors = scorer.errors(model.colours(state))
+    runs = [((s, 0),) for s in range(n)]
+    used, has = np.zeros(n, dtype=int), np.eye(n, dtype=bool)
+    found = {}
+    best, since = np.inf, 0
+    for changes in range(settings.max_swaps + 1):
+        cost = scorer.mismatch(errors) + FILAMENT_COST * has.sum(axis=1) + CHANGE_COST * changes
+        complete = (has | ~required).all(axis=1)
+        for i in np.flatnonzero(complete):
+            found[Plan(((runs[i][0][0], most - int(used[i])), *runs[i][1:]))] = cost[i]
+        lowest = cost[complete].min(initial=np.inf)
+        since = 0 if lowest < best - 1e-6 else since + 1
+        best = min(best, lowest)
+        # Without a limit, stop once further changes no longer help.
+        if changes == settings.max_swaps or best < np.inf and since > 3:
             break
-        frontier = sorted(grown, key=lambda c: c.score)[:10]
-    best = sorted(refined.values(), key=lambda c: c.score)
-    # One entry per distinct spool sequence (keep its best split).
-    seen, out = set(), []
-    for c in best:
-        if c.plan.spools() not in seen:
-            seen.add(c.plan.spools())
-            out.append(c)
-    return [c.plan for c in out[:top_n]]
+        shape = len(runs), n
+        below = state[:, None]
+        reached = np.broadcast_to(errors[:, None], (*shape, errors.shape[1]))
+        rows, states, reaches = [], [], []
+        for size in range(1, sizes[-1] + 1):
+            below = model.add(below, spools, settings.layer_mm)
+            reached = np.minimum(reached, scorer.errors(model.colours(below)))
+            if size in sizes:
+                value = scorer.mismatch(reached) + 0.1 * settings.layer_mm * size
+                value[used + size >= most] = np.inf
+                rows.append(value)
+                states.append(below)
+                reaches.append(reached)
+        value = np.stack(rows, axis=2)
+        after = has[:, None] | np.eye(n, dtype=bool)
+        missing = (required & ~after).sum(axis=2)
+        value += (FILAMENT_COST * after.sum(axis=2) + missing)[..., None]  # a push towards the required ones
+        value[((after | required).sum(axis=2) > settings.max_colors) | (missing > settings.max_swaps - changes - 1)] = np.inf
+        value[np.arange(len(runs)), [r[-1][0] for r in runs]] = np.inf
+        kept, alike = [], {}
+        for flat in np.argsort(value, axis=None)[:width * 12]:
+            i, s, k = map(int, np.unravel_index(flat, value.shape))
+            if not np.isfinite(value[i, s, k]):
+                break
+            kind = after[i, s].tobytes(), s
+            if alike.get(kind, 0) < variants:
+                alike[kind] = alike.get(kind, 0) + 1
+                kept.append((i, s, k))
+                if len(kept) == width:
+                    break
+        if not kept:
+            break
+        state = np.stack([states[k][i, s] for i, s, k in kept])
+        errors = np.stack([reaches[k][i, s] for i, s, k in kept])
+        used = np.array([used[i] + sizes[k] for i, _, k in kept])
+        has = np.stack([after[i, s] for i, s, _ in kept])
+        runs = [(*runs[i], (s, int(sizes[k]))) for i, s, k in kept]
+    return scorer.rate(sorted(found, key=found.get))
+
+
+def _variations(plan: Plan, n_spools: int, settings: PlanSettings) -> list[Plan]:
+    """Plans one step away: another thickness, filament or order, or one run more or less."""
+    runs = list(plan.runs)
+    found = {}
+
+    def offer(changed: list[tuple[int, int]]) -> None:
+        merged: list[tuple[int, int]] = []
+        for s, n in changed:
+            if n and merged and merged[-1][0] == s:
+                merged[-1] = s, merged[-1][1] + n
+            elif n:
+                merged.append((s, n))
+        # The bottom run takes up the difference in height.
+        merged[0] = merged[0][0], merged[0][1] + settings.max_layers - sum(n for _, n in merged)
+        if (merged[0][1] > 0 and len(merged) <= settings.max_swaps + 1
+                and len({s for s, _ in merged}) <= settings.max_colors):
+            found[Plan(tuple(merged))] = None
+
+    for i, (spool, n) in enumerate(runs):
+        below, above = runs[:i], runs[i + 1:]
+        for s in range(n_spools):
+            offer([*below, (s, n), *above])
+            offer([(s if other == spool else other, m) for other, m in runs])
+            for thick in (1, 2, 4, 10):
+                offer([*below, (spool, n), (s, thick), *above])
+        for step in (-8, -4, -2, -1, 1, 2, 4, 8) if i else ():
+            if n + step >= 0:
+                offer([*below, (spool, n + step), *above])
+                if runs[i - 1][1] >= step and i > 1:
+                    offer([*below[:-1], (runs[i - 1][0], runs[i - 1][1] - step), (spool, n + step), *above])
+        if i and above:
+            offer([*below, above[0], (spool, n), *above[1:]])
+    found.pop(plan, None)
+    return list(found)
+
+
+def improve(candidate: Candidate, scorer: Scorer, avoid: Sequence[Candidate] = ()) -> Candidate:
+    """Take the best step until none helps, without becoming like the plans to avoid."""
+    while True:
+        options = scorer.rate(_variations(candidate.plan, len(scorer.library), scorer.settings))
+        better = sorted((c for c in options if c.score < candidate.score - 1e-3), key=lambda c: c.score)
+        step = next(scorer.different(better, avoid), None)
+        if step is None:
+            return candidate
+        candidate = step
+
+
+def pick_plans(scorer: Scorer, count: int = 1, width: int = 128, variants: int = 4, starts: int = 20) -> list[Candidate]:
+    """Up to `count` clearly different plans, best first."""
+    settings, required = scorer.settings, scorer.required
+    if len(required) > min(settings.max_colors, settings.max_swaps + 1, settings.max_layers):
+        raise ValueError(f"{len(required)} required filaments do not fit within {settings.max_colors} filaments, "
+                         f"{settings.max_swaps} changes and {settings.max_layers} layers")
+    stacks = sorted((c for c in build_stacks(scorer, width, variants) if c.score < np.inf), key=lambda c: c.score)
+    # Stacks that are alike mostly end up as the same plan.
+    begin: list[Candidate] = []
+    while len(begin) < max(starts, 2 * count) and (stack := next(scorer.different(stacks, begin), None)):
+        begin.append(stack)
+    improved = sorted((improve(c, scorer) for c in begin), key=lambda c: c.score)
+    chosen = improved[:1]
+    while len(chosen) < count:
+        again = list(itertools.islice(scorer.different([*improved, *begin], chosen), 5))
+        if not again:
+            break
+        chosen.append(min((improve(c, scorer, chosen) for c in again), key=lambda c: c.score))
+    return sorted(chosen, key=lambda c: c.score)
 
 
 def join_layers(error: np.ndarray, layer_spools: np.ndarray, thickness: np.ndarray,
-                highest_mm: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                highest_mm: float, required: Iterable[int] = ()) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Join thin layers of one filament where the picture does not need the steps between them.
 
     `error` is the error of each picture colour (row) at the top of each layer
     (column), and is used as working space. Returns the layers whose tops remain,
     the height of each, and the remaining layer that suits each colour best. The
     result is as if the layers between two remaining tops were printed as one.
-    The first layer never changes, and layers no colour needs at the top go.
+    The first layer never changes, and layers no colour needs at the top go,
+    except the last one of a required filament.
     """
     allowed = error.min(axis=1) + JOIN_LOSS
     heights = thickness.astype(float)
@@ -297,7 +402,9 @@ def join_layers(error: np.ndarray, layer_spools: np.ndarray, thickness: np.ndarr
         # How far each colour stays below its limit if its best layer top goes.
         left = np.full(error.shape[1], JOIN_LOSS)
         np.minimum.at(left, nearest[:, 0], allowed - error[np.arange(len(error)), nearest[:, 1]])
-        gone = max((i for i, above in zip(kept[1:], [*kept[2:], None]) if above is None or (
+        top = kept[-1]
+        fixed = layer_spools[top] in required and layer_spools[top] not in layer_spools[kept[:-1]]
+        gone = max((i for i, above in zip(kept[1:], [*kept[2:], None]) if above is None and not fixed or above and (
                     layer_spools[i] == layer_spools[above] and heights[i] + heights[above] <= highest_mm + 1e-9)),
                    key=left.__getitem__, default=None)
         if gone is None or left[gone] < 0:

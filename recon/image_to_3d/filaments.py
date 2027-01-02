@@ -19,6 +19,10 @@ from .picker import Spool, StackModel, to_linear, to_srgb
 TABLE = Path(__file__).with_name("filaments.json")
 # The product line whose slicer profile each material uses.
 SLICED_LINE = {"PLA": "PLA Basic", "PETG": "PETG HF"}
+# Lines left out of a search of the whole table: one flat colour does not
+# describe them, or they need other print settings than the line being sliced.
+SPECIAL = frozenset("aero cf dynamic galaxy gf glow marble metal silk silk+ sparkle support wood".split())
+CMYKW = ("Cyan", "Magenta", "Yellow", "Black", "White")
 
 
 def words(text: str) -> frozenset[str]:
@@ -89,6 +93,46 @@ def find(name: str, material: str, entries: list[dict]) -> dict:
                      "from the table. The closest are: " + "; ".join(close))
 
 
+def candidates(filament_set: str, material: str) -> list[dict]:
+    """The filaments of a named set, as a request would give them."""
+    if filament_set == "cmykw":
+        return [{"name": name} for name in CMYKW]
+    entries = json.loads(TABLE.read_text(encoding="utf-8"))["filaments"]
+    chosen = []
+    for e in entries:
+        suits = (any("solid" in v for v in e["values"]) if filament_set == "measured" else not words(e["line"]) & SPECIAL)
+        if suits and not words(title(e)) & SPECIAL and words(material) <= words(e["line"]) and len(listed_colours(e)) and all(
+                len(v.get("colors", [])) < 2 for v in e["values"]):
+            entry = find(title(e), material, entries)  # one filament can be listed under two codes
+            if entry not in chosen:
+                chosen.append(entry)
+    if not chosen:
+        raise ValueError(f"The table has no measured {material} filament")
+    return [{"name": title(e)} for e in chosen]
+
+
+def select(names: list[str], rows: list[dict], material: str) -> list[list[int]]:
+    """The candidates each name stands for: a label, a code, a colour name or a whole product line."""
+    entries = json.loads(TABLE.read_text(encoding="utf-8"))["filaments"]
+    found = []
+    for name in names:
+        hits = [i for i, row in enumerate(rows) if row["name"].lower() == name.strip().lower()]
+        if not hits:
+            titles = [title(e) for e in matches(name, material, entries)]
+            hits = [i for i, row in enumerate(rows) if row["filament"] in titles]
+        if not hits:
+            raise ValueError(f"{name!r} is not one of the candidate filaments")
+        found.append(hits)
+    return found
+
+
+def reported(given: dict, table: dict) -> str | None:
+    """The table's name for a loaded spool, from the filament ID and colour the printer reports."""
+    line, color = table["lines"].get(given.get("filament_id")), given.get("color")
+    return next((title(e) for e in table["filaments"] if e["line"] == line and any(
+        v["source"] == "orca" and v["colors"] == [color] for v in e["values"])), None)
+
+
 def advertised_solid(color: str) -> np.ndarray:
     return to_linear(np.frombuffer(bytes.fromhex(color[1:]), np.uint8) / 255)
 
@@ -112,7 +156,10 @@ def resolve(filaments: list[dict], material: str, color_model: str) -> tuple[lis
     spools, rows, notes = [], [], []
     any_measured = replaced = False
     for given in filaments:
-        name, color = given["name"], given.get("color", "").upper()
+        # A printer reports RRGGBBAA. The last two digits are the opacity.
+        color = given.get("color", "").upper()
+        color = color and "#" + color.lstrip("#")[:6]
+        name = reported(given | {"color": color}, table) or given["name"]
         if color:
             # A label may belong to any brand, so without a code or full name
             # the colour must agree. A filament with several colours may be
@@ -133,6 +180,7 @@ def resolve(filaments: list[dict], material: str, color_model: str) -> tuple[lis
         values = entry["values"] if entry else []
         measured = next((v for v in similar["values"] if "solid" in v), None) if similar else None
 
+        name = given["name"]
         row = {"name": name, "filament": title(entry) if entry else None, "color_source": "entered"}
         if not color:
             value = next((v for v in values if "colors" in v), None)
@@ -182,6 +230,7 @@ def resolve(filaments: list[dict], material: str, color_model: str) -> tuple[lis
     for spool, (row, estimated, source, td_source) in zip(spools, rows):
         row |= ({"solid": [round(x, 4) for x in spool.solid], "absorption": [round(x, 2) for x in spool.absorption],
                  "source": source} if blend else {"td": round(spool.td_mm, 2), "source": td_source})
+        row["measured"] = blend and not estimated
     if blend:
         unused = [f["name"] for f, (_, estimated, *_) in zip(filaments, rows) if "td" in f and not estimated]
         if unused:
