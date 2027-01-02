@@ -155,7 +155,7 @@ def plan(image: Path, output: Path, params: dict) -> dict:
     highest_mm = min(map(float, profile["max_layer_height"]))
     picture = _Picture(image, line_width > 0)
     colours, effort = SEARCH[params["quality"]]
-    palette = picture_palette(picture.lab, colours)
+    palette = picture_palette(picture.lab, colours, picture.drawn)
 
     def search(filaments, changes, spools=library, needed=required, count=1):
         settings = PlanSettings(params["max_height_mm"], params["layer_height"], first_layer, filaments, changes)
@@ -195,7 +195,7 @@ def plan(image: Path, output: Path, params: dict) -> dict:
         plans.append(candidate.plan)
 
     reports, plans, printed, wanted = [], [], [], params.get("plans", 1)
-    for count in (wanted, wanted + 4):  # look further only if no plan could be delivered
+    for count in (wanted, wanted + 4):  # look further only if a plan could not be delivered
         settings, found = search(**limits, count=count)
         for candidate in found:
             folder = output / f"plan-{len(reports) + 1}" if reports else output
@@ -203,9 +203,9 @@ def plan(image: Path, output: Path, params: dict) -> dict:
             deliver(settings, candidate, library, rows, given, required, folder)
             if len(reports) == wanted:
                 break
-        if reports:
+        if len(reports) in (wanted, len(found)):
             break
-    else:
+    if not reports:
         raise ValueError("No plan was found within these limits that shows every required filament")
     best = reports[0]
     best["candidates"] = len(library)
@@ -216,7 +216,8 @@ def plan(image: Path, output: Path, params: dict) -> dict:
             gain = 0.0  # the plan does not use all it may
         elif limits[limit] < highest:
             wider, more_plans = search(**limits | {limit: min(limits[limit] + more, highest)})
-            errors = [picture.fit(w.plan, library, wider, highest_mm, required)[-1] for w in more_plans]
+            prints = [picture.fit(w.plan, library, wider, highest_mm, required) for w in more_plans]
+            errors = [p[-1] for p in prints if required <= set(p[0].spools())]
             gain = max(0.0, best["predicted_mean_delta_e_2000"] - min(errors, default=math.inf))
         else:
             continue

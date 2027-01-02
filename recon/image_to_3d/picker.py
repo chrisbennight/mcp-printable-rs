@@ -103,13 +103,14 @@ class Palette:
                                for c in self.lab.astype(np.float32)], axis=1)
 
 
-def picture_palette(lab: np.ndarray, n_colors: int) -> Palette:
+def picture_palette(lab: np.ndarray, n_colors: int, drawn: np.ndarray | None = None) -> Palette:
     """The colours of a picture, including those of small areas.
 
     Area alone would let a plan drop a colour such as the green of an animal's
     eyes. So most of the weight is shared between distinct colours, whatever
     their area. They come from places where neighbouring cells are alike,
-    because blends along an edge are not colours of their own.
+    because blends along an edge are not colours of their own. Cells of thin
+    `drawn` lines are not blends.
     """
     picture = lab = lab.astype(np.float32)
     near = np.ones((3, 3), np.uint8)
@@ -126,6 +127,8 @@ def picture_palette(lab: np.ndarray, n_colors: int) -> Palette:
     if not areas.any():
         areas[:] = True
     # Even in a large picture, the smallest parts count if nothing else has a colour like theirs.
+    if drawn is not None:
+        evenly = np.bincount(cube[even | drawn.ravel()], minlength=found[-1] + 1)[found]
     small = np.flatnonzero(~areas & (evenly >= 4))
     areas[small[((means[small, None] - means[areas]) ** 2).sum(axis=2).min(axis=1) > 20 ** 2]] = True
     k = min(n_colors, int(areas.sum()))

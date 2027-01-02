@@ -433,7 +433,20 @@ class ImageTo3D(unittest.TestCase):
             prints = [(o["slots"][str(o["start_slot"])]["name"], str(o["swaps"]), str(o["layer_heights_mm"]))
                       for o in (result, *result["alternatives"])]
             self.assertEqual(len(prints), len(set(prints)))
+            self.assertGreater(len(prints), 1)
             self.assertEqual(result["color_model"], "td")
+
+    def test_a_thin_coloured_line_is_printed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            image = Image.new("RGB", (400, 400), "#FFFFFF")
+            image.paste("#007A33", (196, 60, 204, 340))
+            image.save(directory / "input.png")
+            result = plan(directory / "input.png", directory, {
+                "printer": "P1S", "size_mm": 20, "nozzle_diameter": 0.4, "layer_height": 0.08, "max_height_mm": 1,
+                "quality": "fast", "max_swaps": 1,
+                "filaments": [{"name": "Paper", "color": "#FFFFFF", "td": 2}, {"name": "Green", "color": "#007A33", "td": 1}]})
+            self.assertEqual(len(result["slots"]), 2)
 
     def test_two_colours_preserve_slots_and_match_project(self):
         with tempfile.TemporaryDirectory() as tmp:
