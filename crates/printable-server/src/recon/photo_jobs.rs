@@ -305,9 +305,14 @@ impl PhotoJobs {
             }
             let (_, bytes) = self.workspace.read_generated_bytes(&record_path(id))?;
             let mut record: Value = serde_json::from_slice(&bytes)?;
-            // Image to 3D jobs limited the number of layers before they limited the height.
-            if let Some(request) = record.get_mut("request").and_then(Value::as_object_mut) {
-                request.remove("max_layers");
+            // Image to 3D jobs used to limit the number of layers, the first 0.16 mm high.
+            if let Some(request) = record.get_mut("request").and_then(Value::as_object_mut)
+                && let Some(layers) = request.remove("max_layers")
+                && let Some(layers) = layers.as_f64()
+                && let Some(height) = request.get("layer_height").and_then(Value::as_f64)
+            {
+                let limit = 0.16 + (layers - 1.0) * height;
+                request.insert("max_height_mm".into(), json!(limit));
             }
             let mut record: Record = serde_json::from_value(record)?;
             if record.format_version != 1 || &record.job_id != id {
@@ -1133,8 +1138,16 @@ print(json.dumps({'result':{'seed':request['seed'],'triangles':1}}))
                 .unwrap();
         }
         worker.photo_jobs.initialize().unwrap();
-        let job = worker.photo_jobs.status(query(&id)).unwrap();
+        let job = worker
+            .photo_jobs
+            .status(PhotoJobRequest {
+                detail: true,
+                ..query(&id)
+            })
+            .unwrap();
         assert_eq!(job["state"], "succeeded");
+        let height = job["request"]["max_height_mm"].as_f64().unwrap();
+        assert!((height - 2.64).abs() < 1e-9, "{height}");
     }
 
     #[test]

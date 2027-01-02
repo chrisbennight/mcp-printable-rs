@@ -30,7 +30,7 @@ def _artwork(image, length, nozzle, printer, material, layer_mm, temperature_key
            for key in (temperature_key, temperature_key + "_initial_layer")):
         raise ValueError(f"No {material} temperature for this build plate on {printer}. Select a compatible surface.")
     line = float(profile["outer_wall_line_width"])
-    if min(size) < line:
+    if min(size) < line - 1e-9:
         raise ValueError("Image is narrower than one line of filament")
     background = Image.new("RGB", picture.size, "white")
     background.paste(picture, mask=picture.getchannel("A"))
