@@ -588,12 +588,7 @@ fn slices(
     // The newest completed slice: finish time, directory, state, state time.
     let mut newest: Option<(u64, &str, Value, u64)> = None;
     for meta in states {
-        // The server writes these itself, so the transfer limit does not apply.
-        let record = workspace
-            .read_generated_bytes(&meta.path)
-            .map_err(ToolError::from)
-            .and_then(|(_, bytes)| Ok(serde_json::from_slice::<Value>(&bytes)?));
-        let state = match record {
+        let state = match read_json(workspace, &meta.path) {
             Ok(state) => state,
             Err(error) => {
                 notes.add(&meta.path, &error);
