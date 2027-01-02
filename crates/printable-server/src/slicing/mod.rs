@@ -1375,7 +1375,7 @@ impl SliceWorker {
             .expect("comparison findings");
         let final_layout = json!({"state":preservation["state"],"findings":final_findings.iter().take(32).collect::<Vec<_>>(),
             "findings_count":final_findings.len(),"findings_inline_truncated":final_findings.len()>32,
-            "unresolved":preservation["unresolved"],"authored_feature_preservation":preservation["authored_feature_preservation"],
+            "unresolved":preservation["unresolved"],"error":exported["error"],"authored_feature_preservation":preservation["authored_feature_preservation"],
             "material_assignment_preservation":preservation["material_assignment_preservation"],
             "report_artifact":final_artifact,"report_sha256":provenance::digest(&bytes),
             "native_package_sha256":native_package_sha256});

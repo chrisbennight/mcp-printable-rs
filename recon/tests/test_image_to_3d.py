@@ -173,6 +173,15 @@ class Detail(unittest.TestCase):
                     recessed = printable(3 - 3 * drawn.astype(int), np.ones(drawn.shape, bool))[0]
                     self.assertLess((recessed[drawn > 0] > 0).sum(), 0.01 * drawn.sum())
 
+    def test_a_line_widens_between_broad_parts_when_the_gaps_still_print(self):
+        for gap in (3, 4, 6):
+            height = np.ones((40, 2 * gap + 25), np.uint8)
+            height[:, 12:12 + gap] = height[:, 13 + gap:13 + 2 * gap] = 0
+            result = printable(height, np.ones(height.shape, bool))[0]
+            self.check_printable(result)
+            np.testing.assert_array_equal(result[:, 12 + gap], 1)
+            self.assertEqual(int(result[20, 12:13 + 2 * gap].sum()), 2)
+
     def test_loose_pieces_are_bridged_or_lengthened(self):
         height = np.zeros((40, 40), int)
         height[10:12, 10:12] = height[10:12, 13:30] = 2  # a dot beside a bar
@@ -197,6 +206,15 @@ class Detail(unittest.TestCase):
             self.assertEqual({tuple(c) for c in cells.reshape(-1, 3).tolist()}, {(250, 240, 20), ink})
             self.assertTrue((width > 0).any())
             self.assertEqual(cv2.connectedComponents((cells[..., 0] < 128).astype(np.uint8))[0], 3)
+
+    def test_an_outline_between_two_colours_keeps_its_own(self):
+        picture = np.full((80, 160, 3), (255, 220, 0), np.uint8)
+        picture[:, 80:] = (0, 60, 200)
+        picture[:, 80:84] = 0  # one cell wide
+        for scale in (1, 4):
+            cells, width = to_grid(picture[::4 // scale, ::4 // scale], (40, 20))
+            np.testing.assert_array_equal(cells[:, 20], 0)
+            np.testing.assert_array_equal(cells[:, [19, 21]], [[(255, 220, 0), (0, 60, 200)]] * 20)
 
     def test_strokes_too_dense_for_the_nozzle_keep_in_between_tones(self):
         picture = np.full((400, 400, 3), 255, np.uint8)

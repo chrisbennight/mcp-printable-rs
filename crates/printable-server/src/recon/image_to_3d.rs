@@ -460,9 +460,17 @@ impl ReconWorker {
             ));
         }
         if state["final_layout"]["state"] != "passed" {
+            let reason = ["source_layout", "final_layout"]
+                .iter()
+                .find_map(|check| state[check]["error"]["message"].as_str());
             return Err(reconstruction_error(
                 "print_check_failed",
-                "the slicer could not confirm the planned placement",
+                match reason {
+                    Some(reason) => {
+                        format!("the slicer could not confirm the planned placement: {reason}")
+                    }
+                    None => "the slicer could not confirm the planned placement".into(),
+                },
             ));
         }
         if !matches!(
@@ -673,8 +681,26 @@ else:
         .expect(1)
         .mount(&server)
         .await;
-        let failed = finish(&worker, job).await;
+        let failed = finish(&worker, job.clone()).await;
         assert_eq!(failed["failure"]["code"], "input_changed", "{failed}");
         assert!(failed["result"].is_null());
+        job.output_dir = "three".into();
+        Mock::given(body_partial_json(
+            json!({"params":{"source":"three/model.3mf"}}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id":"three","status":"completed","source_sha256":crate::provenance::digest(b"model"),
+            "source_layout":{"state":"passed","error":null},
+            "final_layout":{"state":"unmeasured","error":{"code":"x","message":"out of memory"}}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+        let failed = finish(&worker, job).await;
+        assert_eq!(failed["failure"]["code"], "print_check_failed", "{failed}");
+        assert!(
+            failed.to_string().contains("placement: out of memory"),
+            "{failed}"
+        );
     }
 }

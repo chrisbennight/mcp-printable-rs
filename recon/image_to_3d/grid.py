@@ -81,6 +81,11 @@ def to_grid(picture: np.ndarray, size: tuple[int, int]) -> tuple[np.ndarray, np.
         second = share[0, 0] > 0.5
         second = np.where(second, ~_ridge(1 - share, faint), _ridge(share, faint))
         hard = (solid >= SOLID) & (np.linalg.norm(step, axis=-1) >= CONTRAST)
+        # A third colour, as in an outline between two others, is no mix of the two.
+        rest = np.linalg.norm(mean[cy, cx] - one - share[0, 0][:, None] * step, axis=-1)
+        third = hard & (rest > NEAR * np.linalg.norm(step, axis=-1))
+        width[cy[third], cx[third]] = LINE
+        hard &= ~third
         # A cell inside one solid part keeps its own colour.
         picked = np.where(second[:, None], two, one)
         result[cy[hard], cx[hard]] = picked[hard].astype(np.uint8)

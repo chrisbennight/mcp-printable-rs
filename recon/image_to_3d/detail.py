@@ -47,6 +47,7 @@ def _stands_out(h):
 def _widen(h, stands_out, drawn):
     """Widen every narrow raised part to one line, unless that fills a narrow recess that stands out more."""
     rows, cols = h.shape
+    block = np.ones((LINE + 1,) * 2, np.uint8)
     for turn in range(2 * len(SQUARES)):
         # Widen towards one corner at a time, so that parts on either side of
         # a recess do not both grow into it.
@@ -64,8 +65,10 @@ def _widen(h, stands_out, drawn):
         cost = (narrow[cy, cx] * (rise > 0)).max(-1) * 1024 + rise.sum(-1)
         best = np.where(inside, cost, np.inf).argmin(1)
         row = np.arange(len(y))
-        # Lowering the part loses less where the cells around it stand out more.
-        filled = (rise * stands_out[cy, cx]).sum(-1)[row, best]
+        # Where the recess beside it stays at least a line wide, the part always
+        # widens. Elsewhere, lowering it loses less if the cells to fill stand out more.
+        tight = np.where(cv2.morphologyEx(h, cv2.MORPH_CLOSE, block) > h, stands_out, 0)
+        filled = (rise * tight[cy, cx]).sum(-1)[row, best]
         now = drawn[y, x] & inside[row, best] & (filled <= loses) & (best == turn % len(SQUARES))
         h = h.copy()
         np.maximum.at(h, (cy[now, best[now]], cx[now, best[now]]), need[now, None])
