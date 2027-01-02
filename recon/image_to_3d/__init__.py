@@ -3,6 +3,7 @@
 import itertools
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -159,17 +160,18 @@ def plan(image: Path, output: Path, params: dict) -> dict:
 
     def search(filaments, changes, spools=library, needed=required, count=1):
         settings = PlanSettings(params["max_height_mm"], params["layer_height"], first_layer, filaments, changes)
-        return settings, pick_plans(Scorer(palette, spools, settings, needed), count, **effort)
+        scorer = Scorer(palette, spools, settings, needed)
+        return scorer, pick_plans(scorer, count, **effort)
 
-    def deliver(settings, candidate, spools, spool_rows, requested, needed, folder):
+    def deliver(scorer, candidate, spools, spool_rows, requested, needed, folder, others):
         actual, heights, height, adjusted, preview, error = picture.fit(
-            candidate.plan, spools, settings, highest_mm, needed)
+            candidate.plan, spools, scorer.settings, highest_mm, needed)
         if not needed <= set(actual.spools()):
             return  # no part of the print would show a required filament
-        runs = [(spools[s].name, n) for s, n in actual.runs]
-        if runs in printed:
-            return  # without the layers that no colour needs, it is the same print as another plan
-        printed.append(runs)
+        printed = replace(candidate, plan=actual)
+        if not any(scorer.different([printed], others)):
+            return  # without the layers that no colour needs, it is too much like another plan
+        others.append(printed)
         tops = np.cumsum(heights).round(6)
         vertices, triangles = square_steps(height, tops, size)
         swaps, layer = [], 0
@@ -196,11 +198,11 @@ def plan(image: Path, output: Path, params: dict) -> dict:
 
     reports, plans, printed, wanted = [], [], [], params.get("plans", 1)
     for count in (wanted, wanted + 4):  # look further only if a plan could not be delivered
-        settings, found = search(**limits, count=count)
+        scorer, found = search(**limits, count=count)
         for candidate in found:
             folder = output / f"plan-{len(reports) + 1}" if reports else output
             folder.mkdir(exist_ok=True)
-            deliver(settings, candidate, library, rows, given, required, folder)
+            deliver(scorer, candidate, library, rows, given, required, folder, printed)
             if len(reports) == wanted:
                 break
         if len(reports) in (wanted, len(found)):
@@ -216,7 +218,7 @@ def plan(image: Path, output: Path, params: dict) -> dict:
             gain = 0.0  # the plan does not use all it may
         elif limits[limit] < highest:
             wider, more_plans = search(**limits | {limit: min(limits[limit] + more, highest)})
-            prints = [picture.fit(w.plan, library, wider, highest_mm, required) for w in more_plans]
+            prints = [picture.fit(w.plan, library, wider.settings, highest_mm, required) for w in more_plans]
             errors = [p[-1] for p in prints if required <= set(p[0].spools())]
             gain = max(0.0, best["predicted_mean_delta_e_2000"] - min(errors, default=math.inf))
         else:
@@ -227,10 +229,10 @@ def plan(image: Path, output: Path, params: dict) -> dict:
         if known and required <= set(known):
             spools, spool_rows, requested = ([values[i] for i in known] for values in (library, rows, given))
             needed = {known.index(i) for i in required}
-            settings, found = search(**limits, spools=spools, needed=needed)
+            scorer, found = search(**limits, spools=spools, needed=needed)
             for candidate in found:
                 (output / "measured").mkdir()
-                deliver(settings, candidate, spools, spool_rows, requested, needed, output / "measured")
+                deliver(scorer, candidate, spools, spool_rows, requested, needed, output / "measured", [])
     for report in reports:
         (output / report["directory"] / "report.json").write_text(
             json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")

@@ -1667,7 +1667,8 @@ fn normalize_type_unions(schema: &mut Value) {
 /// only the omission. Only request parameter objects change, including one
 /// that another request nests: data types such as a part family are also
 /// returned in results with `null` fields and must accept them when sent back.
-/// A required parameter keeps an explicit `null` alternative.
+/// A required parameter keeps an explicit `null` alternative, and so does one
+/// with another default, because there `null` is not the same as omission.
 fn omit_optional_nulls(schema: &mut Value) {
     let Some(root) = schema.as_object_mut() else {
         return;
@@ -1727,7 +1728,10 @@ fn drop_optional_nulls(object: &mut JsonObject) {
         .unwrap_or_default();
     if let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) {
         for (name, property) in properties.iter_mut() {
-            if !required.contains(name) {
+            let defaults = property
+                .get("default")
+                .is_some_and(|value| !value.is_null());
+            if !required.contains(name) && !defaults {
                 drop_null_alternative(property);
             }
         }

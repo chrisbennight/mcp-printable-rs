@@ -593,10 +593,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(contract["output_schema_scope"], "action");
-        jsonschema::validator_for(&contract["inputSchema"])
-            .unwrap()
-            .validate(&request)
-            .unwrap();
+        let schema = jsonschema::validator_for(&contract["inputSchema"]).unwrap();
+        schema.validate(&request).unwrap();
+        let mut unlimited = request.clone();
+        unlimited["params"]["max_swaps"] = Value::Null;
+        schema.validate(&unlimited).unwrap();
         let call = crate::tools::workflows::resolve("photo", request).unwrap();
         assert_eq!(call.name, "printable_photo_image_to_3d");
         serde_json::from_value(call.arguments).unwrap()
