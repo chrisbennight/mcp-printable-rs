@@ -2590,16 +2590,16 @@ async fn dispatch_value(
         "printable_photo_image_to_3d" => {
             let request: crate::recon::ImageTo3dRequest = de(args)?;
             request.validate()?;
-            let client = settings
-                .recon
-                .as_ref()
-                .filter(|client| client.can_plan_image())
-                .ok_or_else(|| ToolError::Reconstruction {
-                    code: "unavailable",
-                    message: "image_to_3d needs the CPU planner and photograph job history".into(),
-                })?;
+            let client = photo::planner(settings)?;
             workspace.stat_artifact(&request.image)?;
             client.image_to_3d(&request).await
+        }
+        "printable_photo_edit_image_plan" => {
+            let request: crate::recon::EditImagePlanRequest = de(args)?;
+            request.validate()?;
+            let client = photo::planner(settings)?;
+            workspace.stat_artifact(&request.plan)?;
+            client.edit_image_plan(&request).await
         }
         "printable_photo_analyze" => {
             photo::analyze(Arc::clone(workspace), settings, de(args)?).await

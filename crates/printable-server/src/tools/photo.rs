@@ -71,6 +71,18 @@ pub(super) async fn analyze(
     client.analyze(&request).await
 }
 
+/// The client of the CPU planner for Image to 3D.
+pub(super) fn planner(settings: &Settings) -> Result<&crate::recon::ReconClient, ToolError> {
+    settings
+        .recon
+        .as_deref()
+        .filter(|client| client.can_plan_image())
+        .ok_or_else(|| ToolError::Reconstruction {
+            code: "unavailable",
+            message: "Image to 3D needs the CPU planner and photograph job history".into(),
+        })
+}
+
 pub(super) async fn job_status(
     settings: &Settings,
     request: crate::recon::PhotoJobRequest,

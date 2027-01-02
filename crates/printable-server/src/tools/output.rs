@@ -331,7 +331,7 @@ fn image_to_3d_job() -> Value {
         value
     };
     let mut plan = json!({
-        "artifacts":object(json!({"project":file(),"preview":file(),"report":file()}), &["project","preview","report"]),
+        "artifacts":object(json!({"project":file(),"preview":file(),"report":file(),"plan":file(),"comparison":file()}), &["project","preview","report"]),
         "plan":{"type":"object"},
         "slice":{"type":"object"},
         "verification":{"type":"object"},
@@ -346,7 +346,7 @@ fn image_to_3d_job() -> Value {
             "job_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},
             "state":{"enum":["queued","running","succeeded","failed","cancelled","interrupted","outcome_unknown"]},
             "phase":{"enum":["queued","waiting_for_worker","generating","publishing","slicing","verifying","finished"]},
-            "action":{"const":"image_to_3d"}, "image":{"type":"string"},"project_id":{"type":"string"},"output_dir":{"type":"string"},
+            "action":{"enum":["image_to_3d","edit_image_plan"]}, "image":{"type":"string"},"plan":{"type":"string"},"project_id":{"type":"string"},"output_dir":{"type":"string"},
             "created_unix_ms":{"type":"integer","minimum":0}, "updated_unix_ms":{"type":"integer","minimum":0},
             "cancellation_requested":{"type":"boolean"}, "cancellable":{"type":"boolean"},
             "result":{"anyOf":[result,{"type":"null"}]},
@@ -359,7 +359,6 @@ fn image_to_3d_job() -> Value {
             "state",
             "phase",
             "action",
-            "image",
             "project_id",
             "output_dir",
             "created_unix_ms",
@@ -968,7 +967,7 @@ fn typed<T: schemars::JsonSchema>(name: &str) -> Value {
 pub fn action_schema(name: &str, action: &str) -> Option<Value> {
     use crate::projects::{Project, card::Card, catalog::SearchView, index};
     let mut schema = match (name, action) {
-        ("photo", "image_to_3d") => with_errors(name, image_to_3d_job()),
+        ("photo", "image_to_3d" | "edit_image_plan") => with_errors(name, image_to_3d_job()),
         ("slice", "inspect_layout") => with_errors(name, source_layout()),
         ("slice_read", "inspect_paint") => typed::<crate::slicing::paint::PaintInspection>(name),
         ("slice", "compare") => typed::<crate::slicing::comparison::CompareResult>(name),
@@ -1883,6 +1882,7 @@ mod tests {
                     ("relief", vec![relief, waiting]),
                     ("lithophane", vec![shape(&photo_lithophane())]),
                     ("image_to_3d", vec![image_to_3d_job.clone()]),
+                    ("edit_image_plan", vec![image_to_3d_job.clone()]),
                     ("compare", vec![shape(&photo_comparison())]),
                     (
                         "cancel",

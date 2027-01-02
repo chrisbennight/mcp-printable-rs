@@ -188,6 +188,10 @@ class Plan:
         return tuple(s for s, _ in self.runs)
 
 
+def group(layer_spools: np.ndarray) -> Plan:
+    return Plan(tuple((int(s), len(list(run))) for s, run in itertools.groupby(layer_spools)))
+
+
 def to_linear(srgb: np.ndarray) -> np.ndarray:
     return np.where(srgb > 0.04045, ((srgb + 0.055) / 1.055) ** 2.4, srgb / 12.92)
 
@@ -254,8 +258,9 @@ class Scorer:
     """Score plans for one picture. Lower is better."""
 
     def __init__(self, palette: Palette, library: Sequence[Spool], settings: PlanSettings,
-                 required: Iterable[int] = ()):
-        self.model = StackModel(library)
+                 required: Iterable[int] = (), locked: np.ndarray | None = None):
+        """`locked` has the filament of each layer that must stay as it is, and -1 for the others."""
+        self.model, self.locked = StackModel(library), locked
         self.library, self.settings, self.required = library, settings, frozenset(required)
         self.area, self.weight = palette.area.astype(np.float32), palette.weight.astype(np.float32)
         lab = rgb2lab(np.array([list(bytes.fromhex(f.hex_color[1:])) for f in library]) / 255.0)
@@ -296,6 +301,13 @@ class Scorer:
                 score[[not self.required <= set(row[:t + 1]) for row, t in zip(layers, top)]] = np.inf
             rated += map(Candidate, batch, score.tolist(), (best @ self.area).tolist())
         return rated
+
+    def allowed(self, plan: Plan) -> Plan | None:
+        """The plan with the locked layers in their place, unless it then exceeds the limits."""
+        if self.locked is not None:
+            plan = group(np.where(self.locked < 0, plan.layer_spools(), self.locked))
+        fits = len(plan.runs) <= self.settings.max_swaps + 1 and len(set(plan.spools())) <= self.settings.max_colors
+        return plan if fits else None
 
     def different(self, candidates: Iterable[Candidate], others: Sequence[Candidate]) -> Iterator[Candidate]:
         """The candidates that differ from all the others in the colours they use or by at least three changes."""
@@ -378,12 +390,19 @@ def build_stacks(scorer: Scorer, width: int, variants: int) -> list[Candidate]:
         used = np.array([used[i] + sizes[k] for i, _, k in kept])
         has = np.stack([has[i] | (spools == s) for i, s, _ in kept])
         runs = [(*runs[i], (s, int(sizes[k]))) for i, s, k in kept]
-    return scorer.rate(sorted(found, key=found.get))
+    plans = sorted(found, key=found.get)
+    if scorer.locked is not None:
+        # Fill every gap with one filament, or with the one below it, which adds the fewest changes.
+        below = np.maximum.accumulate(np.where(scorer.locked < 0, -1, np.arange(most)))
+        plans += [Plan(((int(s), most),)) for s in spools]
+        plans.append(group(scorer.locked[np.where(below < 0, np.argmax(scorer.locked >= 0), below)]))
+        plans = list(dict.fromkeys(filter(None, map(scorer.allowed, plans))))
+    return scorer.rate(plans)
 
 
-def _variations(plan: Plan, n_spools: int, settings: PlanSettings) -> list[Plan]:
+def _variations(plan: Plan, scorer: Scorer) -> list[Plan]:
     """Plans one step away: another thickness, filament or order, or one run more or less."""
-    runs = list(plan.runs)
+    runs, n_spools, settings = list(plan.runs), len(scorer.library), scorer.settings
     found = {}
 
     def offer(changed: list[tuple[int, int]]) -> None:
@@ -395,9 +414,8 @@ def _variations(plan: Plan, n_spools: int, settings: PlanSettings) -> list[Plan]
                 merged.append((s, n))
         # The bottom run takes up the difference in height.
         merged[0] = merged[0][0], merged[0][1] + settings.max_layers - sum(n for _, n in merged)
-        if (merged[0][1] > 0 and len(merged) <= settings.max_swaps + 1
-                and len({s for s, _ in merged}) <= settings.max_colors):
-            found[Plan(tuple(merged))] = None
+        if merged[0][1] > 0 and (allowed := scorer.allowed(Plan(tuple(merged)))):
+            found[allowed] = None
 
     for i, (spool, n) in enumerate(runs):
         below, above = runs[:i], runs[i + 1:]
@@ -420,7 +438,7 @@ def _variations(plan: Plan, n_spools: int, settings: PlanSettings) -> list[Plan]
 def improve(candidate: Candidate, scorer: Scorer, avoid: Sequence[Candidate] = ()) -> Candidate:
     """Take the best step until none helps, without becoming like the plans to avoid."""
     while True:
-        options = scorer.rate(_variations(candidate.plan, len(scorer.library), scorer.settings))
+        options = scorer.rate(_variations(candidate.plan, scorer))
         better = sorted((c for c in options if c.score < candidate.score - 1e-3), key=lambda c: c.score)
         step = next(scorer.different(better, avoid), None)
         if step is None:
@@ -428,15 +446,16 @@ def improve(candidate: Candidate, scorer: Scorer, avoid: Sequence[Candidate] = (
         candidate = step
 
 
-def pick_plans(scorer: Scorer, count: int = 1, width: int = 128, variants: int = 4, starts: int = 20) -> list[Candidate]:
-    """Up to `count` clearly different plans, best first."""
+def pick_plans(scorer: Scorer, count: int = 1, width: int = 128, variants: int = 4, starts: int = 20,
+               known: Iterable[Plan] = ()) -> list[Candidate]:
+    """Up to `count` clearly different plans, best first. The search also tries to improve the `known` ones."""
     settings, required = scorer.settings, scorer.required
     if len(required) > min(settings.max_colors, settings.max_swaps + 1, settings.max_layers):
         raise ValueError(f"{len(required)} required filaments do not fit within {settings.max_colors} filaments, "
                          f"{settings.max_swaps} changes and {settings.max_layers} layers")
     stacks = sorted((c for c in build_stacks(scorer, width, variants) if c.score < np.inf), key=lambda c: c.score)
     # Stacks that are alike mostly end up as the same plan.
-    begin: list[Candidate] = []
+    begin = [c for c in scorer.rate(list(filter(None, map(scorer.allowed, known)))) if c.score < np.inf]
     while len(begin) < max(starts, 2 * count) and (stack := next(scorer.different(stacks, begin), None)):
         begin.append(stack)
     improved = sorted((improve(c, scorer) for c in begin), key=lambda c: c.score)

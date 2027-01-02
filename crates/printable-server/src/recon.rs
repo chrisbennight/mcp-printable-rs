@@ -24,7 +24,7 @@ mod analysis;
 mod compare;
 mod geometry;
 mod image_to_3d;
-pub use image_to_3d::ImageTo3dRequest;
+pub use image_to_3d::{EditImagePlanRequest, ImageTo3dRequest};
 mod photo_jobs;
 mod trellis;
 pub(crate) use analysis::CACHE_ROOT as ANALYSIS_CACHE_ROOT;

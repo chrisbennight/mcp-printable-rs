@@ -299,6 +299,7 @@ routed_request! {
         // Keep the separator before the digit in both the action index and the wire name.
         #[allow(non_camel_case_types)]
         Write ImageTo_3d(crate::recon::ImageTo3dRequest) => "printable_photo_image_to_3d",
+        Write EditImagePlan(crate::recon::EditImagePlanRequest) => "printable_photo_edit_image_plan",
         Write Analyze(crate::recon::AnalyzeRequest) => "printable_photo_analyze",
         Write Relief(relief::ReliefRequest) => "printable_photo_relief",
         Write Lithophane(lithophane::LithophaneRequest) => "printable_photo_lithophane",
@@ -358,6 +359,7 @@ fn photo_lithophane_schema() -> Arc<JsonObject> {
             "compare",
             "cancel",
             "image_to_3d",
+            "edit_image_plan",
         ],
     )
 }
@@ -683,7 +685,7 @@ pub fn refuse_unserved(
             Err(photo_jobs_refusal(name, action, available.photo_jobs))
         };
     }
-    if name == PHOTO && action == "image_to_3d" {
+    if name == PHOTO && matches!(action, "image_to_3d" | "edit_image_plan") {
         return if available.image_to_3d {
             Ok(())
         } else {
@@ -1203,7 +1205,7 @@ pub const TOOLS: &[ToolDef] = &[
             " ",
             photo_analyze_text!(),
             " ",
-            "image_to_3d plans a layered PLA or PETG print on CPU as a Bambu 3MF with preview and report. Give build_plate to slice and check filament changes. ",
+            "image_to_3d plans a layered PLA or PETG print on CPU as a Bambu 3MF with preview and report. Give build_plate to slice and check filament changes. edit_image_plan changes or loads its plan.zip. ",
             photo_jobs_text!()
         ),
         schema: workflow_schema_of::<PhotoRequest>,

@@ -1,4 +1,4 @@
-"""Plan an image or check its sliced package in a private photo job directory."""
+"""Plan an image, change a saved plan, or check its sliced package in a private photo job directory."""
 
 import json
 import sys
@@ -34,7 +34,7 @@ def check_package(package: Path, gcode: Path, plan: dict) -> None:
 
 
 def run(request: dict) -> dict:
-    from image_to_3d import plan, verify
+    from image_to_3d import edit_plan, plan, verify
 
     if "project_3mf" in request:
         gcode = Path(request["gcode"])
@@ -42,7 +42,8 @@ def run(request: dict) -> dict:
         return verify(Path(request["project_3mf"]), gcode, request["plan"])
 
     try:
-        result = plan(Path(request["image"]), Path.cwd(), request)
+        work = edit_plan if "sections" in request else plan
+        result = work(Path(request["image"]), Path.cwd(), request)
     except UnidentifiedImageError as error:
         raise ValueError(f"the input is not a supported image: {error}") from error
     # Override the slicer's defaults explicitly. A profile alone can change

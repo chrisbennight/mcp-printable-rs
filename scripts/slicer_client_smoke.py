@@ -37,6 +37,8 @@ def check_image_to_3d(call, project):
     plan = check_picture(call, project, "bands", bands,
         [{"name": c, "color": c, "td": 3, "mapping_id": i} for c, i in trays.items()],
         size_mm=20, material="PETG", max_swaps=4)
+    for name in ("picture", "bands"):  # a 0.2 and a 0.4 mm nozzle
+        check_edit(call, project, name)
     # From the whole filament table, each plan asked for is sliced and one shows the measured colours.
     check_picture(call, project, "table", bands, None, size_mm=15, max_swaps=3, plans=2)
     # The checked toolpaths must include a filament change above a change of layer height.
@@ -68,6 +70,33 @@ def striped_strip(width, height):
         for kind, data in chunks)).decode("ascii")
 
 
+def finish_picture(call, job):
+    deadline = time.monotonic() + 360
+    while job["state"] in ("queued", "running") and time.monotonic() < deadline:
+        time.sleep(1)
+        job = call("photo_read", "status", {"job_id": job["job_id"]})
+    if job["state"] != "succeeded":
+        raise ValueError(f"Image to 3D did not complete: {job.get('failure')}")
+    return job["result"]
+
+
+def check_edit(call, project, name):
+    """Change a finished plan, then load the changed plan from its file and slice it."""
+    def edit(source, output, **params):
+        return finish_picture(call, call("photo", "edit_image_plan", {
+            "plan": f"{project['root']}/{source}/plan.zip", "project_id": project["project_id"],
+            "output_dir": output, **params}))
+
+    changed = edit(name, name + "-edited", edits=[
+        {"edit": "swap", "section": 2, "with": {"name": "Orange", "color": "#FF6A13", "td": 3}},
+        {"edit": "thickness", "section": 1, "add_layers": 2}])
+    loaded = edit(name + "-edited", name + "-loaded", build_plate="Textured PEI Plate")
+    if ("comparison" not in changed["artifacts"] or changed["plan"]["sections"][1]["filament"] != "Orange"
+            or not loaded["verification"]["ok"]
+            or loaded["artifacts"]["project"]["sha256"] != changed["artifacts"]["project"]["sha256"]):
+        raise ValueError(f"The changed plan of {name} did not print the same after loading")
+
+
 def check_picture(call, project, name, png, filaments, **settings):
     path = project["root"] + "/" + name + ".png"
     call("artifact", "write", {"path": path, "data_base64": png})
@@ -75,13 +104,7 @@ def check_picture(call, project, name, png, filaments, **settings):
         "project_id": project["project_id"], "image": path, "output_dir": name,
         "printer": "P1S", "build_plate": "Textured PEI Plate",
         "quality": "fast", **({"filaments": filaments} if filaments else {}), **settings})
-    deadline = time.monotonic() + 360
-    while job["state"] in ("queued", "running") and time.monotonic() < deadline:
-        time.sleep(1)
-        job = call("photo_read", "status", {"job_id": job["job_id"]})
-    if job["state"] != "succeeded":
-        raise ValueError(f"Image to 3D did not complete: {job.get('failure')}")
-    result = job["result"]
+    result = finish_picture(call, job)
     plan = result["plan"]
     used = {plan["start_slot"], *(swap["slot"] for swap in plan["swaps"])}
     others = result.get("alternatives", [])

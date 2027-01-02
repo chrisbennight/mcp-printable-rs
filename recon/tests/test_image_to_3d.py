@@ -9,13 +9,14 @@ import tracemalloc
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest import mock
 from zipfile import ZipFile
 
 import cv2
 import numpy as np
 from PIL import Image
 
-from image_to_3d import _thin_features, plan
+from image_to_3d import _profile, _restore, _thin_features, edit_plan, plan
 from image_to_3d.detail import printable
 from image_to_3d.export import _print_settings
 from image_to_3d.filaments import candidates, outside_measured_conditions, resolve, select
@@ -364,6 +365,141 @@ class Detail(unittest.TestCase):
             a, b, c = (vertices[triangles[:, i]] for i in range(3))
             self.assertGreater(np.linalg.norm(np.cross(b - a, c - a), axis=1).min(), 1e-6)
             self.assertAlmostEqual(float((a * np.cross(b, c)).sum() / 6), float(tops[levels].sum() * 0.21**2), 6)
+
+
+class EditPlans(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.root = Path(cls.tmp.name)
+        image = Image.new("RGB", (40, 40), "#FFFFFF")
+        image.paste("#C12E1F", (0, 0, 20, 20))
+        image.paste("#161616", (20, 20, 40, 40))
+        image.save(cls.root / "input.png")
+        cls.original = plan(cls.root / "input.png", cls.root, {
+            "printer": "P1S", "size_mm": 12, "nozzle_diameter": 0.4, "layer_height": 0.08, "max_height_mm": 1.5,
+            "quality": "fast", "max_swaps": 2, "require": ["Ink"], "exclude": ["Blue"],
+            "filaments": [{"name": "Ink", "color": "#161616", "td": 0.6, "mapping_id": 1}, {"name": "White"},
+                          {"name": "Red", "mapping_id": 2}, {"name": "Blue"}]})
+        cls.names = [s["filament"] for s in cls.original["sections"]]
+
+    def edit(self, *edits, file=None):
+        """The report, and the preview as pixels. `plan.json` is read as the server does."""
+        output = Path(tempfile.mkdtemp(dir=self.root))
+        file = file or self.root / "plan.zip"
+        with ZipFile(file) as archive:
+            saved = json.loads(archive.read("plan.json"))
+        report = edit_plan(file, output, saved["settings"] | {
+            "print_size_mm": saved["print_size_mm"], "sections": saved["sections"], "edits": list(edits)})
+        return report, np.asarray(Image.open(output / "preview.png")).astype(int), output
+
+    def test_a_loaded_plan_prints_the_same(self):
+        report, _, output = self.edit()
+        for name in ("model.3mf", "preview.png", "plan.zip"):
+            self.assertEqual((output / name).read_bytes(), (self.root / name).read_bytes(), name)
+        self.assertEqual(report["predicted_mean_delta_e_2000"], self.original["predicted_mean_delta_e_2000"])
+        self.assertFalse((output / "comparison.png").exists())
+        with ZipFile(output / "plan.zip") as archive:
+            text = archive.read("instructions.txt").decode()
+        for section in self.original["sections"][1:]:
+            self.assertIn(f"{section['section']}. At {section['from_mm']:g} mm, before layer {section['layers'][0]}, "
+                          f"change to {section['filament']}", text)
+
+    def test_a_swap_changes_only_the_filament_and_takes_its_tray(self):
+        before = (self.root / "plan.zip").read_bytes()
+        report, preview, output = self.edit(
+            {"edit": "swap", "filament": "Red", "with": {"name": "Cyan", "mapping_id": 2}})
+        self.assertEqual([s["filament"] for s in report["sections"]], [n.replace("Red", "Cyan") for n in self.names])
+        self.assertEqual(report["layer_heights_mm"], self.original["layer_heights_mm"])
+        self.assertGreater(preview[5, 5, 2], preview[5, 5, 0] + 50)
+        self.assertEqual(report["original"]["predicted_mean_delta_e_2000"],
+                         self.original["predicted_mean_delta_e_2000"])
+        self.assertGreater(report["predicted_mean_delta_e_2000"], self.original["predicted_mean_delta_e_2000"])
+        self.assertTrue((output / "comparison.png").is_file())
+        self.assertEqual((self.root / "plan.zip").read_bytes(), before)
+        self.assertEqual(len(self.edit(file=output / "plan.zip")[0]["sections"]), len(self.names))
+        _, _, output = self.edit({"edit": "swap", "filament": "Ink", "with": {"name": "Ink ", "color": "#202020"}})
+        with ZipFile(output / "plan.zip") as archive:
+            names = [f["name"].strip() for f in json.loads(archive.read("plan.json"))["settings"]["filaments"]]
+        self.assertEqual(names.count("Ink"), 1)
+        # A change to one section leaves another with the same filament alone.
+        with self.assertRaisesRegex(ValueError, "another section still uses White"):
+            self.edit({"edit": "swap", "section": 3, "with": {"name": "White"}},
+                      {"edit": "swap", "section": 1, "with": {"name": "White", "color": "#FFEECC"}})
+        with self.assertRaisesRegex(ValueError, "edit 1, swap: mapping_id 1 holds Ink"):
+            self.edit({"edit": "swap", "filament": "Red", "with": {"name": "Cyan", "mapping_id": 1}})
+
+    def test_sections_move_and_change_thickness(self):
+        report, _, _ = self.edit({"edit": "move", "section": 1, "to": 3})
+        self.assertEqual([s["filament"] for s in report["sections"]][:2], self.names[1:])
+        first, second = self.original["sections"][:2]
+        report, _, _ = self.edit({"edit": "thickness", "section": 2, "add_layers": 3})
+        self.assertAlmostEqual(report["sections"][1]["to_mm"], second["to_mm"] + 0.24)
+        self.assertEqual(report["sections"][0]["to_mm"], first["to_mm"])
+        report, _, _ = self.edit({"edit": "thickness", "section": 2, "thickness_mm": 0})
+        self.assertNotIn(second["filament"], [s["filament"] for s in report["sections"]])
+        with self.assertRaisesRegex(ValueError, "the printer reaches"):
+            self.edit({"edit": "thickness", "section": 2, "add_layers": 2_000_000_000})
+        with self.assertRaisesRegex(ValueError, "no section 9"):
+            self.edit({"edit": "move", "section": 9, "to": 1})
+
+    def test_recolouring_changes_only_the_area(self):
+        _, before, _ = self.edit()
+        cells = len(before)
+        _, after, _ = self.edit({"edit": "recolor", "color": "#FFFFFF", "area": [[0, 0], [0.5, 1]],
+                                 "like": "#C12E1F", "tolerance": 15})
+        self.assertGreater(after[5, 5].min(), 180)
+        rest = np.ones((cells, cells), bool)
+        rest[:cells // 2 + 2, :cells // 2 + 2] = False
+        np.testing.assert_array_equal(after[rest], before[rest])
+        _, _, output = self.edit({"edit": "recolor", "color": "#808080", "area": [[0, 0], [12 / cells, 1]]})
+        with ZipFile(output / "plan.zip") as new, ZipFile(self.root / "plan.zip") as old:
+            new, old = (np.asarray(Image.open(z.open("picture.png"))) for z in (new, old))
+        changed = np.flatnonzero((new != old).any((0, 2)))
+        self.assertEqual((changed.min(), changed.max()), (0, 11))
+        with self.assertRaisesRegex(ValueError, "nothing in this part"):
+            self.edit({"edit": "recolor", "color": "#FFFFFF", "like": "#00FF00", "tolerance": 15})
+
+    def test_locked_sections_stay_while_the_rest_is_planned_again(self):
+        for number in range(1, len(self.names) + 1):
+            report, _, _ = self.edit({"edit": "plan_again", "keep_sections": [number], "max_swaps": 4})
+            kept = self.original["sections"][number - 1]
+            self.assertTrue(any(s["filament"] == kept["filament"] and s["from_mm"] <= kept["from_mm"] + 1e-6
+                                and s["to_mm"] >= kept["to_mm"] - 1e-6 for s in report["sections"]), number)
+        # A kept section stays as thick as it was, even if the picture no longer needs its upper layers.
+        last = len(self.names)
+        for color in ("#808080", "#FFFFFF"):  # no part of the picture is closest to the white one
+            report, _, _ = self.edit(
+                {"edit": "swap", "section": last, "with": {"name": "Other", "color": color, "td": 0.1}},
+                {"edit": "plan_again", "keep_sections": list(range(1, last + 1))})
+            self.assertEqual([s["to_mm"] for s in report["sections"]], [s["to_mm"] for s in self.original["sections"]])
+        report, _, _ = self.edit({"edit": "plan_again", "keep_filaments": ["White"], "exclude": ["Red"]})
+        used = {s["filament"] for s in report["sections"]}
+        self.assertEqual(used, {"Ink", "White"})
+
+    def test_a_damaged_plan_file_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "layer_height is too small"):
+            _profile({"printer": "P1S", "nozzle_diameter": 0.4, "layer_height": 1e-6}, (12, 12))
+        broken = self.root / "broken.zip"
+        with ZipFile(self.root / "plan.zip") as source, ZipFile(broken, "w") as archive:
+            for name in source.namelist():
+                data = source.read(name)
+                archive.writestr(name, data[:60] if name == "heights.png" else data)
+        with self.assertRaisesRegex(ValueError, "incomplete or damaged"):
+            self.edit(file=broken)
+        with ZipFile(self.root / "plan.zip") as archive:
+            saved = json.loads(archive.read("plan.json"))
+        with self.assertRaisesRegex(ValueError, "narrower than half a line"):
+            edit_plan(self.root / "plan.zip", self.root, saved["settings"] | {
+                "print_size_mm": [6, 6], "sections": saved["sections"], "edits": []})
+        heights = np.zeros((4, 4), np.uint16)
+        heights[:2, :2] = heights[2:, 2:] = 1
+        job = mock.Mock(first_layer=0.2, highest_mm=0.28, params={"layer_height": 0.08})
+        with self.assertRaisesRegex(ValueError, "the others from 0.08 to 0.28 mm"):
+            _restore(job, [{"filament": "White", "layer_heights_mm": [0.2, 1e-10]}], heights)
+        with self.assertRaisesRegex(ValueError, "only at a corner"):
+            _restore(job, [{"filament": "White", "layer_heights_mm": [0.2, 0.08]}], heights)
 
 
 class ImageTo3D(unittest.TestCase):
