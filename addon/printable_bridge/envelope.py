@@ -50,6 +50,17 @@ def parse_request(value: Any) -> Request:
     return Request(request_id=request_id, command=command, params=params)
 
 
+def with_causes(error: BaseException) -> str:
+    """The error's message, followed by each cause it does not already state."""
+    text = str(error)
+    cause = error.__cause__
+    while cause is not None:
+        if str(cause) not in text or not str(cause):
+            text = f"{text}: {type(cause).__name__}: {cause}"
+        cause = cause.__cause__
+    return text
+
+
 def success(request_id: str, result: Any) -> dict[str, Any]:
     return {
         "id": request_id,

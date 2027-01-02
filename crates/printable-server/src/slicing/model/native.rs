@@ -216,8 +216,10 @@ fn parse(
                                     .ok_or_else(|| invalid("metadata outside a plate"))?;
                                 match key.as_str() {
                                     "plater_id" => {
-                                        let id: u32 = value.parse().map_err(|_| {
-                                            invalid("invalid native plate identity")
+                                        let id: u32 = value.parse().map_err(|error| {
+                                            invalid(&format!(
+                                                "invalid native plate identity `{value}`: {error}"
+                                            ))
                                         })?;
                                         if id == 0 || plate.plate.replace(id).is_some() {
                                             return Err(invalid("ambiguous native plate identity"));
@@ -316,10 +318,15 @@ fn insert_setting(
     Ok(())
 }
 
-fn set_number<T: std::str::FromStr>(target: &mut Option<T>, value: &str) -> Result<(), ToolError> {
-    let value = value
-        .parse()
-        .map_err(|_| invalid("invalid native instance identity"))?;
+fn set_number<T: std::str::FromStr<Err: std::fmt::Display>>(
+    target: &mut Option<T>,
+    value: &str,
+) -> Result<(), ToolError> {
+    let value = value.parse().map_err(|error| {
+        invalid(&format!(
+            "invalid native instance identity `{value}`: {error}"
+        ))
+    })?;
     if target.replace(value).is_some() {
         return Err(invalid("ambiguous native instance identity"));
     }

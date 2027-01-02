@@ -26,7 +26,7 @@ fn query(uri: &Uri) -> Result<BTreeMap<String, String>, ToolError> {
 fn offset(values: &BTreeMap<String, String>) -> Result<usize, ToolError> {
     values.get("offset").map_or(Ok(0), |s| {
         s.parse()
-            .map_err(|_| ToolError::Validation("Invalid page offset.".into()))
+            .map_err(|error| ToolError::Validation(format!("Invalid page offset `{s}`: {error}.")))
     })
 }
 fn address(project: &str, family: &str, revision: &str, variant: Option<&str>) -> String {
@@ -217,7 +217,9 @@ pub(super) async fn selection(
             .map(|(id, v)| {
                 serde_json::from_str::<Attribute>(v)
                     .map(|a| (id.to_owned(), a))
-                    .map_err(|_| ToolError::Validation("Invalid attribute choice.".into()))
+                    .map_err(|error| {
+                        ToolError::Validation(format!("Invalid attribute choice `{v}`: {error}."))
+                    })
             })
             .collect::<Result<_, _>>()?;
         Ok(SelectParams {

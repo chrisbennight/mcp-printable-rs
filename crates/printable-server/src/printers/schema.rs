@@ -28,11 +28,11 @@ struct PrinterList {
 }
 #[derive(Serialize, JsonSchema)]
 pub(super) struct PrinterSummary {
-    pub id: u64,
-    pub name: String,
-    pub model: Option<String>,
-    pub location: Option<String>,
+    /// Whether the printer is active, as in `is_active`.
     pub enabled: bool,
+    /// The record as Bambuddy sends it.
+    #[serde(flatten)]
+    pub record: bambuddy_api::Printer,
 }
 #[derive(Serialize, JsonSchema)]
 struct Artifact {

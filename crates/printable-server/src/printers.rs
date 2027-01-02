@@ -225,11 +225,8 @@ impl PrinterService {
                     .skip(params.offset)
                     .take(params.limit)
                     .map(|p| schema::PrinterSummary {
-                        id: p.id,
-                        name: p.name,
-                        model: p.model,
-                        location: p.location,
                         enabled: p.is_active,
+                        record: p,
                     })
                     .collect::<Vec<_>>();
                 let next = params.offset.saturating_add(printers.len());

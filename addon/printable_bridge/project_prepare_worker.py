@@ -23,8 +23,6 @@ def run():
                                         Path(request["staged_root"]), request["files"],
                                         request["entrypoint"])
     except ProjectPackingError as error:
-        # These messages are fixed application text, never native diagnostics
-        # containing absolute paths or the contents of imported files.
         result = {"error": str(error)}
     result_path.write_text(json.dumps(result, allow_nan=False), encoding="utf-8")
 

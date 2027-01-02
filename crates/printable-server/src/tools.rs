@@ -4516,7 +4516,11 @@ fn validate_diagnostic_response(
                     .cloned()
                     .ok_or_else(malformed)?,
             )
-            .map_err(|_| malformed())?;
+            .map_err(|error| {
+                ToolError::Validation(format!(
+                    "Blender diagnostic response was malformed: build_direction: {error}"
+                ))
+            })?;
             normalized_direction(build_direction, "build_direction")?;
             let threshold = analysis
                 .get("overhang_angle_degrees")

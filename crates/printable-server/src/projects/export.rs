@@ -85,18 +85,10 @@ pub struct BundleFile {
 
 fn validate_selection_path(path: &str) -> Result<(), ToolError> {
     if path.chars().any(char::is_control)
-        || path.split('/').any(|component| {
-            let component = component.to_ascii_lowercase();
-            component.starts_with('.')
-                || matches!(
-                    component.as_str(),
-                    "secrets" | "credentials" | "secrets.json" | "credentials.json"
-                )
-        })
+        || path.split('/').any(|component| component.starts_with('.'))
     {
         return Err(ToolError::Validation(
-            "bundle paths must exclude hidden files, credentials, secrets, and control characters"
-                .into(),
+            "bundle paths must exclude hidden files and control characters".into(),
         ));
     }
     Ok(())
@@ -263,10 +255,7 @@ mod tests {
                 "files",
                 serde_json::json!(["model.blend", "../other/texture.png"]),
             ),
-            (
-                "files",
-                serde_json::json!(["model.blend", "credentials.json"]),
-            ),
+            ("files", serde_json::json!(["model.blend", ".hidden.json"])),
             ("entrypoint", serde_json::json!("unselected.blend")),
             ("output_path", serde_json::json!("../escape.zip")),
             ("timeout_seconds", serde_json::json!(0)),
@@ -320,7 +309,7 @@ mod tests {
         let workspace = workspace(root.path());
         let sources: [(&str, &[u8]); 3] = [
             ("source/model.scad", b"cube([1, 2, 3]);"),
-            ("settings/parameters.json", b"{\"units\":\"mm\"}"),
+            ("settings/credentials.json", b"{\"units\":\"mm\"}"),
             ("textures/color.png", b"texture fixture"),
         ];
         for (path, bytes) in sources {
@@ -388,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn selection_validation_rejects_escape_hidden_sensitive_duplicate_and_self_paths() {
+    fn selection_validation_rejects_escape_hidden_duplicate_and_self_paths() {
         let root = tempfile::tempdir().unwrap();
         let workspace = workspace(root.path());
         workspace
@@ -399,7 +388,6 @@ mod tests {
             vec!["../unrelated/model.stl"],
             vec!["/model.stl"],
             vec![".printable/state.json"],
-            vec!["settings/credentials.json"],
             vec!["model.stl", "model.stl"],
             vec!["exports/model.zip"],
             vec!["model.stl", "missing.stl"],

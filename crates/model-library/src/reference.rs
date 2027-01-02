@@ -25,12 +25,10 @@ pub fn model_id(site: Site, reference: &str) -> Result<String, LibraryError> {
     if numeric(bare) {
         return Ok(bare.to_owned());
     }
-    let invalid = || {
-        LibraryError::InvalidRequest(format!(
-            "model must be a numeric {site} model ID or a {site} model page link"
-        ))
-    };
-    let url = Url::parse(reference).map_err(|_| invalid())?;
+    let expected = format!("model must be a numeric {site} model ID or a {site} model page link");
+    let url = Url::parse(reference)
+        .map_err(|error| LibraryError::InvalidRequest(format!("{expected}: {error}")))?;
+    let invalid = || LibraryError::InvalidRequest(expected.clone());
     let host = url.host_str().unwrap_or_default();
     let host = host.strip_prefix("www.").unwrap_or(host);
     if !matches!(url.scheme(), "http" | "https") || host != site_host(site) {

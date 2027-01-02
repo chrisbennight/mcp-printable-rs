@@ -119,11 +119,11 @@ def main(argv: list[str]) -> int:
     except objects.GenerationError as error:
         return _fail("no_shape", str(error))
     except gpu_memory.GpuMemoryError as error:
-        return _fail("resource_limit", str(error))
-    except torch.cuda.OutOfMemoryError:
-        return _fail("resource_limit", "the GPU ran out of memory; retry when other GPU work has finished")
-    except MemoryError:
-        return _fail("resource_limit", "the worker ran out of memory")
+        return _fail("resource_limit", f"{error} Cause: {error.__cause__}")
+    except torch.cuda.OutOfMemoryError as error:
+        return _fail("resource_limit", f"the GPU ran out of memory; retry when other GPU work has finished: {error}")
+    except MemoryError as error:
+        return _fail("resource_limit", f"the worker ran out of memory: {error!r}")
     extent = write_stl(shape.vertices, shape.triangles, size_mm, mesh_path)
     result = {
         "triangles": int(shape.triangles.shape[0]),
