@@ -3,10 +3,11 @@
 Two cells are one line of filament wide. The slicer drops a raised part, or a
 piece of one, that is narrower than a line, and leaves only a faint dot of one
 that is a line wide but shorter than two lines. A recess of any width prints,
-because it is only the space between raised parts. Cells beside a small raised
-part are raised until it prints, on the side where this does not fill a narrow
-recess. Where both are too dense to print, the one that differs more from its
-surroundings stays.
+because it is only the space between raised parts. In a drawing, cells beside a
+small raised part are raised until it prints, on the side where this does not
+fill a narrow recess. Where both are too dense to print, the one that differs
+more from its surroundings stays. In a photograph such a part is mostly noise:
+what is narrower than a line is lowered, and a faint dot stays.
 """
 
 import itertools
@@ -63,12 +64,9 @@ def _widen(h, stands_out, drawn):
         cost = (narrow[cy, cx] * (rise > 0)).max(-1) * 1024 + rise.sum(-1)
         best = np.where(inside, cost, np.inf).argmin(1)
         row = np.arange(len(y))
-        # Lowering the part loses less where the recesses around it stand out
-        # more. In a drawing only a recess that would vanish counts, so a gap
-        # in a letter stays open by thinning the strokes beside it.
-        counted = np.where(drawn[y, x][:, None, None], narrow[cy, cx], stands_out[cy, cx])
-        filled = (rise * counted).sum(-1)[row, best]
-        now = inside[row, best] & (filled <= loses) & (best == turn % len(SQUARES))
+        # Lowering the part loses less where the cells around it stand out more.
+        filled = (rise * stands_out[cy, cx]).sum(-1)[row, best]
+        now = drawn[y, x] & inside[row, best] & (filled <= loses) & (best == turn % len(SQUARES))
         h = h.copy()
         np.maximum.at(h, (cy[now, best[now]], cx[now, best[now]]), need[now, None])
     return _opened(h)
@@ -115,8 +113,8 @@ def _parts(h, level):
     return label, small
 
 
-def _lengthen(h, drawn):
-    """Extend every drawn piece that is too small to print, and level the specks of a photograph.
+def _lengthen(h, drawn, extend=True):
+    """Extend every drawn piece that is too small to print, or level it where that loses less.
 
     An extension is one line wide. It stops at a neighbouring part, which
     makes it a bridge, or as soon as the piece is long enough to print alone.
@@ -130,6 +128,7 @@ def _lengthen(h, drawn):
     for level in range(int(h.max()), int(h.min()), -1):
         while True:
             label, small = _parts(h, level)
+            small &= np.bincount(label[drawn], minlength=len(small)) > 0
             y, x = np.nonzero(small[label])
             if not len(y):
                 break
@@ -147,13 +146,13 @@ def _lengthen(h, drawn):
             best = np.arange(len(piece)), cost.argmin(1)
             # As in `_widen`, level a piece where extending it loses more, such
             # as a tiny hole in a letter whose extension would cut the letter.
-            extend = (np.bincount(of, drawn[y, x]) > 0) & (cost[best] <= np.bincount(of, stands_out[y, x]))
-            level_out = ~extend[of]
+            longer = extend & (cost[best] <= np.bincount(of, stands_out[y, x]))
+            level_out = ~longer[of]
             h[y[level_out], x[level_out]] = level - 1
             bridges = joined[best].any(-1)
-            bridged += int((extend & bridges).sum())
-            lengthened += int((extend & ~bridges).sum())
-            cells = (added[best] & extend[:, None])[..., None] & inside[best]
+            bridged += int((longer & bridges).sum())
+            lengthened += int((longer & ~bridges).sum())
+            cells = (added[best] & longer[:, None])[..., None] & inside[best]
             cells = cy[best][cells], cx[best][cells]
             h[cells] = np.maximum(h[cells], level)
     return h, bridged, lengthened
@@ -169,5 +168,5 @@ def printable(h: np.ndarray, drawn: np.ndarray) -> tuple[np.ndarray, dict]:
     h, bridged, lengthened = _lengthen(_join_corners(wanted, drawn), drawn)
     h = _join_corners(h, drawn)
     # Joining corners can cut off a piece. Level what is still too small.
-    h, _, _ = _lengthen(h, np.zeros_like(drawn))
+    h, _, _ = _lengthen(h, drawn, extend=False)
     return h, {"changed": h != wanted, "bridged": bridged, "lengthened": lengthened}

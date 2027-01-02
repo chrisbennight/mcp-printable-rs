@@ -120,10 +120,12 @@ under the model.
 The nozzle and the print size alone set the detail: the picture is divided into
 cells half a line of filament wide, 0.21 mm with a 0.4 mm nozzle and 0.11 mm
 with a 0.2 mm nozzle. `resolution_px` in the report gives the number of cells.
-Lettering and line art keep hard edges in their own colours. A raised line
+Lettering and line art keep hard edges in their own colours, except where strokes
+and gaps are too close together to print. There, in-between tones keep small
+letters readable. A raised line
 thinner than one line of filament is widened until it prints. A loose piece too
-small to print is joined to a close neighbour or lengthened. Single cells in the
-texture of a photograph blend into their surroundings instead. Where thin lines
+small to print is joined to a close neighbour or lengthened. Specks narrower than
+a line in the texture of a photograph are left out instead. Where thin lines
 are too close together for both the lines and the gaps to fit, the ones that
 stand out more stay. `thin_features` in the report describes these changes:
 

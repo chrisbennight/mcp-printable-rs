@@ -905,6 +905,15 @@ mod tests {
     }
 
     #[test]
+    fn xml_is_unlimited_unless_the_request_sets_a_budget() {
+        let mut settings = vec![b' '; 65 * 1024 * 1024];
+        settings[..2].copy_from_slice(b"{}");
+        let (file, bytes) = archive_fixture(&[("Metadata/project_settings.config", &settings)]);
+        assert!(read_archive(file.path(), bytes + 64 * 1024 * 1024, || true).is_err());
+        assert!(read_archive(file.path(), None, || true).is_ok());
+    }
+
+    #[test]
     fn native_project_retains_sparse_layer_combination_setting() {
         let settings = br#"{"wipe_tower_sparse_layers_combination":"1"}"#;
         let (file, bytes) = archive_fixture(&[("Metadata/project_settings.config", settings)]);

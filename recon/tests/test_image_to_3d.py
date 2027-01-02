@@ -141,15 +141,16 @@ def lines(size, gap, angle, width=1):
 
 
 class Detail(unittest.TestCase):
-    def check_printable(self, height):
-        """Every raised part is made of 2 x 2 squares, is two lines long, and meets others along an edge."""
+    def check_printable(self, height, drawn=True):
+        """Every raised part is made of 2 x 2 squares and meets others along an edge. A drawn one is two lines long."""
         for level in range(1, height.max() + 1):
             part = (height >= level).astype(np.uint8)
             square = np.ones((2, 2), np.uint8)
             kept = cv2.dilate(cv2.erode(part, square, borderValue=0), square, anchor=(0, 0))
             np.testing.assert_array_equal(kept, part)
             _, label, box, _ = cv2.connectedComponentsWithStats(part, connectivity=4)
-            self.assertTrue(((box[:, 2:4].min(1) > 2) | (box[:, 2:4].max(1) >= 4)).all())
+            if drawn:
+                self.assertTrue(((box[:, 2:4].min(1) > 2) | (box[:, 2:4].max(1) >= 4)).all())
             a, b, c, d = part[:-1, :-1], part[:-1, 1:], part[1:, :-1], part[1:, 1:]
             self.assertFalse(((a & d & ~(b | c)) | (b & c & ~(a | d))).any())
 
@@ -158,7 +159,7 @@ class Detail(unittest.TestCase):
         for levels in (2, 3, 9):
             noise = random.integers(0, levels, (60, 80))
             for drawn in (True, False):
-                self.check_printable(printable(noise, np.full(noise.shape, drawn))[0])
+                self.check_printable(printable(noise, np.full(noise.shape, drawn))[0], drawn)
 
     def test_thin_lines_stay_connected_at_any_angle(self):
         for angle in range(0, 180, 5):
@@ -180,20 +181,29 @@ class Detail(unittest.TestCase):
         self.check_printable(result)
         np.testing.assert_array_equal(result[height == 2], 2)
         self.assertEqual((adjusted["bridged"], adjusted["lengthened"]), (1, 1))
-        result, _ = printable(height, np.zeros(height.shape, bool))
-        self.assertEqual(result[30, 30], 0)
 
-    def test_hard_edges_keep_their_two_colours(self):
+    def test_photograph_noise_is_not_widened(self):
+        noise = np.rint(np.random.default_rng(0).normal(3, 0.3, (300, 300))).astype(int)
+        self.assertGreater((noise > 3).sum(), 4000)
+        self.assertLess((printable(noise, np.zeros(noise.shape, bool))[0] > 3).sum(), 10)
+
+    def test_hard_edges_and_lone_lines_keep_their_two_colours(self):
         picture = np.full((700, 700, 3), (250, 240, 20), np.uint8)
         ink = (20, 30, 90)
-        cv2.circle(picture, (350, 350), 200, ink, 2)
-        cv2.line(picture, (40, 600), (660, 660), ink, 9)
-        for size in (97, 300, 1100):
+        cv2.rectangle(picture, (100, 100), (400, 300), ink, -1)
+        cv2.line(picture, (40, 400), (660, 600), ink, 2)
+        for size in (97, 300):
             cells, width = to_grid(picture, (size, size))
             self.assertEqual({tuple(c) for c in cells.reshape(-1, 3).tolist()}, {(250, 240, 20), ink})
             self.assertTrue((width > 0).any())
-            ring = (cells[..., 0] < 128)[:int(size * 0.8)].astype(np.uint8)
-            self.assertEqual(cv2.connectedComponents(ring)[0], 2)
+            self.assertEqual(cv2.connectedComponents((cells[..., 0] < 128).astype(np.uint8))[0], 3)
+
+    def test_strokes_too_dense_for_the_nozzle_keep_in_between_tones(self):
+        picture = np.full((400, 400, 3), 255, np.uint8)
+        picture[100:300, 100:300:12] = picture[100:300, 101:300:12] = 0  # a stroke every 1.2 cells
+        picture[100:300, 102:300:12] = 0
+        cells, _ = to_grid(picture, (40, 40))
+        self.assertTrue(((cells[12:28, 12:28] > 60) & (cells[12:28, 12:28] < 250)).mean() > 0.6)
 
     def test_photographs_are_averaged(self):
         x = np.linspace(0, 255, 600)
