@@ -45,7 +45,6 @@ preview and report.
     "nozzle_diameter": 0.4,
     "size_mm": 160,
     "build_plate": "Textured PEI Plate",
-    "max_colors": 5,
     "filaments": [
       {"name": "Black", "mapping_id": 7},
       {"name": "White", "mapping_id": 0},
@@ -56,6 +55,31 @@ preview and report.
   }
 }
 ```
+
+The planner picks the filaments, their order and every thickness. Give the spools
+it can choose from as `filaments`, or name a `filament_set` instead:
+
+| `filament_set` | Candidates |
+| --- | --- |
+| `table` (also without either field) | Every Bambu Lab filament of the material in the table, except special ones such as silk, glow or multicolour, which one flat colour does not describe |
+| `measured` | The filaments with measured colours |
+| `cmykw` | Cyan, magenta, yellow, black and white |
+
+| Field | Effect |
+| --- | --- |
+| `require` | Filaments every plan must use, by name or code |
+| `exclude` | Filaments no plan may use, by name or code. A product line such as `PLA Matte` excludes all of it |
+| `max_colors` | Most filaments in a plan. Without it there is no limit, and a plan can use up to the 64 filaments the slicer accepts |
+| `max_swaps` | Most filament changes, 12 if you leave it out. `null` removes the limit |
+| `plans` | How many clearly different plans you want, 1 by default. They differ in the colours they use or by at least three changes. You get fewer if no others exist |
+
+The number of filaments a printer holds does not limit a plan if you swap spools
+by hand. To print without that, set `max_colors` to the number of slots.
+
+A plan may use fewer filaments and changes than allowed. Each one must
+improve the predicted match enough to be worth it. The distinct colours of the
+picture count beside its large areas, so small details such as green eyes in a
+brown cat keep their colour if a plan within the limits can show it.
 
 Choose one material for all candidate spools, `PLA` (Bambu PLA Basic, the
 default) or `PETG` (Bambu PETG HF). A Bambu Lab filament needs only its name or
@@ -88,10 +112,20 @@ or two of the plates. Run the
 The report also gives the table entry and source used for each spool, `color_notes`
 about entered values that were not used, and how the print differs from the plates
 in `outside_measured_conditions`. Check a sample print before relying on an exact
-match.
+match. `estimated_colors` names the filaments in a plan whose colour is only
+estimated. If the best plan from `table` uses any, the result also has the best plan
+that uses only measured colours, in the subdirectory `measured`.
 
 For spools loaded across automatic material systems (AMS), copy each tray's
-reported `mapping_id` into the request. The loading guide in `plan.slots`
+reported `mapping_id`, `filament_id` and `color` into the request with a `name` of
+your choice. The ID and colour together find the filament in the table, so that
+its measured or listed values are used. `printer` reports them, for example:
+
+```json
+{"name": "AMS 1, slot 1", "filament_id": "GFA00", "color": "0086D6FF", "mapping_id": 0}
+```
+
+A spool of another brand works too, with its reported colour. The loading guide in `plan.slots`
 pairs each selected colour with its supplied tray ID. Omit IDs for new spools.
 The planner assigns one-based 3MF filament positions in order of first use.
 Set `slot` (1–64) only to fix a file position. Gaps add placeholder filaments,
@@ -101,11 +135,12 @@ Check actual tray IDs and nozzle routing before printing. All selected spools
 must feed the right nozzle on an H2D.
 
 Choose A1, A1 mini, P1P, P1S, P2S, X1 Carbon, X1E, H2S or H2D (right nozzle)
-with a 0.4 or 0.2 mm nozzle. From up to 32 spools, the planner selects up to
-`max_colors` (default 4). It may use fewer. The default `max_swaps` is three
-or one less than `max_colors`, whichever is greater. Allow at least four
-changes for five colours. The `quality` setting controls how much search to do
+with a 0.4 or 0.2 mm nozzle. The `quality` setting controls how much search to do
 (`fast`, `standard` or `high`).
+
+The planner compares plans by how close their colours come to the picture, in
+large areas and in small ones with a colour of their own. It also avoids hard edges
+where the picture changes smoothly, as in a shaded face.
 
 The planner chooses the height of every layer. It starts with layers of
 `layer_height` (default 0.04 mm) up to `max_height_mm` (default 2.6 mm), and then
@@ -141,6 +176,26 @@ Inspect `preview.png` and `report.json` alongside `model.3mf`. The preview
 predicts colour from the layers visible at each point, and has every thin
 feature as it will print. A lower predicted colour error means a closer match
 under the model.
+
+The report helps to choose between plans:
+
+| Field | Meaning |
+| --- | --- |
+| `predicted_mean_delta_e_2000` | Expected average colour error |
+| `swaps` and `slots` | The filament changes and the filaments |
+| `rough_minutes` | Rough printing time without slicing. For six plans of 60 mm pictures it was within a fifth of the slicer's estimate. Large pictures were not compared |
+| `gains` | How much one more filament or four more changes would lower the expected error. Zero if the plan does not use all it may. A limit is left out if there is none to raise |
+| `candidates` | How many filaments the planner chose from |
+
+The order of the plans counts small distinct colours and the filament changes too, so
+a later plan can have a slightly lower average error.
+
+With more than one plan, the best is in `output_dir` and the others are in
+`plan-2`, `plan-3` and so on below it. `result.alternatives` has the same fields for
+each of them as `result` has for the best. With `build_plate`, every plan you asked
+for is sliced, except `measured`. To look at the plans first, leave out
+`build_plate`. Then slice the one you like with `slice.prepare`, using its
+`model.3mf` as `source` and the values in `plan.prepare`.
 
 The nozzle and the print size alone set the detail: the picture is divided into
 cells half a line of filament wide, 0.21 mm with a 0.4 mm nozzle and 0.11 mm

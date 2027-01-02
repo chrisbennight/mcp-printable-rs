@@ -1,9 +1,11 @@
 """Exercise the isolated worker with generated artwork and no hardware."""
 
+import itertools
 import json
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -13,13 +15,13 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from image_to_3d import _thin_features
+from image_to_3d import _thin_features, plan
 from image_to_3d.detail import printable
 from image_to_3d.export import _print_settings
-from image_to_3d.filaments import outside_measured_conditions, resolve
+from image_to_3d.filaments import candidates, outside_measured_conditions, resolve, select
 from image_to_3d.grid import to_grid
 from image_to_3d.mesh import square_steps
-from image_to_3d.picker import Spool, StackModel
+from image_to_3d.picker import Palette, Plan, PlanSettings, Scorer, Spool, StackModel, pick_plans, picture_palette
 from image_to_3d.verification import verify
 from run_image_to_3d import check_package
 
@@ -100,6 +102,117 @@ class Filaments(unittest.TestCase):
         self.assertEqual(len(reasons), 4)
         mine = [Spool("Mine", "#FFFFFF", 5, (0.5,) * 3, (2.0,) * 3)]
         self.assertEqual(outside_measured_conditions(((0, 12),), mine, thickness, 0.4), [])
+
+    def test_a_loaded_spool_is_found_by_its_reported_identifier_and_colour(self):
+        loaded = {"name": "AMS 1, slot 2", "filament_id": "GFA00", "color": "0086D6FF"}
+        spool, row, _ = self.one(**loaded)
+        self.assertEqual((row["filament"], spool.hex_color), ("Bambu Lab PLA Basic Cyan (10603)", "#0086D6"))
+        self.assertTrue(row["measured"])
+        _, row, _ = self.one(**loaded | {"filament_id": "P1234567"})  # another maker's spool
+        self.assertEqual((row["filament"], row["measured"]), (None, False))
+
+    def test_candidate_sets(self):
+        self.assertEqual(len(candidates("cmykw", "PLA")), 5)
+        table, report = resolve(candidates("table", "PLA"), "PLA", "auto")
+        self.assertGreater(len(table), 90)
+        self.assertFalse([s.name for s in table if "Silk" in s.name or "Glow" in s.name])
+        measured = {row["filament"] for row in report["filaments"] if row["measured"]}
+        self.assertEqual(measured, {f["name"] for f in candidates("measured", "PLA")})
+        self.assertTrue(resolve(candidates("table", "PETG"), "PETG", "auto")[0])
+        # A name can stand for one filament or a whole product line.
+        cyan, matte = select(["10603", "PLA Matte"], report["filaments"], "PLA")
+        self.assertEqual(len(cyan), 1)
+        self.assertGreater(len(matte), 10)
+        # PETG Translucent is a line, and PETG Basic has a colour called Translucent.
+        _, report = resolve(candidates("table", "PETG"), "PETG", "auto")
+        line, = select(["PETG Translucent"], report["filaments"], "PETG", lines=True)
+        self.assertEqual(line, [i for i, row in enumerate(report["filaments"]) if "PETG Translucent" in row["name"]])
+        self.assertGreater(len(line), 1)
+        with self.assertRaisesRegex(ValueError, "not one of the candidate"):
+            select(["Polymaker Teal"], report["filaments"], "PLA")
+
+
+class Search(unittest.TestCase):
+    library, _ = resolve(candidates("cmykw", "PLA"), "PLA", "auto")
+    # Lab colours, each with the same share of the picture.
+    colours = np.array([[90, 0, 0], [20, 0, 0], [60, 40, 20], [50, -40, 20], [70, 0, 60]], np.float32)
+
+    def scorer(self, filaments, changes, height=2.6, layer=0.04, required=()):
+        share = np.full(len(self.colours), 1 / len(self.colours))
+        return Scorer(Palette(self.colours, share, share), self.library,
+                      PlanSettings(height, layer, 0.2, filaments, changes), required)
+
+    def test_a_small_area_with_its_own_colour_counts(self):
+        picture = np.full((100, 100, 3), (45, 15, 25), np.float32)
+        picture += np.random.default_rng(0).normal(0, 2, picture.shape)
+        picture[40:46, 40:46] = 60, -30, 40  # green eyes in a brown cat
+        palette = picture_palette(picture, 24)
+        green = palette.lab[:, 1] < -20
+        self.assertLess(palette.area[green].sum(), 0.005)
+        self.assertGreater(palette.weight[green].sum(), 0.2)
+
+        large = np.full((1000, 1000, 3), (45, 15, 25), np.float32)
+        large[40:46, 40:46] = 60, -30, 40  # the size of the part counts, not its share
+        self.assertTrue((picture_palette(large, 24).lab[:, 1] < -20).any())
+
+    def test_a_smooth_shadow_prints_without_a_hard_edge(self):
+        shade = np.linspace(0, 1, 120)[None, :, None]
+        face = np.repeat((1 - shade) * (72, 22, 24) + shade * (30, 16, 20), 40, axis=0).astype(np.float32)
+        palette = picture_palette(face, 24)
+        library, _ = resolve(candidates("table", "PLA"), "PLA", "auto")
+        settings = PlanSettings(2.6, 0.04, 0.2, 8, 4)
+        edges = []
+        for borders in (None, palette.borders):
+            scorer = Scorer(Palette(palette.lab, palette.area, palette.weight, borders), library, settings)
+            found = pick_plans(scorer, width=48, variants=2, starts=5)[0].plan
+            place = scorer.place(scorer.model.tables(found.layer_spools()[None], settings.thickness()))[0]
+            printed = scorer.cube[place[scorer.lookup[place].argmin(axis=0)]]
+            edges.append(float(palette.borders.false_edges(printed)))
+        self.assertLess(edges[1], 0.7 * edges[0])
+        plain = picture_palette(np.full((20, 20, 3), 50, np.float32), 24)
+        self.assertEqual((len(plain.lab), plain.borders), (1, None))
+
+    def test_a_long_list_of_filaments_needs_little_memory(self):
+        share = np.full(len(self.colours), 1 / len(self.colours))
+        scorer = Scorer(Palette(self.colours, share, share), list(self.library) * 400,
+                        PlanSettings(1, 0.2, 0.2, 2, 1))
+        tracemalloc.start()
+        pick_plans(scorer, width=8, variants=1, starts=1)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        self.assertLess(peak, 2e8)
+
+    def test_the_search_is_nearly_as_good_as_trying_everything(self):
+        for changes in (1, 2, 3):
+            scorer = self.scorer(5, changes, height=1.2, layer=0.2)
+            layers = scorer.settings.max_layers
+            every = [Plan(tuple((s, b - a) for s, a, b in zip(order, (0, *cuts), (*cuts, layers))))
+                     for n in range(1, changes + 2)
+                     for cuts in itertools.combinations(range(1, layers), n - 1)
+                     for order in itertools.product(range(5), repeat=n)
+                     if all(a != b for a, b in itertools.pairwise(order))]
+            best = min(c.score for c in scorer.rate(every))
+            self.assertLess(pick_plans(scorer)[0].score, best + 0.2)
+
+    def test_limits_and_required_filaments_hold(self):
+        for filaments, changes, required in ((2, 6, ()), (5, 2, ()), (3, 3, (2,)), (64, 64, ())):
+            with self.subTest(filaments=filaments, changes=changes):
+                for found in pick_plans(self.scorer(filaments, changes, required=required)):
+                    used = set(found.plan.spools())
+                    self.assertLessEqual(len(used), filaments)
+                    self.assertLessEqual(len(found.plan.runs) - 1, changes)
+                    self.assertLessEqual(set(required), used)
+        self.assertLess(pick_plans(self.scorer(64, 64))[0].score, pick_plans(self.scorer(5, 2))[0].score)
+        with self.assertRaisesRegex(ValueError, "3 required filaments do not fit"):
+            pick_plans(self.scorer(2, 6, required=(0, 1, 2)))
+
+    def test_other_plans_are_clearly_different(self):
+        chosen = pick_plans(self.scorer(64, 6), 3)
+        self.assertEqual(len(chosen), 3)
+        self.assertEqual(chosen[0], pick_plans(self.scorer(64, 6))[0])
+        for a, b in itertools.combinations(chosen, 2):
+            self.assertTrue(set(a.plan.spools()) != set(b.plan.spools())
+                            or abs(len(a.plan.runs) - len(b.plan.runs)) > 2)
 
 
 def sliced(plan, settings, bed):
@@ -283,6 +396,62 @@ class ImageTo3D(unittest.TestCase):
                     "print_settings_id": "Fine"}))
             with self.assertRaisesRegex(ValueError, "filament slots"):
                 check_package(package, gcode, plan)
+
+    def test_the_whole_table_gives_several_plans_and_one_from_measured_colours(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            image = Image.new("RGB", (40, 40), "#F4A3C1")
+            image.paste("#00512C", (0, 0, 20, 20))
+            image.paste("#161616", (20, 20, 40, 40))
+            image.save(directory / "input.png")
+            request = {"printer": "P1S", "size_mm": 12, "nozzle_diameter": 0.4, "layer_height": 0.08,
+                       "max_height_mm": 1.5, "quality": "fast", "max_swaps": 2, "plans": 2,
+                       "require": ["Black"], "exclude": ["PLA Matte"]}
+            result = plan(directory / "input.png", directory, request)
+            options = [result, *result["alternatives"]]
+            self.assertEqual([o["directory"] for o in options], ["", "plan-2", "measured"])
+            for option in options:
+                files = directory / option["directory"]
+                self.assertTrue((files / "model.3mf").is_file() and (files / "preview.png").is_file())
+                report = json.loads((files / "report.json").read_text())
+                self.assertEqual(report["swaps"], option["swaps"])
+                names = [f["name"] for f in report["filaments"]]
+                self.assertIn("Bambu Lab PLA Basic Black (10101)", names)
+                self.assertFalse([n for n in names if "Matte" in n])
+                self.assertEqual(set(names), {s["name"] for s in report["slots"].values()})
+                self.assertLessEqual(len(report["swaps"]), 2)
+                self.assertGreater(report["rough_minutes"], 5)
+            self.assertTrue(result["estimated_colors"])
+            self.assertEqual(options[2]["estimated_colors"], [])
+            self.assertLess(result["predicted_mean_delta_e_2000"], options[2]["predicted_mean_delta_e_2000"])
+            self.assertIn("4_more_changes", result["gains"])
+
+    def test_plans_differ_in_print_and_do_not_depend_on_excluded_filaments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            Image.new("RGB", (20, 20), "#FFFFFF").save(directory / "input.png")
+            result = plan(directory / "input.png", directory, {
+                "printer": "P1S", "size_mm": 8, "nozzle_diameter": 0.4, "layer_height": 0.08, "max_height_mm": 1,
+                "quality": "fast", "max_swaps": 1, "plans": 3, "exclude": ["10603"],
+                "filaments": [{"name": "Paper", "color": "#FFFFFF", "td": 2}, {"name": "Ink", "color": "#101010", "td": 1},
+                              {"name": "10603"}]})
+            prints = [(o["slots"][str(o["start_slot"])]["name"], str(o["swaps"]), str(o["layer_heights_mm"]))
+                      for o in (result, *result["alternatives"])]
+            self.assertEqual(len(prints), len(set(prints)))
+            self.assertGreater(len(prints), 1)
+            self.assertEqual(result["color_model"], "td")
+
+    def test_a_thin_coloured_line_is_printed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            image = Image.new("RGB", (400, 400), "#FFFFFF")
+            image.paste("#007A33", (196, 60, 204, 340))
+            image.save(directory / "input.png")
+            result = plan(directory / "input.png", directory, {
+                "printer": "P1S", "size_mm": 20, "nozzle_diameter": 0.4, "layer_height": 0.08, "max_height_mm": 1,
+                "quality": "fast", "max_swaps": 1,
+                "filaments": [{"name": "Paper", "color": "#FFFFFF", "td": 2}, {"name": "Green", "color": "#007A33", "td": 1}]})
+            self.assertEqual(len(result["slots"]), 2)
 
     def test_two_colours_preserve_slots_and_match_project(self):
         with tempfile.TemporaryDirectory() as tmp:

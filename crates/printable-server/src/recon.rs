@@ -1463,12 +1463,19 @@ impl ReconWorker {
         })?;
         let mut group = ProcessGroup(child.id());
         let stdout = child.stdout.take().expect("piped stdout");
-        let run = async {
+        // Owns the pipe, so that it closes after the last byte that is wanted
+        // and a runtime with more to say stops instead of waiting.
+        let read = async move {
             let mut response = Vec::new();
-            let mut bounded = stdout.take(MAX_RESPONSE_BYTES as u64 + 1);
-            let (status, read) = tokio::join!(child.wait(), bounded.read_to_end(&mut response));
-            read?;
-            Ok::<_, std::io::Error>((status?, response))
+            stdout
+                .take(MAX_RESPONSE_BYTES as u64 + 1)
+                .read_to_end(&mut response)
+                .await?;
+            Ok::<_, std::io::Error>(response)
+        };
+        let run = async {
+            let (status, response) = tokio::join!(child.wait(), read);
+            Ok::<_, std::io::Error>((status?, response?))
         };
         let cancelled = async {
             match control {
@@ -1819,6 +1826,9 @@ if "memory" in name:
     if "worded" in name:
         raise RuntimeError("Out of memory while loading the model")
     raise MemoryError()
+if "endless" in name:
+    while True:
+        print("x" * 65536)
 if "lingering" in name:
     import subprocess
     subprocess.Popen(["sleep", "30"], stdout=subprocess.DEVNULL)
@@ -1896,6 +1906,7 @@ print(json.dumps({"result": result}))
             "memory.jpg",
             "memory-worded.jpg",
             "lingering.jpg",
+            "endless.jpg",
             "oom.jpg",
             "blank.png",
         ] {
@@ -2739,6 +2750,16 @@ print(json.dumps({"result": result}))
             .unwrap();
         assert_eq!(result["images"], 1);
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn a_runtime_with_too_long_an_answer_stops() {
+        let (_root, worker) = worker(Duration::from_secs(20));
+        let error = worker
+            .reconstruct(request(&["endless.jpg"], "g.png"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "failed");
     }
 
     #[tokio::test]

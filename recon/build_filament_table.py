@@ -215,7 +215,8 @@ def main() -> None:
     while url:
         page = fetch(url)
         swatches, url = swatches + page["results"], page["next"]
-    entries = merge(listing, fetch(ORCA)["data"], swatches)
+    orca = fetch(ORCA)["data"]
+    entries = merge(listing, orca, swatches)
 
     plates = [Plate(name) for name in PLATE_NAMES]
     values = fit(plates, np.array(StackModel.base))
@@ -235,6 +236,8 @@ def main() -> None:
     lines = ",\n".join("  " + json.dumps(e, ensure_ascii=False, separators=(",", ":")) for e in entries)
     TABLE.write_text('{"sources": ' + json.dumps(header, indent=1, ensure_ascii=False)
                      + ',\n"estimate": ' + json.dumps(fit_estimate(values, advertised))
+                     # The IDs printers report for a spool.
+                     + ',\n"lines": ' + json.dumps(dict(sorted({o["fila_id"]: o["fila_type"] for o in orca}.items())))
                      + ',\n"filaments": [\n' + lines + "\n]}\n", encoding="utf-8")
     print(f"\n{len(entries)} filaments written to {TABLE}")
 
