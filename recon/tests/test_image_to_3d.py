@@ -13,7 +13,9 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from image_to_3d import _thin_features
 from image_to_3d.detail import printable
+from image_to_3d.export import _print_settings
 from image_to_3d.filaments import outside_measured_conditions, resolve
 from image_to_3d.grid import to_grid
 from image_to_3d.mesh import square_steps
@@ -252,6 +254,16 @@ class Detail(unittest.TestCase):
 
 
 class ImageTo3D(unittest.TestCase):
+    def test_suggested_size_fits_what_the_nozzle_reaches(self):
+        line_width = np.zeros((40, 40))
+        line_width[20, 5:35] = 1  # half a printed line, so twice the size is needed
+        adjusted = {"changed": line_width > 0, "bridged": 0, "lengthened": 0}
+        # The H2D's right nozzle reaches 300 mm of centred width and 320 mm of depth.
+        for size, suggested in (((150, 90), 300), ((160, 90), None), ((90, 160), 320), ((90, 170), None)):
+            profile, _ = _print_settings("H2D", 0.4, "PLA", ["#808080"], 0.08, 0.16, size)
+            report = _thin_features(adjusted, line_width, size, profile, "H2D")
+            self.assertEqual(report.get("as_drawn_from_mm"), suggested, size)
+
     def test_package_must_contain_the_checked_toolpath(self):
         with tempfile.TemporaryDirectory() as tmp:
             package = Path(tmp) / "model.gcode.3mf"

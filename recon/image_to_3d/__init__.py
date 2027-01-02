@@ -10,7 +10,7 @@ from PIL import Image, ImageOps
 from skimage.color import deltaE_ciede2000, rgb2lab
 
 from .detail import LENGTH, LINE, printable
-from .export import PrintPlan, _print_settings, write_3mf
+from .export import PrintPlan, _print_settings, misfit, write_3mf
 from .filaments import outside_measured_conditions, resolve
 from .grid import to_grid
 from .mesh import square_steps
@@ -24,8 +24,8 @@ def _artwork(image, length, nozzle, printer, material, settings, temperature_key
     with Image.open(image, formats=("JPEG", "PNG", "WEBP")) as source:
         picture = ImageOps.exif_transpose(source).convert("RGBA")
     size = tuple(length * n / max(picture.size) for n in picture.size)
-    profile, bed = _print_settings(printer, nozzle, material, ["#808080"],
-                                   settings.layer_mm, settings.first_layer_mm, size)
+    profile, _ = _print_settings(printer, nozzle, material, ["#808080"],
+                                 settings.layer_mm, settings.first_layer_mm, size)
     if any(min(map(float, profile.get(key, [0]))) <= 0
            for key in (temperature_key, temperature_key + "_initial_layer")):
         raise ValueError(f"No {material} temperature for this build plate on {printer}. Select a compatible surface.")
@@ -36,7 +36,7 @@ def _artwork(image, length, nozzle, printer, material, settings, temperature_key
     background.paste(picture, mask=picture.getchannel("A"))
     # Round down, because a cell narrower than half a line may not print.
     cells, line_width = to_grid(np.asarray(background), tuple(int(n / line * LINE + 1e-9) for n in size))
-    return Image.fromarray(cells), line_width, size, max(bed)
+    return Image.fromarray(cells), line_width, size, profile
 
 
 def _choose(image, drawn, library, settings, quality):
@@ -73,7 +73,7 @@ def _choose(image, drawn, library, settings, quality):
     return (*best[1:], len(candidates))
 
 
-def _thin_features(adjusted, line_width, size, longest):
+def _thin_features(adjusted, line_width, size, profile, printer):
     """How the print differs from the picture, and the size that would print its thin lines as drawn."""
     changed = adjusted["changed"]
     report = {"changed_percent": round(100 * float(changed.mean()), 2), "bridged": adjusted["bridged"],
@@ -86,7 +86,7 @@ def _thin_features(adjusted, line_width, size, longest):
     thin = line[label]
     if thin.any():
         needed = math.ceil(max(size) * LINE / float(np.percentile(line_width[thin], 25)) / 10) * 10
-        if needed <= longest:
+        if not misfit(profile, printer, tuple(needed * s / max(size) for s in size)):
             report["as_drawn_from_mm"] = needed
     return report
 
@@ -102,7 +102,7 @@ def plan(image: Path, output: Path, params: dict) -> dict:
     colors = params["max_colors"]
     settings = PlanSettings(params["max_layers"], params["layer_height"], colors,
                             params.get("max_swaps", max(3, colors - 1)))
-    image, line_width, size, longest = _artwork(image, params["size_mm"], nozzle, printer, material, settings,
+    image, line_width, size, profile = _artwork(image, params["size_mm"], nozzle, printer, material, settings,
                                                 params.get("temperature_key", "textured_plate_temp"))
     winner, height, adjusted, preview, error, count = _choose(image, line_width > 0, library, settings,
                                                               params["quality"])
@@ -118,7 +118,8 @@ def plan(image: Path, output: Path, params: dict) -> dict:
     mesh = PrintPlan(vertices, triangles, settings.first_layer_mm, settings.layer_mm, start, tuple(swaps))
     spools = {f["name"]: f | {"color": spool.hex_color} for f, spool in zip(params["filaments"], library)}
     report = write_3mf(mesh, spools, output / "model.3mf", printer, nozzle, material, plate)
-    report.update(resolution_px=list(image.size), thin_features=_thin_features(adjusted, line_width, size, longest),
+    report.update(resolution_px=list(image.size),
+                  thin_features=_thin_features(adjusted, line_width, size, profile, printer),
                   layers=layer, candidates=count, predicted_mean_delta_e_2000=round(error, 3))
     report.update(colour_report, outside_measured_conditions=outside_measured_conditions(
         winner.runs, library, settings.thickness(), nozzle))
