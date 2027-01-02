@@ -497,7 +497,26 @@ fn list_skips_symlinks() {
         .into_iter()
         .map(|m| m.path)
         .collect();
-    assert_eq!(paths, [".printable/storage/controller.lock", "keep.stl"]);
+    assert_eq!(paths, ["keep.stl", ".printable/storage/controller.lock"]);
+}
+
+#[test]
+fn internal_files_never_displace_the_callers_files() {
+    let dir = tmp();
+    let ws = ws(dir.path());
+    ws.write_artifact("projects/p/part.stl", b"x", false)
+        .unwrap();
+    std::fs::write(dir.path().join("projects/p/.printable-00ff"), b"partial").unwrap();
+    for listed in ["", "projects/p"] {
+        let first = ws.list_artifacts(listed, 1).unwrap();
+        assert_eq!(first[0].path, "projects/p/part.stl", "{listed}");
+        let all = ws.list_artifacts(listed, 100).unwrap();
+        assert!(
+            all.iter()
+                .any(|file| file.path == "projects/p/.printable-00ff"),
+            "{listed}"
+        );
+    }
 }
 
 // --- size caps ---------------------------------------------------------------
@@ -547,17 +566,17 @@ fn list_sorts_and_limits() {
     assert_eq!(
         paths,
         [
-            ".printable/storage/controller.lock",
             "a.png",
             "a/c.stl",
             "b.stl",
-            "z.log"
+            "z.log",
+            ".printable/storage/controller.lock"
         ]
     );
 
     let limited = ws.list_artifacts("", 2).unwrap();
     assert_eq!(limited.len(), 2);
-    assert_eq!(limited[1].path, "a.png");
+    assert_eq!(limited[0].path, "a.png");
 
     let sub: Vec<String> = ws
         .list_artifacts("a", 10)
@@ -894,8 +913,10 @@ fn video_artifacts_never_enter_the_base64_read_path_at_any_size() {
         ws.read_artifact("small.mp4").unwrap_err().code(),
         "non_transferable_artifact"
     );
-    let listed = ws.list_artifacts("", 10).unwrap();
-    assert_eq!(listed.last().unwrap().media_type, "video/mp4");
+    assert_eq!(
+        ws.list_artifacts("", 10).unwrap()[0].media_type,
+        "video/mp4"
+    );
 }
 
 #[test]

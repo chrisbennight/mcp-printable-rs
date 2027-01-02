@@ -15,6 +15,8 @@ mod storage;
 pub use storage::{ChildLease, CleanupEntry, ManagedScratch, StorageUsage};
 
 pub const RESERVED_WORKSPACE_ROOT: &str = ".printable";
+/// Start of the name of a file still being written beside its destination.
+const TEMP_PREFIX: &str = ".printable-";
 
 /// Metadata for one workspace artifact. `path` is normalized and relative to
 /// the configured workspace root.
@@ -664,8 +666,10 @@ impl Workspace {
     }
 
     /// List the files under the workspace-relative directory `path` (empty for
-    /// the root), recursively, skipping symlinks. Files that are
-    /// still being written and the server's own files are listed too. Results are sorted by path and use the caller's positive result count.
+    /// the root), recursively, skipping symlinks. Results are sorted by path
+    /// and use the caller's positive result count. The server's own files and
+    /// files still being written come last, so they never take the place of
+    /// the caller's files.
     pub fn list_artifacts(&self, path: &str, limit: usize) -> Result<Vec<ArtifactMeta>, WsError> {
         if limit == 0 {
             return Err(WsError::InvalidLimit);
@@ -723,7 +727,7 @@ impl Workspace {
                 }
             }
         }
-        found.sort_by(|a, b| a.path.cmp(&b.path));
+        found.sort_by_cached_key(|file| (is_internal(&file.path), file.path.clone()));
         found.truncate(limit);
         Ok(found)
     }
@@ -1139,11 +1143,18 @@ fn meta_from(rel: String, st: &Stat) -> ArtifactMeta {
     }
 }
 
+/// Whether the path is in the reserved namespace or a file still being
+/// written, which [`temp_name`] names.
+fn is_internal(path: &str) -> bool {
+    path.split('/')
+        .any(|part| part == RESERVED_WORKSPACE_ROOT || part.starts_with(TEMP_PREFIX))
+}
+
 fn temp_name() -> Result<String, WsError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|e| WsError::Io(std::io::Error::other(e.to_string())))?;
-    let mut name = String::with_capacity(11 + 32);
-    name.push_str(".printable-");
+    let mut name = String::with_capacity(TEMP_PREFIX.len() + 32);
+    name.push_str(TEMP_PREFIX);
     for b in bytes {
         use std::fmt::Write as _;
         let _ = write!(name, "{b:02x}");
