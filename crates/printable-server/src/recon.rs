@@ -1696,14 +1696,29 @@ impl Drop for ProcessGroup {
     }
 }
 
-/// Log a runtime's error output, up to the tool log limit, also when the run succeeded, and
-/// return it.
+/// Log a runtime's error output, also when the run succeeded, and return it.
+/// Of an output over the tool log limit, the end is kept: it has the exception
+/// that stopped the runtime.
 async fn log_error_output(activity: &str, path: &Path) -> String {
     let mut bytes = Vec::new();
-    let read = match tokio::fs::File::open(path).await {
-        Ok(file) => crate::limits::read_tool_log(file, &mut bytes).await,
-        Err(error) => Err(error),
-    };
+    let read = async {
+        use std::io::{Seek as _, SeekFrom};
+        let mut file = std::fs::File::open(path)?;
+        let limit = crate::limits::limits().tool_log_bytes;
+        let skipped = file.metadata()?.len().saturating_sub(limit);
+        if skipped > 0 {
+            file.seek(SeekFrom::Start(skipped))?;
+            let setting = printable_scad::LOG_SETTING;
+            bytes.extend_from_slice(
+                format!(
+                    "[{skipped} earlier bytes were not kept anywhere; {setting} sets how much is]\n"
+                )
+                .as_bytes(),
+            );
+        }
+        crate::limits::read_tool_log(tokio::fs::File::from_std(file), &mut bytes).await
+    }
+    .await;
     let mut output = String::from_utf8(bytes)
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
     if let Err(error) = read {
@@ -2781,6 +2796,24 @@ print(json.dumps({"result": result}))
             "timeout"
         );
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn a_memory_error_after_a_long_error_output_is_a_resource_limit() {
+        use std::os::unix::process::ExitStatusExt;
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let end = b"\nMemoryError\n";
+        let limit = crate::limits::limits().tool_log_bytes as usize;
+        let mut output = vec![b'x'; limit];
+        output.extend_from_slice(end);
+        std::fs::write(file.path(), output).unwrap();
+        let errors = log_error_output("the model", file.path()).await;
+        let notice = format!("[{} earlier bytes were not kept", end.len());
+        assert!(errors.starts_with(&notice), "{}", &errors[..100]);
+        assert!(errors.ends_with("\nMemoryError\n"));
+        let status = std::process::ExitStatus::from_raw(1 << 8);
+        let error = stopped_without_answer("the model", status, &errors);
+        assert_eq!(error.code(), "resource_limit");
     }
 
     #[tokio::test]
