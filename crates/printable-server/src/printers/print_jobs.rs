@@ -140,7 +140,7 @@ impl PrinterService {
                 super::review::MatchResult::Unknown => super::schema::CompatibilityStatus::Unknown,
             };
         Ok(
-            json!({"status":compatibility,"sliced_for_model":sliced_for,"printer_model":target,"model_lookup_unavailable":models.unavailable}),
+            json!({"status":compatibility,"sliced_for_model":sliced_for,"printer_model":target,"model_lookup_unavailable":models.problem()}),
         )
     }
 

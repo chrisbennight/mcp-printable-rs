@@ -1,7 +1,7 @@
 //! Optional S3 transfers for the shared, authenticated workspace.
 use std::{sync::Arc, time::Duration};
 
-use printable_workspace::{ALLOWED_ARTIFACT_SUFFIXES, Workspace};
+use printable_workspace::Workspace;
 use reqwest::{Client, Url};
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::{
     config::{SettingsError, download_base_url},
     error::ToolError,
-    file_ingest::IncomingFiles,
+    file_ingest::{IncomingFiles, lost_connection},
     file_transfer::PublishedFiles,
     upload::random_hex_id,
 };
@@ -78,16 +78,16 @@ fn unavailable(cause: impl std::fmt::Display) -> ToolError {
     }
 }
 
-/// A connection failure with its causes, without the signed address.
+/// A connection failure with its causes.
 fn connection(error: reqwest::Error) -> ToolError {
-    unavailable(format!("{:#}", anyhow::Error::from(error.without_url())))
+    unavailable(format!("{:#}", anyhow::Error::from(error)))
 }
 
 /// The storage provider's own status and answer.
 async fn refused(operation: &str, response: reqwest::Response) -> ToolError {
     let status = response.status();
     let answer = response.text().await.unwrap_or_else(|error| {
-        let cause = anyhow::Error::from(error.without_url());
+        let cause = anyhow::Error::from(error);
         format!("the answer could not be read: {cause:#}")
     });
     tracing::warn!(%status, answer, "S3 {operation} failed");
@@ -194,7 +194,7 @@ impl Storage {
     }
 
     fn prepare_upload(&self, metadata: Upload, limit: u64) -> Result<Value, ToolError> {
-        let name = metadata.name.to_ascii_lowercase();
+        let name = metadata.name.as_str();
         let too_large =
             format!("size exceeds the limit of {limit} bytes set by PRINTABLE_FILE_UPLOAD_MAX_MIB");
         for (refused, reason) in [
@@ -218,12 +218,6 @@ impl Storage {
             if refused {
                 return Err(invalid(reason));
             }
-        }
-        if !ALLOWED_ARTIFACT_SUFFIXES
-            .iter()
-            .any(|suffix| name.ends_with(suffix))
-        {
-            return Err(printable_workspace::WsError::UnsupportedArtifactType.into());
         }
         let file = self.reference("inputs", metadata)?;
         let size = file.metadata.size.to_string();
@@ -283,7 +277,7 @@ impl Storage {
         let mut remaining = file.metadata.size;
         let mut hash = Sha256::new();
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(unavailable)?;
+            let chunk = chunk.map_err(|error| unavailable(lost_connection(error)))?;
             remaining = remaining
                 .checked_sub(chunk.len() as u64)
                 .ok_or_else(|| invalid("the uploaded file is larger than its declared size"))?;
@@ -342,7 +336,7 @@ impl Storage {
                 let mut expected = [0; 32];
                 for (index, byte) in expected.iter_mut().enumerate() {
                     *byte = u8::from_str_radix(&hash[index * 2..index * 2 + 2], 16)
-                        .map_err(|_| invalid("sha256 is not hexadecimal"))?;
+                        .map_err(|error| invalid(&format!("sha256 is not hexadecimal: {error}")))?;
                 }
                 let result = incoming
                     .ingest_stream(

@@ -1,5 +1,5 @@
 use super::{
-    materials::{Material, Observation, Unavailable},
+    materials::{Material, Observation, SourceProblem},
     observations::PrinterObservation,
     review::PrintReview,
 };
@@ -55,7 +55,7 @@ struct Materials<T> {
     #[serde(flatten)]
     page: Page<T>,
     scope: String,
-    sources: Option<BTreeMap<String, Option<Unavailable>>>,
+    sources: Option<BTreeMap<String, Option<SourceProblem>>>,
     fetched_at_unix_ms: u64,
     cloud_status: Option<String>,
     orca_cloud_status: Option<String>,
@@ -101,7 +101,7 @@ struct PrintStatus {
 #[derive(Serialize, JsonSchema)]
 struct Compatibility {
     status: CompatibilityStatus,
-    model_lookup_unavailable: Option<Unavailable>,
+    model_lookup_unavailable: Option<SourceProblem>,
     sliced_for_model: Option<String>,
     printer_model: Option<String>,
 }

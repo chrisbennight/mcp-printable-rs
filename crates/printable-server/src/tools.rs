@@ -80,7 +80,9 @@ static VISUAL_OPS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphor
 static GEOMETRY_OPS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
 /// How long one operation may hold the geometry lane before it stops with
 /// `geometry_time_limit`.
-const GEOMETRY_TIME_LIMIT: Duration = Duration::from_secs(600);
+fn geometry_time_limit() -> Duration {
+    crate::limits::limits().geometry_time
+}
 // How often a geometry worker is checked for completion, its time limit and
 // cancellation.
 const GEOMETRY_WORKER_POLL: Duration = Duration::from_millis(10);
@@ -187,7 +189,7 @@ struct ReadParams {
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct StatParams {
-    /// Existing supported artifact. Workspace-relative unless project_id is supplied.
+    /// Existing artifact. Workspace-relative unless project_id is supplied.
     path: String,
     /// Resolve path relative to this existing project; no bytes are read or returned.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1887,13 +1889,13 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "printable_workspace_list",
-        description: "List supported image, model, video, and metadata artifacts under the confined workspace.",
+        description: "List the files under the confined workspace.",
         schema: schema_of::<ListParams>,
         annotations: read_only_idempotent,
     },
     ToolDef {
         name: "printable_workspace_read",
-        description: "Read a confined supported non-video artifact as base64, up to 25 MiB. MP4 video is path-addressable and discoverable through workspace/job tools at every size, but never returned as base64.",
+        description: "Read a confined non-video artifact as base64, up to 25 MiB. MP4 video is path-addressable and discoverable through workspace/job tools at every size, but never returned as base64.",
         schema: schema_of::<ReadParams>,
         annotations: read_only_idempotent,
     },
@@ -1905,7 +1907,7 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "printable_workspace_write",
-        description: "Atomically write a small supported artifact from text or base64 (up to 1 MiB decoded); stream larger artifacts with write_begin/write_chunk/write_commit. The .printable namespace is reserved for internal service state.",
+        description: "Atomically write a small artifact from text or base64 (up to 1 MiB decoded); stream larger artifacts with write_begin/write_chunk/write_commit. The .printable namespace is reserved for internal service state.",
         schema: schema_of::<WriteParams>,
         annotations: write_annotations,
     },
@@ -5199,7 +5201,7 @@ where
     T: Send + 'static,
     E: Into<ToolError> + Send + 'static,
 {
-    geometry_blocking_within(GEOMETRY_TIME_LIMIT, f).await
+    geometry_blocking_within(geometry_time_limit(), f).await
 }
 
 /// Run `f` in the geometry lane. Its sampling loops and any geometry worker
@@ -5486,12 +5488,12 @@ fn run_geometry_worker_process(
         .args(args)
         .stdin(input.map_or_else(Stdio::null, Stdio::from))
         .stdout(stdout.try_clone()?)
-        .stderr(Stdio::null());
+        .stderr(Stdio::inherit());
     set_worker_memory_limit(&mut command, memory_bytes)?;
-    let mut child = command.spawn().map_err(|_| {
+    let mut child = command.spawn().map_err(|error| {
         geometry_worker_error(
             "geometry_worker_unavailable",
-            "could not start the isolated geometry worker",
+            format!("could not start {}: {error}", worker_bin.display()),
         )
     })?;
     // The worker cannot see the geometry lane's limit, so it is stopped from
@@ -5510,23 +5512,31 @@ fn run_geometry_worker_process(
     let mut output = Vec::new();
     stdout.seek(SeekFrom::Start(0))?;
     stdout.read_to_end(&mut output)?;
-    parse_geometry_worker_output(status.success(), &output)
+    parse_geometry_worker_output(status, &output)
 }
 
 const GEOMETRY_WORKER_STOPPED: &str = "geometry worker ran out of memory or stopped unexpectedly; PRINTABLE_GEOMETRY_WORKER_MEMORY_MIB sets its memory";
 
 pub(crate) fn parse_geometry_worker_output(
-    status_success: bool,
+    status: std::process::ExitStatus,
     stdout: &[u8],
 ) -> Result<Value, ToolError> {
-    let envelope = serde_json::from_slice::<Value>(stdout).map_err(|_| {
-        if status_success {
+    let stopped = || {
+        geometry_worker_error(
+            "geometry_resource_limit",
+            format!(
+                "{GEOMETRY_WORKER_STOPPED} ({status}); its error output is in this server's log"
+            ),
+        )
+    };
+    let envelope = serde_json::from_slice::<Value>(stdout).map_err(|error| {
+        if status.success() {
             geometry_worker_error(
                 "geometry_worker_protocol",
-                "geometry worker returned an invalid response",
+                format!("geometry worker returned an invalid response: {error}"),
             )
         } else {
-            geometry_worker_error("geometry_resource_limit", GEOMETRY_WORKER_STOPPED)
+            stopped()
         }
     })?;
     if let Some(error) = envelope.get("error") {
@@ -5542,11 +5552,8 @@ pub(crate) fn parse_geometry_worker_output(
             .to_string();
         return Err(geometry_worker_error(code, message));
     }
-    if !status_success {
-        return Err(geometry_worker_error(
-            "geometry_resource_limit",
-            GEOMETRY_WORKER_STOPPED,
-        ));
+    if !status.success() {
+        return Err(stopped());
     }
     envelope.get("report").cloned().ok_or_else(|| {
         geometry_worker_error(
@@ -7150,17 +7157,20 @@ mod visual_contract_tests {
 
     #[test]
     fn geometry_worker_output_distinguishes_protocol_domain_and_resource_failures() {
-        let report = parse_geometry_worker_output(true, br#"{"report":{"relation":"clear"}}"#)
+        use std::os::unix::process::ExitStatusExt;
+        let ok = std::process::ExitStatus::from_raw(0);
+        let killed = std::process::ExitStatus::from_raw(9);
+        let report = parse_geometry_worker_output(ok, br#"{"report":{"relation":"clear"}}"#)
             .expect("valid report");
         assert_eq!(report["relation"], json!("clear"));
 
-        let protocol = parse_geometry_worker_output(true, b"not json").unwrap_err();
+        let protocol = parse_geometry_worker_output(ok, b"not json").unwrap_err();
         assert_eq!(protocol.code(), "geometry_worker_protocol");
-        let omitted = parse_geometry_worker_output(true, br#"{}"#).unwrap_err();
+        let omitted = parse_geometry_worker_output(ok, br#"{}"#).unwrap_err();
         assert_eq!(omitted.code(), "geometry_worker_protocol");
 
         let domain = parse_geometry_worker_output(
-            false,
+            killed,
             br#"{"error":{"code":"invalid_assembly_part","message":"moving is open"}}"#,
         )
         .unwrap_err();
@@ -7168,8 +7178,9 @@ mod visual_contract_tests {
         assert!(domain.to_string().contains("moving is open"));
 
         for stdout in [b"not json".as_slice(), br#"{"report":{}}"#] {
-            let resource = parse_geometry_worker_output(false, stdout).unwrap_err();
+            let resource = parse_geometry_worker_output(killed, stdout).unwrap_err();
             assert_eq!(resource.code(), "geometry_resource_limit");
+            assert!(resource.to_string().contains("signal: 9"), "{resource}");
         }
     }
 

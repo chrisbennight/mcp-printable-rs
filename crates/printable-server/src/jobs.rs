@@ -1317,14 +1317,14 @@ impl JobRegistry {
             Ok(Some(identity)) => {
                 let valid = identity["role"] == "render_worker" && identity["background"] == true;
                 self.inner.worker_verified.store(valid, Ordering::SeqCst);
-                json!({"configured": true, "available": valid, "status": if valid { "ready" } else { "role_mismatch" }})
+                json!({"configured": true, "available": valid, "status": if valid { "ready" } else { "role_mismatch" }, "role": identity["role"], "background": identity["background"]})
             }
             Ok(None) => {
                 json!({"configured": true, "available": self.inner.worker_verified.load(Ordering::SeqCst), "status": "busy"})
             }
-            Err(_) => {
+            Err(error) => {
                 self.inner.worker_verified.store(false, Ordering::SeqCst);
-                json!({"configured": true, "available": false, "status": "unavailable"})
+                json!({"configured": true, "available": false, "status": "unavailable", "error": error.to_string()})
             }
         }
     }

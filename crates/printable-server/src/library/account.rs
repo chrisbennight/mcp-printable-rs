@@ -275,9 +275,9 @@ impl MakerWorldAccount {
         if self.account.is_none() {
             let site = Site::MakerWorld;
             return Err(if expired_token {
-                LibraryError::Authentication { site }
+                LibraryError::Authentication { site, said: None }
             } else {
-                LibraryError::CredentialsRequired { site }
+                LibraryError::CredentialsRequired { site, said: None }
             }
             .into());
         }

@@ -22,7 +22,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     LibraryError, Site, Token,
-    client::{Client, Credential, Exchange, classify},
+    client::{Client, Credential, Exchange, classify, decode},
     wire,
 };
 
@@ -276,14 +276,7 @@ impl Client {
                 "Bambu Lab refused the account email address or password",
             ));
         }
-        let login: Login =
-            serde_json::from_slice(&exchange.body).map_err(|_| LibraryError::UnexpectedReply {
-                site: SITE,
-                detail: format!(
-                    "sign-in returned unexpected login data (HTTP {})",
-                    exchange.status
-                ),
-            })?;
+        let login: Login = decode(SITE, exchange.status, &exchange.body, "sign-in")?;
         if let Some(session) = session(&login) {
             return Ok(SignIn::Complete(session));
         }
@@ -299,8 +292,8 @@ impl Client {
             _ => Err(LibraryError::UnexpectedReply {
                 site: SITE,
                 detail: format!(
-                    "sign-in returned neither a session nor a supported challenge (HTTP {})",
-                    exchange.status
+                    "sign-in returned neither a session nor a supported challenge ({})",
+                    exchange.answer()
                 ),
             }),
         }
@@ -346,14 +339,7 @@ impl Client {
         if exchange.status.is_success() {
             return Ok(());
         }
-        Err(classify(
-            SITE,
-            exchange.status,
-            Credential::NotApplicable,
-            exchange.challenged(),
-            &[],
-            None,
-        ))
+        Err(sign_in_refusal(&exchange, "Bambu Lab did not email a code"))
     }
 
     async fn submit_email_code(
@@ -369,9 +355,11 @@ impl Client {
             return Err(match refusal.and_then(|refusal| refusal.code) {
                 Some(1) => {
                     self.request_email_code(account).await?;
-                    LibraryError::SignInCodeExpired { site: SITE }
+                    LibraryError::SignInCodeExpired {
+                        site: SITE,
+                        said: Some(exchange.answer()),
+                    }
                 }
-                Some(2) => rejected("Bambu Lab did not accept the code"),
                 _ => sign_in_refusal(&exchange, "Bambu Lab did not accept the code"),
             });
         }
@@ -381,21 +369,14 @@ impl Client {
                 "Bambu Lab did not accept the code",
             ));
         }
-        let login: Login =
-            serde_json::from_slice(&exchange.body).map_err(|_| LibraryError::UnexpectedReply {
-                site: SITE,
-                detail: format!(
-                    "email verification returned unexpected login data (HTTP {})",
-                    exchange.status
-                ),
-            })?;
+        let login: Login = decode(SITE, exchange.status, &exchange.body, "email verification")?;
         session(&login)
             .map(SignIn::Complete)
             .ok_or_else(|| LibraryError::UnexpectedReply {
                 site: SITE,
                 detail: format!(
-                    "email verification returned no access token (HTTP {})",
-                    exchange.status
+                    "email verification returned no access token ({})",
+                    exchange.answer()
                 ),
             })
     }
@@ -449,8 +430,8 @@ impl Client {
             .ok_or_else(|| LibraryError::UnexpectedReply {
                 site: SITE,
                 detail: format!(
-                    "authenticator verification returned no access token (HTTP {})",
-                    exchange.status
+                    "authenticator verification returned no access token ({})",
+                    exchange.answer()
                 ),
             })?;
         let mut session = Session::from_token(token);
@@ -473,7 +454,7 @@ impl Client {
         if refused.status.is_server_error() {
             return Err(LibraryError::Unavailable {
                 site: SITE,
-                reason: format!("sign-in returned HTTP {}", refused.status),
+                reason: format!("sign-in returned {}", refused.answer()),
             });
         }
         self.request_email_code(account).await?;
@@ -481,36 +462,35 @@ impl Client {
     }
 }
 
-fn rejected(reason: &str) -> LibraryError {
-    LibraryError::SignInRejected {
-        site: SITE,
-        reason: reason.into(),
+/// A refused sign-in step, with the site's own answer.
+fn sign_in_refusal(exchange: &Exchange, summary: &str) -> LibraryError {
+    let status = exchange.status;
+    match status.as_u16() {
+        _ if exchange.challenged() || status.is_server_error() => {}
+        418 | 429 => {}
+        400 | 401 | 403 => {
+            return LibraryError::SignInRejected {
+                site: SITE,
+                reason: format!("{summary} ({})", exchange.answer()),
+            };
+        }
+        _ => {
+            return LibraryError::RequestRejected {
+                site: SITE,
+                reason: format!(
+                    "Bambu Lab refused the sign-in request ({})",
+                    exchange.answer()
+                ),
+            };
+        }
     }
-}
-
-/// Classify a refused sign-in step without returning upstream text that may contain credentials.
-fn sign_in_refusal(exchange: &Exchange, default: &str) -> LibraryError {
-    if exchange.challenged() {
-        return LibraryError::Challenged { site: SITE };
-    }
-    match exchange.status.as_u16() {
-        400 | 401 | 403 => rejected(default),
-        422 => LibraryError::RequestRejected {
-            site: SITE,
-            reason: format!(
-                "Bambu Lab refused the sign-in request (HTTP {})",
-                exchange.status
-            ),
-        },
-        _ => classify(
-            SITE,
-            exchange.status,
-            Credential::NotApplicable,
-            false,
-            &[],
-            None,
-        ),
-    }
+    classify(
+        SITE,
+        status,
+        Credential::NotApplicable,
+        exchange.challenged(),
+        &exchange.body,
+    )
 }
 
 fn session(login: &Login) -> Option<Session> {

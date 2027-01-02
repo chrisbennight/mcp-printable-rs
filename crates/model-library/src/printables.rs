@@ -1,15 +1,14 @@
 //! Printables through its public GraphQL API. Search, model details and
 //! download links for free models need no account.
 
+use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
 use url::Url;
 
 use crate::{
     FileKind, LibraryError, License, ModelDetail, ModelSummary, RemoteFile, SearchPage,
-    SearchQuery, SearchSort, Site,
-    client::{Client, first_reason},
-    text, wire,
+    SearchQuery, SearchSort, Site, client::Client, text, wire,
 };
 
 const SITE: Site = Site::Printables;
@@ -36,14 +35,22 @@ struct GraphQlError {
     message: Option<String>,
 }
 
-/// A GraphQL answer whose requested field may be null, with the first error
-/// message the site gave for it.
+/// A GraphQL answer whose requested field may be null, with the HTTP status
+/// and the first error message the site gave for it.
 struct Answer<T> {
+    status: StatusCode,
     data: T,
+    errors: Vec<GraphQlError>,
     error: Option<String>,
 }
 
 impl<T> Answer<T> {
+    fn messages(&self) -> impl Iterator<Item = &str> {
+        self.errors
+            .iter()
+            .filter_map(|error| error.message.as_deref())
+    }
+
     /// A null field with an error message is a refusal; without one, `absent`.
     fn refusal(&self, absent: LibraryError) -> LibraryError {
         match &self.error {
@@ -170,33 +177,56 @@ async fn query<T: serde::de::DeserializeOwned>(
     if let Some(token) = token {
         request = request.bearer_auth(token.expose());
     }
-    let response: Response<T> = client.json(SITE, request, token, "GraphQL request").await?;
-    let turnstile = response
-        .errors
-        .iter()
-        .filter_map(|error| error.message.as_deref())
-        .any(|message| message.to_ascii_lowercase().contains("turnstile"));
-    if turnstile && response.data.is_none() {
-        return Err(if token.is_some() {
-            LibraryError::Authentication { site: SITE }
-        } else {
-            LibraryError::CredentialsRequired { site: SITE }
-        });
-    }
-    let error = first_reason(
+    let (status, response): (_, Response<T>) = client
+        .json_with_status(SITE, request, token, "GraphQL request")
+        .await?;
+    let messages = || {
         response
             .errors
             .iter()
-            .filter_map(|error| error.message.as_deref()),
-        token,
-    );
+            .filter_map(|error| error.message.as_deref())
+    };
+    if response.data.is_none()
+        && let Some(refusal) = turnstile(status, messages(), token)
+    {
+        return Err(refusal);
+    }
+    let error = said(status, messages());
     let Some(data) = response.data else {
         return Err(match error {
             Some(reason) => LibraryError::RequestRejected { site: SITE, reason },
             None => LibraryError::IncompatibleResponse { site: SITE },
         });
     };
-    Ok(Answer { data, error })
+    Ok(Answer {
+        status,
+        data,
+        errors: response.errors,
+        error,
+    })
+}
+
+/// Every message the site gave, with the HTTP status they came with.
+fn said<'a>(status: StatusCode, messages: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let said = messages.into_iter().collect::<Vec<_>>().join("; ");
+    (!said.trim().is_empty()).then(|| format!("HTTP {status}: {said}"))
+}
+
+/// The refusal for a request that Printables' Turnstile check stopped, which a
+/// valid access token avoids.
+fn turnstile<'a>(
+    status: StatusCode,
+    messages: impl IntoIterator<Item = &'a str>,
+    token: Option<&crate::Token>,
+) -> Option<LibraryError> {
+    let said =
+        said(status, messages).filter(|said| said.to_ascii_lowercase().contains("turnstile"))?;
+    let said = Some(said);
+    Some(if token.is_some() {
+        LibraryError::Authentication { site: SITE, said }
+    } else {
+        LibraryError::CredentialsRequired { site: SITE, said }
+    })
 }
 
 pub(crate) async fn search(
@@ -258,7 +288,10 @@ fn summary(print: Print) -> ModelSummary {
 pub(crate) async fn model(client: &Client, id: &str) -> Result<ModelDetail, LibraryError> {
     let answer: Answer<ModelData> =
         query(client, "ModelFiles", MODEL, json!({"id": id}), None).await?;
-    let refusal = answer.refusal(LibraryError::NotFound { site: SITE });
+    let refusal = answer.refusal(LibraryError::NotFound {
+        site: SITE,
+        said: Some(format!("HTTP {}", answer.status)),
+    });
     let print = answer.data.print.ok_or(refusal)?;
     let mut files = Vec::new();
     for (kind, list) in [
@@ -327,39 +360,32 @@ pub(crate) async fn file_url(
         token.as_ref(),
     )
     .await?;
-    let turnstile_error = || {
-        if token.is_some() {
-            LibraryError::Authentication { site: SITE }
-        } else {
-            LibraryError::CredentialsRequired { site: SITE }
-        }
-    };
-    if answer
-        .error
-        .as_deref()
-        .is_some_and(|message| message.to_ascii_lowercase().contains("turnstile"))
-        && answer.data.get_download_link.is_none()
+    let status = answer.status;
+    if answer.data.get_download_link.is_none()
+        && let Some(refusal) = turnstile(status, answer.messages(), token.as_ref())
     {
-        return Err(turnstile_error());
+        return Err(refusal);
     }
     let refusal = answer.refusal(LibraryError::IncompatibleResponse { site: SITE });
+    let top_level = answer.errors;
     let link = answer.data.get_download_link.ok_or(refusal)?;
     let refused = |errors: &[LinkError]| {
-        let turnstile = errors
-            .iter()
-            .flat_map(|error| &error.messages)
-            .any(|msg| msg.to_ascii_lowercase().contains("turnstile"));
-        if turnstile {
-            return turnstile_error();
-        }
-        let reason = first_reason(
+        let messages = || {
             errors
                 .iter()
                 .flat_map(|error| &error.messages)
-                .map(String::as_str),
-            token.as_ref(),
-        )
-        .unwrap_or_else(|| NO_LINK.into());
+                .map(String::as_str)
+                .chain(
+                    top_level
+                        .iter()
+                        .filter_map(|error| error.message.as_deref()),
+                )
+        };
+        if let Some(refusal) = turnstile(status, messages(), token.as_ref()) {
+            return refusal;
+        }
+        let reason =
+            said(status, messages()).unwrap_or_else(|| format!("{NO_LINK} (HTTP {status})"));
         LibraryError::Forbidden { site: SITE, reason }
     };
     if !link.ok {
@@ -367,7 +393,10 @@ pub(crate) async fn file_url(
     }
     let output = link.output.ok_or_else(|| refused(&link.errors))?;
     let location = output.link.ok_or_else(|| refused(&[]))?;
-    Url::parse(&location).map_err(|_| LibraryError::IncompatibleResponse { site: SITE })
+    Url::parse(&location).map_err(|error| LibraryError::UnexpectedReply {
+        site: SITE,
+        detail: format!("GraphQL request returned an invalid file URL {location:?}: {error}"),
+    })
 }
 
 fn page_url(print: &Print) -> String {

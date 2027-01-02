@@ -39,6 +39,19 @@ class EventLoopTests(unittest.TestCase):
         self.assertEqual(second.phase, RequestPhase.COMPLETED)
         self.assertEqual(self.runtime._work_queue.unfinished_tasks, 0)
 
+    def test_an_unexpected_failure_reaches_the_caller_and_the_log(self) -> None:
+        item = WorkItem.with_budget(request(), 1.0)
+        self.runtime._work_queue.put_nowait(item)
+        self.runtime._handlers.dispatch.side_effect = RuntimeError("no mesh data")
+        self.runtime._handlers.scene_state = {}
+        with self.assertLogs("printable_bridge.runtime", level="ERROR") as logs:
+            self.runtime._ui_tick()
+        self.assertEqual(
+            item.await_response()["error"],
+            "Blender command failed: RuntimeError: no mesh data",
+        )
+        self.assertIn("Traceback", logs.output[0])
+
     def test_idle_tick_never_waits_and_stalled_ui_is_unhealthy(self) -> None:
         self.runtime._pump_wakeup = Mock()
         self.runtime._last_pump = time.monotonic() - 10

@@ -148,7 +148,12 @@ pub(super) fn observe(workspace: &Workspace, job: &QueueItem) -> Result<Evidence
     };
     let complete = files.len() < 101;
     let mut submissions = Vec::new();
-    for file in files.into_iter().take(100) {
+    // A record still being written has no `.json` suffix yet.
+    for file in files
+        .into_iter()
+        .take(100)
+        .filter(|file| file.path.ends_with(".json"))
+    {
         let (_, bytes) = workspace.read_artifact(&file.path)?;
         let reference: RecordRef = serde_json::from_slice(&bytes)?;
         let receipt =

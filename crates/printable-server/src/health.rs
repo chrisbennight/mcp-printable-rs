@@ -1,5 +1,6 @@
 use crate::worker_health::CapabilityState;
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 /// The MCP server name. Shared by the `/healthz` `server` field and the MCP
 /// `serverInfo.name`, so a client and an operator see the same identity.
@@ -42,21 +43,24 @@ pub(crate) struct ReadinessWork {
     pub running: bool,
 }
 
-/// Sanitized dependency readiness for an unauthenticated operator probe.
-///
-/// The response deliberately contains only stable capability states and booleans:
-/// no backend address, binary path, workspace path, or diagnostic string may
-/// cross this boundary.
+/// Dependency readiness for an unauthenticated operator probe: each
+/// dependency's state, a stable code per problem, and its cause by dependency
+/// name.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ReadinessResponse {
     pub status: &'static str,
     pub checks: ReadinessChecks,
     pub work: ReadinessWork,
     pub codes: Vec<&'static str>,
+    pub causes: BTreeMap<&'static str, String>,
 }
 
 impl ReadinessResponse {
-    pub(crate) fn new(checks: ReadinessChecks, work: ReadinessWork) -> Self {
+    pub(crate) fn new(
+        checks: ReadinessChecks,
+        work: ReadinessWork,
+        causes: BTreeMap<&'static str, String>,
+    ) -> Self {
         let mut codes = Vec::new();
         if !checks.blender {
             codes.push("blender_unavailable");
@@ -104,6 +108,7 @@ impl ReadinessResponse {
             checks,
             work,
             codes,
+            causes,
         }
     }
 
@@ -114,11 +119,13 @@ impl ReadinessResponse {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::{ReadinessChecks, ReadinessResponse, ReadinessWork};
     use crate::worker_health::CapabilityState;
 
     #[test]
-    fn readiness_distinguishes_ready_busy_and_blocked_without_diagnostics() {
+    fn readiness_distinguishes_ready_busy_and_blocked() {
         let healthy = ReadinessChecks {
             blender: true,
             render_worker: true,
@@ -136,6 +143,7 @@ mod tests {
                 queued: false,
                 running: false,
             },
+            BTreeMap::new(),
         );
         assert_eq!(ready.status, "ready");
         assert!(ready.codes.is_empty());
@@ -151,6 +159,7 @@ mod tests {
                 queued: false,
                 running: false,
             },
+            BTreeMap::new(),
         );
         assert_eq!(native_busy.status, "busy");
         assert!(native_busy.available());
@@ -164,6 +173,7 @@ mod tests {
                 queued: false,
                 running: false,
             },
+            BTreeMap::new(),
         );
         assert_eq!(native_blocked.status, "blocked");
         assert_eq!(native_blocked.codes, ["cad_unavailable"]);
@@ -175,6 +185,7 @@ mod tests {
                 queued: true,
                 running: false,
             },
+            BTreeMap::new(),
         );
         assert_eq!(busy.status, "busy");
         assert_eq!(busy.codes, ["work_in_progress"]);
@@ -190,6 +201,7 @@ mod tests {
                 queued: true,
                 running: true,
             },
+            BTreeMap::from([("blender", "connection refused".to_owned())]),
         );
         assert_eq!(blocked.status, "blocked");
         assert_eq!(blocked.codes, ["blender_unavailable", "ffmpeg_unavailable"]);
@@ -214,7 +226,8 @@ mod tests {
                     "queued": true,
                     "running": true
                 },
-                "codes": ["blender_unavailable", "ffmpeg_unavailable"]
+                "codes": ["blender_unavailable", "ffmpeg_unavailable"],
+                "causes": {"blender": "connection refused"}
             })
         );
     }

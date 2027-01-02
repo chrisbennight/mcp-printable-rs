@@ -23,7 +23,6 @@ pub use export::NativeExportParams;
 /// Format written for new and updated project records. Version 1 records stay
 /// readable unchanged until an explicit update rewrites them.
 const FORMAT_VERSION: u32 = 2;
-const MAX_TAGS: usize = 32;
 const MAX_TAG_CHARS: usize = 64;
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -93,7 +92,7 @@ pub struct UpdateParams {
     #[serde(default)]
     pub description: Option<String>,
     /// Replacement tags, each 1 to 64 characters without control
-    /// characters; at most 32 after merging case-insensitive duplicates.
+    /// characters; case-insensitive duplicates are merged.
     #[serde(default)]
     pub tags: Option<Vec<String>>,
 }
@@ -292,11 +291,6 @@ pub(crate) fn unix_ms() -> u64 {
 }
 
 fn normalize_tags(tags: Vec<String>) -> Result<Vec<String>, ToolError> {
-    let too_many = || ToolError::Validation(format!("a project can have at most {MAX_TAGS} tags"));
-    // Duplicates may legitimately exceed the limit, but not by this much.
-    if tags.len() > MAX_TAGS * 4 {
-        return Err(too_many());
-    }
     let mut seen = std::collections::HashSet::new();
     let mut normalized = Vec::new();
     for tag in tags {
@@ -311,9 +305,6 @@ fn normalize_tags(tags: Vec<String>) -> Result<Vec<String>, ToolError> {
         }
         if seen.insert(tag.to_lowercase()) {
             normalized.push(tag.to_owned());
-            if normalized.len() > MAX_TAGS {
-                return Err(too_many());
-            }
         }
     }
     Ok(normalized)
@@ -948,9 +939,6 @@ mod record_tests {
         ] {
             assert!(dispatch(&workspace, request).is_err());
         }
-        let too_many: Vec<String> = (0..33).map(|index| format!("tag-{index}")).collect();
-        let too_many: Vec<&str> = too_many.iter().map(String::as_str).collect();
-        assert!(dispatch(&workspace, update(1, None, Some(&too_many))).is_err());
         assert_eq!(get(&workspace, "bracket").unwrap(), before);
     }
 
@@ -978,14 +966,10 @@ mod tag_tests {
     use super::*;
 
     #[test]
-    fn duplicates_merge_and_oversized_lists_are_refused_early() {
-        let copies = vec!["Desk".to_owned(); MAX_TAGS * 4];
+    fn duplicates_merge_and_every_tag_is_kept() {
+        let copies = vec!["Desk".to_owned(); 128];
         assert_eq!(normalize_tags(copies).unwrap(), ["Desk"]);
-        let flood: Vec<String> = (0..=MAX_TAGS * 4)
-            .map(|index| format!("t{index}"))
-            .collect();
-        assert!(normalize_tags(flood).is_err());
-        let distinct: Vec<String> = (0..=MAX_TAGS).map(|index| format!("t{index}")).collect();
-        assert!(normalize_tags(distinct).is_err());
+        let many: Vec<String> = (0..1000).map(|index| format!("t{index}")).collect();
+        assert_eq!(normalize_tags(many.clone()).unwrap(), many);
     }
 }

@@ -140,7 +140,7 @@ impl ReconWorker {
             })?;
         let snapshot = self
             .workspace
-            .snapshot_artifact_bounded(&request.image, MAX_IMAGE_BYTES)?;
+            .snapshot_artifact_bounded(&request.image, crate::limits::limits().photo_bytes)?;
         if let Some(control) = control {
             control.verify_input(snapshot.path())?;
         }

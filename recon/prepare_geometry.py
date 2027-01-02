@@ -18,7 +18,7 @@ One JSON object is printed. prepare prints {"result": ...} or
 {"error": {"code", "message"}}.
 """
 
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 import errno
 import fcntl
 import json
@@ -139,16 +139,15 @@ def main(argv: list[str]) -> int:
         return _answer("validation", "expected prepare <request> or --status <cache>")
     try:
         models = geometry_files.read(MODELS)
-    except (OSError, ValueError):
-        return _answer("unavailable", "the geometry model list could not be read")
+    except (OSError, ValueError) as error:
+        return _answer("unavailable", f"the geometry model list could not be read: {error}")
     if argv[0] == "--status":
         print(json.dumps(status(Path(argv[1]), models)))
         return 0
     try:
         request = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
-        # Upstream libraries may print progress or endpoint details; only
-        # the final answer goes to stdout.
-        with open(os.devnull, "w") as diagnostics, redirect_stdout(diagnostics), redirect_stderr(diagnostics):
+        # Libraries print progress to stdout; only the final answer goes there.
+        with redirect_stdout(sys.stderr):
             result = prepare(request, models)
     except (RequestError, json.JSONDecodeError) as error:
         return _answer("validation", f"the request is invalid: {error}")
@@ -156,8 +155,8 @@ def main(argv: list[str]) -> int:
         return _answer("checkpoints", str(error))
     except OSError as error:
         if error.errno in (errno.ENOSPC, errno.EDQUOT):
-            return _answer("resource_limit", "insufficient disk space for the geometry models")
-        return _answer("checkpoints", "the geometry models could not be prepared; check the cache directory")
+            return _answer("resource_limit", f"insufficient disk space for the geometry models: {error}")
+        return _answer("checkpoints", f"the geometry models could not be prepared: {error}")
     print(json.dumps({"result": result}))
     return 0
 

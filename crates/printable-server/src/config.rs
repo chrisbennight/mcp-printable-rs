@@ -110,6 +110,7 @@ pub struct Settings {
     pub max_concurrent_calls: usize,
     /// Memory for all larger request bodies together.
     pub request_memory_mib: usize,
+    pub limits: crate::limits::Limits,
     /// Hostnames accepted in the `Host` header for `/mcp` (the transport's
     /// DNS-rebinding guard). The default covers loopback only; a container
     /// deployment must add its service DNS name.
@@ -151,10 +152,10 @@ pub enum SettingsError {
     InvalidS3,
     #[error("PRINTABLE_AGW_BEARER requires S3 and a 64-character lowercase hex bearer")]
     InvalidAgw,
-    #[error(
-        "PRINTABLE_AUTHENTIK_ISSUER, _JWKS_URL, _AUDIENCE and _ACTOR must be set together, with a valid key address"
-    )]
-    InvalidSignedToken,
+    #[error("PRINTABLE_AUTHENTIK_ISSUER, _JWKS_URL, _AUDIENCE and _ACTOR must be set together")]
+    IncompleteSignedToken,
+    #[error("PRINTABLE_AUTHENTIK_JWKS_URL is not a valid address: {0}")]
+    InvalidKeyAddress(String),
     #[error("PRINTABLE_MCP_BEARER is required")]
     McpBearerMissing,
     #[error("PRINTABLE_MCP_BEARER must contain exactly 64 lowercase hexadecimal characters")]
@@ -288,6 +289,7 @@ impl Settings {
                 "PRINTABLE_REQUEST_MEMORY_MIB",
                 DEFAULT_REQUEST_MEMORY_MIB,
             )?,
+            limits: crate::limits::Limits::from_env(&get)?,
             allowed_hosts: allowed_hosts(nonempty(&get, "PRINTABLE_ALLOWED_HOSTS")),
             allowed_origins: allowed_origins(nonempty(&get, "PRINTABLE_ALLOWED_ORIGINS"))?,
             download_base_url: download_base_url(nonempty(&get, "PRINTABLE_DOWNLOAD_BASE_URL"))?,
@@ -403,7 +405,7 @@ fn is_integer_literal(s: &str) -> bool {
 }
 
 /// Absent uses the default; a configured value must be a positive integer.
-fn positive(
+pub(crate) fn positive(
     get: &impl Fn(&str) -> Option<String>,
     key: &'static str,
     default: usize,

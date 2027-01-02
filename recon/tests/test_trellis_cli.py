@@ -1,6 +1,6 @@
-"""Stage boundaries, cache reuse and safe errors with no model downloads."""
+"""Stage boundaries, cache reuse and errors with no model downloads."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 import errno
 import hashlib
@@ -32,7 +32,7 @@ class StageTests(unittest.TestCase):
             answer = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "generate_trellis.py"), "prepare", str(request)], capture_output=True, text=True)
             self.assertEqual(answer.returncode, 2)
             self.assertEqual(json.loads(answer.stdout)["error"]["code"], "generation")
-            self.assertEqual(answer.stderr, "")
+            self.assertIn("KeyError", answer.stderr)
 
     def test_preparation_reuses_only_identical_dependencies_from_existing_model_storage(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -52,27 +52,27 @@ class StageTests(unittest.TestCase):
                 with self.assertRaisesRegex(PreparationError, "download required"):
                     cli.prepare(request)
 
-    def test_stage_protocol_measures_memory_and_does_not_expose_diagnostics_or_endpoint_errors(self):
+    def test_stage_protocol_measures_memory_and_keeps_library_output_apart_from_the_answer(self):
         with tempfile.TemporaryDirectory() as directory:
             request = Path(directory) / "request.json"
             request.write_text("{}")
             def noisy(_):
-                print("private diagnostic")
+                print("library progress")
                 return {"triangles": 1}
-            output = io.StringIO()
-            with patch.dict(cli.STAGES, {"deliver": noisy}), redirect_stdout(output):
+            output, errors = io.StringIO(), io.StringIO()
+            with patch.dict(cli.STAGES, {"deliver": noisy}), redirect_stdout(output), redirect_stderr(errors):
                 self.assertEqual(cli.main(["deliver", str(request)]), 0)
             answer = json.loads(output.getvalue())["result"]
             self.assertGreater(answer["peak_ram_bytes"], 0)
-            self.assertNotIn("private diagnostic", output.getvalue())
+            self.assertEqual(errors.getvalue(), "library progress\n")
             gpu = GpuMemoryError("background removal", lower_resolution_helps=False,
                                  free=1024**3, total=16 * 1024**3, held=1024**3, budget=4 * 1024**3)
-            for error, code, fragment in [(OSError(errno.ENOSPC, "private volume"), "resource_limit", "disk space"),
+            for error, code, fragment in [(OSError(errno.ENOSPC, "/models is full"), "resource_limit", "/models is full"),
                                            (gpu, "resource_limit", "during background removal: 1.0 GiB of 16.0 GiB was free"),
                                            (MemoryError(), "resource_limit", "host memory"),
-                                           (RuntimeError("CUDA error: out of memory at private path"), "resource_limit", "ran out of memory"),
-                                           (OSError(errno.ENOMEM, "private mapping"), "resource_limit", "host memory"),
-                                           (RuntimeError("private endpoint and body"), "generation", "stage failed"),
+                                           (RuntimeError("CUDA error: out of memory at step 4"), "resource_limit", "out of memory at step 4"),
+                                           (OSError(errno.ENOMEM, "mapping failed"), "resource_limit", "mapping failed"),
+                                           (RuntimeError("no kernel image"), "generation", "RuntimeError: no kernel image"),
                                            (UnavailableError("requires a CUDA GPU"), "unavailable", "CUDA GPU"),
                                            (NoShapeError("no subject was found"), "no_shape", "no subject")]:
                 with self.subTest(code=code):
@@ -82,7 +82,6 @@ class StageTests(unittest.TestCase):
                     response = json.loads(output.getvalue())["error"]
                     self.assertEqual(response["code"], code)
                     self.assertIn(fragment, response["message"])
-                    self.assertNotIn("private", output.getvalue())
 
     def test_programmer_errors_remain_failures(self):
         with tempfile.TemporaryDirectory() as directory:

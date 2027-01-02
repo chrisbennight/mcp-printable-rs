@@ -106,8 +106,8 @@ The defaults are recommended starting points, not measured optima:
 The samples are half a nozzle apart, so a 100 mm wide lithophane with a 0.4 mm
 nozzle has 501 samples across. A plate needing more than 4,194,304 samples is
 refused, counting the border at the grid's own spacing; make it or its border
-smaller, or use a larger nozzle. The image may be at most 64 MiB and 8,192
-pixels on a side, and its decoded pixels must fit in 512 MiB, which keeps the
+smaller, or use a larger nozzle. The image may be at most
+`PRINTABLE_PHOTO_MAX_MIB` (64 MiB by default) and 8,192 pixels on a side, and its decoded pixels must fit in 512 MiB, which keeps the
 decoded image, its brightness and a turned copy well within the geometry
 worker's memory.
 

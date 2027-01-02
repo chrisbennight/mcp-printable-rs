@@ -67,13 +67,13 @@ class BridgeRuntime:
                 self._pump_once()
             if not self._shutdown_requested:
                 return 0.01
-        except Exception as error:
-            LOG.error("Blender event loop failed: %s", type(error).__name__)
+        except Exception:
+            LOG.exception("Blender event loop failed")
             exit_code = 1
         try:
             exit_code = self._finish(exit_code)
-        except Exception as error:
-            LOG.error("Blender event loop cleanup failed: %s", type(error).__name__)
+        except Exception:
+            LOG.exception("Blender event loop cleanup failed")
             exit_code = 1
         if self._ui_exit is not None:
             self._ui_exit(exit_code)
@@ -112,14 +112,11 @@ class BridgeRuntime:
         try:
             self._start()
             self._pump()
-        except (HandlerStartupError, WorkspaceError) as error:
-            LOG.error("bridge startup failed: %s", error)
+        except (HandlerStartupError, WorkspaceError):
+            LOG.exception("bridge startup failed")
             exit_code = 1
-        except Exception as error:
-            LOG.error(
-                "bridge runtime failed: %s",
-                type(error).__name__,
-            )
+        except Exception:
+            LOG.exception("bridge runtime failed")
             exit_code = 1
         finally:
             exit_code = self._finish(exit_code)
@@ -207,12 +204,11 @@ class BridgeRuntime:
                 response = failure(item.request.request_id, str(error))
                 response["scene_state"] = handlers.scene_state
             except Exception as error:
-                LOG.error(
-                    "Blender command %s failed: %s",
-                    item.request.command,
-                    type(error).__name__,
+                LOG.exception("Blender command %s failed", item.request.command)
+                response = failure(
+                    item.request.request_id,
+                    f"Blender command failed: {type(error).__name__}: {error}",
                 )
-                response = failure(item.request.request_id, "Blender command failed")
                 response["scene_state"] = handlers.scene_state
             if self._shutdown_requested:
                 item.shutdown()
@@ -232,8 +228,8 @@ class BridgeRuntime:
                     self._health_snapshot(),
                 )
                 self._shutdown.wait(self._config.heartbeat_seconds)
-        except OSError as error:
-            LOG.error("bridge health reporter failed: %s", type(error).__name__)
+        except OSError:
+            LOG.exception("bridge health reporter failed")
             self._health_failed.set()
 
     def _health_snapshot(self) -> dict[str, Any]:

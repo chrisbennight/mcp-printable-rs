@@ -17,6 +17,7 @@ pub mod health;
 pub mod identity;
 pub mod jobs;
 pub mod library;
+pub mod limits;
 pub mod mcp;
 pub mod nozzle;
 pub mod printers;

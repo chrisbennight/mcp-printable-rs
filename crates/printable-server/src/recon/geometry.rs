@@ -139,11 +139,8 @@ impl ReconWorker {
                     "the geometry model preparation check did not finish",
                 )
             })??;
-        serde_json::from_slice(&output.stdout).map_err(|_| {
-            reconstruction_error(
-                "protocol",
-                "the geometry model preparation check returned no answer",
-            )
+        serde_json::from_slice(&output.stdout).map_err(|error| {
+            unanswered_check("the geometry model preparation check", &output, error)
         })
     }
 

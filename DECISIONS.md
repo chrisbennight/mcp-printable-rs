@@ -65,7 +65,7 @@ it does not describe the currently shipped runtime as GUI-backed.
   bearer credential. Each download consumes the snapshot and authority once.
   Retained and actively streamed snapshots share one process-wide capacity
   bound, have a per-file byte bound, and expire when a handoff is abandoned.
-- This transfer path covers every supported artifact type, including STL, PNG,
+- This transfer path covers every file type, including STL, PNG,
   BLEND, and MP4. The legacy bounded base64 read tool remains available for
   compatible small non-video workflows but is not part of gateway delivery.
 
@@ -93,11 +93,10 @@ it does not describe the currently shipped runtime as GUI-backed.
 
 ## 2026-07-23 — Readiness and release promotion are product gates
 
-- `/healthz` remains process liveness. `/readyz` is the unauthenticated,
-  sanitized dependency boundary: it returns only ready/busy/blocked codes and
-  booleans for Blender, workspace, OpenSCAD, FFmpeg, recovery integrity, and
-  active work. It never returns addresses, paths, configuration values, or
-  diagnostics.
+- `/healthz` remains process liveness. `/readyz` is the unauthenticated
+  dependency boundary: it returns ready/busy/blocked codes and booleans for
+  Blender, workspace, OpenSCAD, FFmpeg, recovery integrity, and active work,
+  and the cause of each dependency that is not ready.
 - Readiness never queues behind a render. A nonblocking Blender lane probe
   reports an already-admitted request as healthy busy work; an idle lane still
   performs a real bridge exchange. FFmpeg and Blender probes run concurrently

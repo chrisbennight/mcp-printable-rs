@@ -47,14 +47,13 @@ class PrivateDisplay:
                 ["xauth", "-q", "-f", str(authority)],
                 input=f"add :99 MIT-MAGIC-COOKIE-1 {secrets.token_hex(16)}\n".encode(),
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
                 check=True,
                 timeout=max(0, deadline - time.monotonic()),
             )
             self._start_xvfb(authority, deadline)
         except (OSError, subprocess.SubprocessError, DisplayError) as error:
             self.close(0)
-            raise DisplayError("private display startup failed") from error
+            raise DisplayError(f"private display startup failed: {error}") from error
 
     def _start_xvfb(self, authority: Path, deadline: float) -> None:
         read_descriptor, write_descriptor = os.pipe()
@@ -80,9 +79,11 @@ class PrivateDisplay:
                     chunk = os.read(read_descriptor, 16)
                     readiness.extend(chunk)
                     if not chunk or not b"99\n".startswith(readiness):
-                        raise DisplayError("private display readiness was invalid")
+                        raise DisplayError(
+                            f"private display readiness was invalid: {bytes(readiness)!r}"
+                        )
                 if self.pid is None:
-                    raise DisplayError("private display readiness was invalid")
+                    raise DisplayError("private display stopped after it became ready")
         finally:
             os.close(read_descriptor)
             if write_descriptor >= 0:

@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     LibraryError, Site, Token,
-    client::{Client, Credential, Exchange, MAXIMUM_REDIRECTS, classify},
+    client::{Client, Exchange, MAXIMUM_REDIRECTS, decode},
 };
 
 const SITE: Site = Site::Printables;
@@ -287,8 +287,6 @@ struct TokenResponse {
 struct OAuthErrorResponse {
     #[serde(default)]
     error: Option<String>,
-    #[serde(default)]
-    error_description: Option<String>,
 }
 
 impl Client {
@@ -327,7 +325,7 @@ impl Client {
             .follow_prusa_redirects(authorize_url, &mut cookies)
             .await?;
         if login_exchange.challenged() {
-            return Err(LibraryError::Challenged { site: SITE });
+            return Err(challenged(&login_exchange));
         }
         if !login_exchange.status.is_success() {
             return Err(prusa_refusal(&login_exchange, "Prusa Account login page"));
@@ -337,7 +335,10 @@ impl Client {
         let csrf_token =
             extract_csrf_token(&login_html).ok_or_else(|| LibraryError::UnexpectedReply {
                 site: SITE,
-                detail: "Prusa Account login page did not include a CSRF token".into(),
+                detail: format!(
+                    "Prusa Account login page did not include a CSRF token ({})",
+                    login_exchange.answer()
+                ),
             })?;
         let data_next = extract_data_next(&login_html).unwrap_or_else(|| {
             let mut fallback = String::from("/o/authorize/");
@@ -362,7 +363,7 @@ impl Client {
         let options_exchange = self.exchange(SITE, options_req).await?;
         collect_cookies(&options_exchange, &mut cookies);
         if options_exchange.challenged() {
-            return Err(LibraryError::Challenged { site: SITE });
+            return Err(challenged(&options_exchange));
         }
         if !options_exchange.status.is_success() {
             return Err(prusa_refusal(
@@ -370,13 +371,12 @@ impl Client {
                 "Prusa Account passkey options",
             ));
         }
-        let options: PasskeyOptions =
-            serde_json::from_slice(&options_exchange.body).map_err(|_| {
-                LibraryError::UnexpectedReply {
-                    site: SITE,
-                    detail: "Prusa Account passkey options returned an invalid JSON payload".into(),
-                }
-            })?;
+        let options: PasskeyOptions = decode(
+            SITE,
+            options_exchange.status,
+            &options_exchange.body,
+            "Prusa Account passkey options",
+        )?;
 
         // Sign the WebAuthn assertion and submit it.
         let credential = passkey.sign_assertion(&options.challenge, &origin)?;
@@ -399,7 +399,7 @@ impl Client {
         let verify_exchange = self.exchange(SITE, verify_req).await?;
         collect_cookies(&verify_exchange, &mut cookies);
         if verify_exchange.challenged() {
-            return Err(LibraryError::Challenged { site: SITE });
+            return Err(challenged(&verify_exchange));
         }
         if !verify_exchange.status.is_success() {
             return Err(sign_in_refusal(
@@ -407,24 +407,29 @@ impl Client {
                 "Prusa Account rejected the configured passkey",
             ));
         }
-        let verify_resp: PasskeyVerifyResponse = serde_json::from_slice(&verify_exchange.body)
-            .map_err(|_| LibraryError::UnexpectedReply {
-                site: SITE,
-                detail: "Prusa Account passkey verification returned an invalid JSON payload"
-                    .into(),
-            })?;
+        let verify_resp: PasskeyVerifyResponse = decode(
+            SITE,
+            verify_exchange.status,
+            &verify_exchange.body,
+            "Prusa Account passkey verification",
+        )?;
         let redirect_target =
             verify_resp
                 .redirect
                 .ok_or_else(|| LibraryError::UnexpectedReply {
                     site: SITE,
-                    detail: "Prusa Account passkey verification returned no redirect".into(),
+                    detail: format!(
+                        "Prusa Account passkey verification returned no redirect ({})",
+                        verify_exchange.answer()
+                    ),
                 })?;
         let next_url = base
             .join(&redirect_target)
-            .map_err(|_| LibraryError::UnexpectedReply {
+            .map_err(|error| LibraryError::UnexpectedReply {
                 site: SITE,
-                detail: "Prusa Account passkey verification returned an invalid redirect".into(),
+                detail: format!(
+                    "Prusa Account passkey verification returned an invalid redirect {redirect_target:?}: {error}"
+                ),
             })?;
 
         // Follow the post-login OAuth authorize redirect to capture `prusaslicer://login?code=...`.
@@ -501,9 +506,11 @@ impl Client {
                     })?;
                 url = url
                     .join(location)
-                    .map_err(|_| LibraryError::UnexpectedReply {
+                    .map_err(|error| LibraryError::UnexpectedReply {
                         site: SITE,
-                        detail: "Prusa Account returned an invalid redirect location".into(),
+                        detail: format!(
+                            "Prusa Account returned an invalid redirect location {location:?}: {error}"
+                        ),
                     })?;
                 continue;
             }
@@ -534,7 +541,7 @@ impl Client {
             let exchange = self.exchange(SITE, req).await?;
             collect_cookies(&exchange, cookies);
             if exchange.challenged() {
-                return Err(LibraryError::Challenged { site: SITE });
+                return Err(challenged(&exchange));
             }
             if !exchange.status.is_redirection() {
                 if exchange.status.is_server_error()
@@ -548,8 +555,8 @@ impl Client {
                 return Err(LibraryError::UnexpectedReply {
                     site: SITE,
                     detail: format!(
-                        "Prusa Account OAuth authorization returned HTTP {} instead of a redirect",
-                        exchange.status
+                        "Prusa Account OAuth authorization returned {} instead of a redirect",
+                        exchange.answer()
                     ),
                 });
             }
@@ -562,28 +569,52 @@ impl Client {
                     detail: "Prusa Account OAuth redirect had no location header".into(),
                 })?;
             if location.starts_with(OAUTH_REDIRECT_URI) {
-                let parsed = Url::parse(location).map_err(|_| LibraryError::UnexpectedReply {
-                    site: SITE,
-                    detail: "Prusa Account OAuth redirect URL was malformed".into(),
-                })?;
-                let code = parsed
-                    .query_pairs()
-                    .find_map(|(key, value)| {
-                        (key == "code" && !value.is_empty()).then(|| value.into_owned())
-                    })
-                    .ok_or_else(|| LibraryError::UnexpectedReply {
+                let parsed =
+                    Url::parse(location).map_err(|error| LibraryError::UnexpectedReply {
                         site: SITE,
-                        detail:
-                            "Prusa Account OAuth redirect did not include an authorization code"
-                                .into(),
+                        detail: format!(
+                            "Prusa Account OAuth redirect {location:?} was malformed: {error}"
+                        ),
                     })?;
+                let parameter = |name: &str| {
+                    parsed
+                        .query_pairs()
+                        .find(|(key, value)| key == name && !value.is_empty())
+                        .map(|(_, value)| value.into_owned())
+                };
+                let Some(code) = parameter("code") else {
+                    // A refusal comes back as OAuth error parameters.
+                    let refusal: Vec<String> = ["error", "error_description"]
+                        .into_iter()
+                        .filter_map(parameter)
+                        .collect();
+                    let status = exchange.status;
+                    let reason = refusal.join(": ");
+                    return Err(if reason.is_empty() {
+                        LibraryError::UnexpectedReply {
+                            site: SITE,
+                            detail: format!(
+                                "Prusa Account OAuth redirect {location:?} (HTTP {status}) did not include an authorization code"
+                            ),
+                        }
+                    } else {
+                        LibraryError::SignInRejected {
+                            site: SITE,
+                            reason: format!(
+                                "Prusa Account refused the authorization (HTTP {status}: {reason})"
+                            ),
+                        }
+                    });
+                };
                 return Ok(Zeroizing::new(code));
             }
             url = url
                 .join(location)
-                .map_err(|_| LibraryError::UnexpectedReply {
+                .map_err(|error| LibraryError::UnexpectedReply {
                     site: SITE,
-                    detail: "Prusa Account OAuth returned an invalid redirect location".into(),
+                    detail: format!(
+                        "Prusa Account OAuth returned an invalid redirect location {location:?}: {error}"
+                    ),
                 })?;
         }
         Err(LibraryError::UnexpectedReply {
@@ -600,7 +631,7 @@ fn parse_token_exchange(
     fallback_refresh: Option<Token>,
 ) -> Result<PrusaSession, LibraryError> {
     if exchange.challenged() {
-        return Err(LibraryError::Challenged { site: SITE });
+        return Err(challenged(exchange));
     }
     if !exchange.status.is_success() {
         let oauth_error = serde_json::from_slice::<OAuthErrorResponse>(&exchange.body)
@@ -613,20 +644,23 @@ fn parse_token_exchange(
                 None => exchange.status == StatusCode::UNAUTHORIZED,
             };
             if is_rejected_grant {
-                return Err(LibraryError::Authentication { site: SITE });
+                return Err(LibraryError::Authentication {
+                    site: SITE,
+                    said: Some(exchange.answer()),
+                });
             }
         }
-        return Err(token_endpoint_refusal(
+        return Err(sign_in_refusal(
             exchange,
-            oauth_error.as_deref(),
             "Prusa Account token exchange failed",
         ));
     }
-    let parsed: TokenResponse =
-        serde_json::from_slice(&exchange.body).map_err(|_| LibraryError::UnexpectedReply {
-            site: SITE,
-            detail: "Prusa Account token endpoint returned an invalid JSON payload".into(),
-        })?;
+    let parsed: TokenResponse = decode(
+        SITE,
+        exchange.status,
+        &exchange.body,
+        "Prusa Account token endpoint",
+    )?;
     let token = Token::new(parsed.access_token).map_err(|_| LibraryError::UnexpectedReply {
         site: SITE,
         detail: "Prusa Account returned an unusable access token".into(),
@@ -653,88 +687,41 @@ fn parse_token_exchange(
     })
 }
 
-fn prusa_refusal(exchange: &Exchange, operation: &str) -> LibraryError {
-    if exchange.status.is_server_error() {
-        return LibraryError::Unavailable {
-            site: SITE,
-            reason: format!("sign-in returned HTTP {}", exchange.status),
-        };
-    }
-    if exchange.status == StatusCode::TOO_MANY_REQUESTS {
-        return LibraryError::RateLimited { site: SITE };
-    }
-    LibraryError::UnexpectedReply {
+fn challenged(exchange: &Exchange) -> LibraryError {
+    LibraryError::Challenged {
         site: SITE,
-        detail: format!("{operation} returned HTTP {}", exchange.status),
+        said: Some(exchange.answer()),
     }
 }
 
-/// Classify a token-endpoint failure without forwarding arbitrary upstream
-/// `error_description` text that could echo a submitted code or refresh token.
-fn token_endpoint_refusal(
-    exchange: &Exchange,
-    oauth_error: Option<&str>,
-    default_reason: &str,
-) -> LibraryError {
+/// A refusal that says nothing about the account: an outage or a rate limit.
+fn temporary_refusal(exchange: &Exchange) -> Option<LibraryError> {
+    let answer = || exchange.answer();
     if exchange.status.is_server_error() {
-        return LibraryError::Unavailable {
+        return Some(LibraryError::Unavailable {
             site: SITE,
-            reason: format!("sign-in returned HTTP {}", exchange.status),
-        };
+            reason: format!("sign-in returned {}", answer()),
+        });
     }
-    if exchange.status == StatusCode::TOO_MANY_REQUESTS {
-        return LibraryError::RateLimited { site: SITE };
-    }
-    let reason = match oauth_error {
-        Some(code)
-            if !code.is_empty()
-                && code.len() <= 48
-                && code
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') =>
-        {
-            format!("{default_reason} ({code})")
-        }
-        _ => format!("{default_reason} (HTTP {})", exchange.status),
-    };
-    LibraryError::SignInRejected { site: SITE, reason }
+    (exchange.status == StatusCode::TOO_MANY_REQUESTS).then(|| LibraryError::RateLimited {
+        site: SITE,
+        said: Some(answer()),
+    })
 }
 
-fn sign_in_refusal(exchange: &Exchange, default_reason: &str) -> LibraryError {
-    if exchange.status.is_server_error() {
-        return LibraryError::Unavailable {
-            site: SITE,
-            reason: format!("sign-in returned HTTP {}", exchange.status),
-        };
-    }
-    if exchange.status == StatusCode::TOO_MANY_REQUESTS {
-        return LibraryError::RateLimited { site: SITE };
-    }
-    if let Ok(oauth) = serde_json::from_slice::<OAuthErrorResponse>(&exchange.body)
-        && let Some(reason) = oauth.error_description.or(oauth.error)
-        && !reason.trim().is_empty()
-    {
-        return LibraryError::SignInRejected {
-            site: SITE,
-            reason: crate::text::bounded(&reason, crate::text::REASON_TEXT),
-        };
-    }
-    match classify(
-        SITE,
-        exchange.status,
-        Credential::NotApplicable,
-        false,
-        &exchange.body,
-        None,
-    ) {
-        LibraryError::Forbidden { reason, .. } | LibraryError::RequestRejected { reason, .. } => {
-            LibraryError::SignInRejected { site: SITE, reason }
-        }
-        _ => LibraryError::SignInRejected {
-            site: SITE,
-            reason: default_reason.into(),
-        },
-    }
+fn prusa_refusal(exchange: &Exchange, operation: &str) -> LibraryError {
+    temporary_refusal(exchange).unwrap_or_else(|| LibraryError::UnexpectedReply {
+        site: SITE,
+        detail: format!("{operation} returned {}", exchange.answer()),
+    })
+}
+
+/// A refused sign-in step, with the site's own answer.
+fn sign_in_refusal(exchange: &Exchange, summary: &str) -> LibraryError {
+    temporary_refusal(exchange).unwrap_or_else(|| LibraryError::SignInRejected {
+        site: SITE,
+        reason: format!("{summary} ({})", exchange.answer()),
+    })
 }
 
 fn pkce_pair() -> Result<(Zeroizing<String>, String), LibraryError> {

@@ -156,9 +156,8 @@ a ZIP signature and enough bytes for the fixed header.
 
 Files go to `projects/<project_id>/library/<site>-<model_id>/` unless
 `directory` names another project-relative directory. File names are reduced to
-letters, digits, `-`, `_` and `.` with a lowercase extension. Only workspace
-artifact types are accepted; a RAR or other unsupported file is refused before
-any transfer.
+letters, digits, `-`, `_` and `.` with a lowercase extension. Any file
+type is saved.
 
 A `source.json` record in the same directory keeps the site, model ID, page URL,
 title, designer, license, retrieval time, and each saved file's site name,
@@ -198,7 +197,8 @@ After download:
 - API responses are limited to 8 MiB.
 - Each file is limited by `PRINTABLE_FILE_UPLOAD_MAX_MIB` and the workspace
   storage budget.
-- At most two library requests run at once.
+- At most `PRINTABLE_LIBRARY_CONCURRENCY` library requests run at once, 2 by
+  default.
 
 MakerWorld sign-in also uses `bambulab.com` for authenticator codes, and
 Printables sign-in uses `account.prusa3d.com` for WebAuthn passkey and OAuth

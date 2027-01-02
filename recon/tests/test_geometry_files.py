@@ -177,7 +177,7 @@ class UrlFileTests(unittest.TestCase):
                     raise http.client.IncompleteRead(b"")
                 return super().read(5)
 
-        with self.assertRaisesRegex(PreparationError, "check network access and retry"):
+        with self.assertRaisesRegex(PreparationError, "IncompleteRead"):
             model_cache._download_url(self.item, self.directory, lambda r, timeout: Response(self.content))
         self.assertEqual((self.directory / "model.pt.partial").read_bytes(), self.content[:5])
 

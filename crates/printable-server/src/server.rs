@@ -65,7 +65,7 @@ pub fn build_router(settings: &Settings, cancel: CancellationToken) -> anyhow::R
 /// Build the routers. `/mcp` is the stateful streamable-HTTP transport, guarded
 /// by browser Origin policy, the shared bearer, and the `Host` allowlist,
 /// and wired to `cancel` so graceful shutdown tears sessions down; `/healthz`
-/// is static liveness and `/readyz` is a sanitized live dependency probe.
+/// is static liveness and `/readyz` is a live dependency probe.
 ///
 /// Fallible: opening the confined workspace validates `PRINTABLE_WORKSPACE_ROOT`
 /// (a non-directory is a startup config error). The backend handles are
@@ -116,6 +116,7 @@ pub fn build_routers(settings: &Settings, cancel: CancellationToken) -> anyhow::
             Arc::clone(&settings.project_index),
         )
     });
+    settings.limits.apply();
     let server = PrintableServer::new(workspace, blender, Arc::new(settings.clone()));
     let readiness_server = server.clone();
     let incoming_files = server.incoming_files();
