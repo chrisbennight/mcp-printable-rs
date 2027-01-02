@@ -55,9 +55,9 @@ fn run() -> Result<Value, WorkerFailure> {
     if first == "--inspect-layout" {
         let bytes = read_input(&second, "layout request")?;
         let request: printable_server::slicing::layout::WorkerRequest =
-            serde_json::from_slice(&bytes).map_err(|_| WorkerFailure {
+            serde_json::from_slice(&bytes).map_err(|error| WorkerFailure {
                 code: "validation",
-                message: "invalid layout worker request".into(),
+                message: format!("invalid layout worker request: {error}"),
             })?;
         request.options.validate().map_err(|error| WorkerFailure {
             code: error.code(),
@@ -103,13 +103,13 @@ fn run() -> Result<Value, WorkerFailure> {
             report["layout_edit"] = json!({"source_sha256":placement.controls.source_sha256,
                 "controls":placement.controls});
         }
-        let mut file = fs::File::create(&third).map_err(|_| WorkerFailure {
+        let mut file = fs::File::create(&third).map_err(|error| WorkerFailure {
             code: "geometry_worker_io",
-            message: "cannot create layout report".into(),
+            message: format!("cannot create layout report: {error}"),
         })?;
-        serde_json::to_writer(&mut file, &report).map_err(|_| WorkerFailure {
+        serde_json::to_writer(&mut file, &report).map_err(|error| WorkerFailure {
             code: "geometry_worker_io",
-            message: "cannot write layout report".into(),
+            message: format!("cannot write layout report: {error}"),
         })?;
         return Ok(json!({"report_written":true}));
     }
@@ -158,21 +158,21 @@ fn run() -> Result<Value, WorkerFailure> {
 fn run_bust(request_path: &OsString, output_path: &OsString) -> Result<Value, WorkerFailure> {
     let request_bytes = read_input(request_path, "bust request")?;
     let request =
-        serde_json::from_slice::<BustRequest>(&request_bytes).map_err(|_| WorkerFailure {
+        serde_json::from_slice::<BustRequest>(&request_bytes).map_err(|error| WorkerFailure {
             code: "validation",
-            message: "geometry worker received an invalid bust request".to_string(),
+            message: format!("geometry worker received an invalid bust request: {error}"),
         })?;
     let (mesh, report) = prepare_bust(&request).map_err(|error| WorkerFailure {
         code: error.code(),
         message: error.to_string(),
     })?;
-    fs::write(output_path, bust_stl(&mesh)).map_err(|_| WorkerFailure {
+    fs::write(output_path, bust_stl(&mesh)).map_err(|error| WorkerFailure {
         code: "geometry_worker_io",
-        message: "geometry worker could not write the bust STL".to_string(),
+        message: format!("geometry worker could not write the bust STL: {error}"),
     })?;
-    serde_json::to_value(report).map_err(|_| WorkerFailure {
+    serde_json::to_value(report).map_err(|error| WorkerFailure {
         code: "geometry",
-        message: "geometry worker could not encode the bust report".to_string(),
+        message: format!("geometry worker could not encode the bust report: {error}"),
     })
 }
 
@@ -184,18 +184,19 @@ fn run_assembly(
     let fixed = read_input(fixed_path, "fixed STL")?;
     let moving = read_input(moving_path, "moving STL")?;
     let options_bytes = read_input(options_path, "assembly options")?;
-    let options =
-        serde_json::from_slice::<AssemblyOptions>(&options_bytes).map_err(|_| WorkerFailure {
+    let options = serde_json::from_slice::<AssemblyOptions>(&options_bytes).map_err(|error| {
+        WorkerFailure {
             code: "validation",
-            message: "assembly worker received invalid options".to_string(),
-        })?;
+            message: format!("assembly worker received invalid options: {error}"),
+        }
+    })?;
     let report = analyze_assembly_stl(&fixed, &moving, options).map_err(|error| WorkerFailure {
         code: error.code(),
         message: error.to_string(),
     })?;
-    serde_json::to_value(report).map_err(|_| WorkerFailure {
+    serde_json::to_value(report).map_err(|error| WorkerFailure {
         code: "geometry",
-        message: "assembly worker could not encode its report".to_string(),
+        message: format!("assembly worker could not encode its report: {error}"),
     })
 }
 
@@ -220,8 +221,8 @@ fn invalid_args() -> WorkerFailure {
 }
 
 fn read_input(path: &OsString, label: &'static str) -> Result<Vec<u8>, WorkerFailure> {
-    fs::read(path).map_err(|_| WorkerFailure {
+    fs::read(path).map_err(|error| WorkerFailure {
         code: "geometry_worker_io",
-        message: format!("geometry worker could not read {label}"),
+        message: format!("geometry worker could not read {label}: {error}"),
     })
 }

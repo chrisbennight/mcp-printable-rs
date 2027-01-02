@@ -152,7 +152,7 @@ fn rewrite_model(
         printable_geom::limit::check()?;
         let event = reader
             .read_event_into(&mut buffer)
-            .map_err(|_| invalid("malformed primary model"))?;
+            .map_err(|error| invalid(&format!("malformed primary model: {error}")))?;
         match event {
             Event::Start(ref start) | Event::Empty(ref start) => {
                 let (namespace, local) = reader.resolver().resolve_element(start.name());
@@ -174,17 +174,22 @@ fn rewrite_model(
                 if let Some(transform) = replacement {
                     output.clear_attributes();
                     for attribute in start.attributes().with_checks(true) {
-                        let attribute =
-                            attribute.map_err(|_| invalid("ambiguous model attributes"))?;
+                        let attribute = attribute.map_err(|error| {
+                            invalid(&format!("ambiguous model attributes: {error}"))
+                        })?;
                         if attribute.key.as_ref() != b"transform" {
-                            let key = std::str::from_utf8(attribute.key.as_ref())
-                                .map_err(|_| invalid("model attribute name is not UTF-8"))?;
+                            let key =
+                                std::str::from_utf8(attribute.key.as_ref()).map_err(|error| {
+                                    invalid(&format!("model attribute name is not UTF-8: {error}"))
+                                })?;
                             let value = attribute
                                 .decoded_and_normalized_value(
                                     XmlVersion::Implicit1_0,
                                     reader.decoder(),
                                 )
-                                .map_err(|_| invalid("malformed model attribute value"))?;
+                                .map_err(|error| {
+                                    invalid(&format!("malformed model attribute value: {error}"))
+                                })?;
                             output.push_attribute((key, value.as_ref()));
                         }
                     }
@@ -257,7 +262,7 @@ pub fn write_snapshot(
         let mut bytes = Vec::new();
         source_zip
             .by_name(&archive.primary_model)
-            .map_err(|_| invalid("primary model missing"))?
+            .map_err(|error| invalid(&format!("primary model missing: {error}")))?
             .take(archive.xml_bytes_read + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() as u64 > archive.xml_bytes_read {
@@ -278,7 +283,7 @@ pub fn write_snapshot(
         let mut bytes = Vec::new();
         source_zip
             .by_name(&name)
-            .map_err(|_| invalid("project settings missing"))?
+            .map_err(|error| invalid(&format!("project settings missing: {error}")))?
             .take(archive.xml_bytes_read + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() as u64 > archive.xml_bytes_read {
@@ -315,29 +320,29 @@ pub fn write_snapshot(
     let mut writer = ZipWriter::new(file);
     writer
         .set_raw_comment(source_zip.comment().into())
-        .map_err(|_| invalid("cannot preserve archive comment"))?;
+        .map_err(|error| invalid(&format!("cannot preserve archive comment: {error}")))?;
     for index in 0..source_zip.len() {
         printable_geom::limit::check()?;
         let entry = source_zip
             .by_index(index)
-            .map_err(|_| invalid("archive member cannot be copied"))?;
+            .map_err(|error| invalid(&format!("archive member cannot be copied: {error}")))?;
         let name = entry
             .name()
-            .map_err(|_| invalid("archive member name cannot be decoded"))?;
+            .map_err(|error| invalid(&format!("archive member name cannot be decoded: {error}")))?;
         if let Some(bytes) = replacements.get(name.as_ref()) {
-            writer
-                .start_file(name, entry.options())
-                .map_err(|_| invalid("cannot write modified archive member"))?;
+            writer.start_file(name, entry.options()).map_err(|error| {
+                invalid(&format!("cannot write modified archive member: {error}"))
+            })?;
             writer.write_all(bytes)?;
         } else {
             writer
                 .raw_copy_file(entry)
-                .map_err(|_| invalid("cannot preserve archive member"))?;
+                .map_err(|error| invalid(&format!("cannot preserve archive member: {error}")))?;
         }
     }
     writer
         .finish()
-        .map_err(|_| invalid("cannot finish prepared snapshot"))?;
+        .map_err(|error| invalid(&format!("cannot finish prepared snapshot: {error}")))?;
     Ok(())
 }
 

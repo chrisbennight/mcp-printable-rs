@@ -171,7 +171,7 @@ Building one never contacts a printer backend or a model site. It reports:
 
 | Field | Source |
 | --- | --- |
-| `name`, `description`, `tags`, `record_version` | The project record; descriptions longer than 4096 characters are cut and `description_truncated` is true |
+| `name`, `description`, `tags`, `record_version` | The project record |
 | `dates.created_unix_ms`, `dates.created_estimated` | The project record |
 | `dates.updated_unix_ms` | The newest of the record's last change and the modification times of the project's files |
 | `dates.downloaded_unix_ms` | The earliest retrieval time in the project's `source.json` records |
@@ -184,15 +184,11 @@ Building one never contacts a printer backend or a model site. It reports:
 | `slices` | The number of completed slices and the newest one's printer, process, plate count, plates with a thumbnail picture, filament types and colours, and finish time |
 | `prints` | Counts by outcome, completed prints per printer, the latest outcome and the last printed time |
 | `printers`, `materials`, `colours` | Names from the print records and the newest slice, merged without regard to letter case; hexadecimal colours are shown as `#RRGGBB` |
-| `unreadable` | Up to 16 records that could not be read, each with an error code; the rest of the card is still built |
+| `unreadable` | Records that could not be read, each with an error code and its cause; the rest of the card is still built |
 
-Lists of printers, materials, colours, per-printer counts and slice filaments
-hold at most 16 entries, and a `truncated` flag reports when more exist. A card
-reads at most 16 `source.json` records (the first by path) and the 256 most
-recently modified `state.json` files, which slices and CAD builds both keep;
-only slice states count as slices. `downloads.truncated` and `slices.truncated`
-report when more exist. Each `state.json`, `summary.json`, `source.json` and
-print record must be at most 1 MiB. The newest slice's recorded `summary.json` is used. When the
+A card reads every `source.json` record and every `state.json` file, which
+slices and CAD builds both keep; only slice states count as slices.
+The newest slice's recorded `summary.json` is used. When the
 newest slice predates summaries, the background index summarises its package
 once and records `summary.json` beside it; until then a `card` request lists
 that summary under `unreadable` rather than copying the package. Titles,
@@ -274,8 +270,7 @@ Every filter given must match.
 
 Text filters are 1 to 128 characters and compare whole values without regard
 to letter case. `collection` is an exact collection ID instead. They use the
-values shown on the card, so a project with more than 16 printers, materials or
-colours can be filtered only by the first 16 in alphabetical order.
+values shown on the card.
 
 ### Order and pages
 
@@ -511,7 +506,7 @@ counted as failed so that `project reindex` tries the summary again.
 
 | Request | Effect |
 | --- | --- |
-| `catalog` `status` | Storage kind (`file` or `memory`), indexed, pending and failed counts, up to 16 failures, the interval, the latest pass since the server started, which of meaning search, picture search and re-ranking are available (`methods`) and why not (`unavailable`), and under `embeddings` the model identity with embedded, pending and failed vector counts and up to 16 vector failures |
+| `catalog` `status` | Storage kind (`file` or `memory`), indexed, pending and failed counts, the failures, the interval, the latest pass since the server started, which of meaning search, picture search and re-ranking are available (`methods`) and why not (`unavailable`), and under `embeddings` the model identity with embedded, pending and failed vector counts and the vector failures |
 | `project` `reindex` with `"mode": "retry"` (the default) | Updates changed projects and tries failed cards and vectors again now, then reports the pass |
 | `project` `reindex` with `"mode": "rebuild"` | Clears the index, including its vectors, and rebuilds every card now, then embeds what a pass allows and reports the pass |
 

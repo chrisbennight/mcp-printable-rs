@@ -146,15 +146,6 @@ pub struct LibraryService {
     printables: printables_account::PrintablesAccount,
 }
 
-impl std::fmt::Debug for LibraryService {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("LibraryService")
-            .field("sites", &self.sites)
-            .finish_non_exhaustive()
-    }
-}
-
 /// Read the library settings. No network request is made here.
 pub fn configure(
     get: &impl Fn(&str) -> Option<String>,
@@ -193,7 +184,9 @@ fn configure_with(
     let token = |key: &'static str| {
         get(key)
             .filter(|value| !value.is_empty())
-            .map(|value| Token::new(value).map_err(|_| SettingsError::Library(key)))
+            .map(|value| {
+                Token::new(value).map_err(|error| SettingsError::Invalid(format!("{key}: {error}")))
+            })
             .transpose()
     };
     let credentials = Credentials {
@@ -206,7 +199,7 @@ fn configure_with(
     }
     let makerworld = account::MakerWorldAccount::configure(get)?;
     let printables = printables_account::PrintablesAccount::configure(get)?;
-    let client = client(credentials).map_err(|_| SettingsError::Library(SITES_SETTING))?;
+    let client = client(credentials).map_err(|error| SettingsError::Invalid(error.to_string()))?;
     let concurrent_requests = crate::limits::Limits::from_env(get)?.library_requests;
     Ok(Some(Arc::new(LibraryService::new(
         client,

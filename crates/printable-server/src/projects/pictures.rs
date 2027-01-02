@@ -26,7 +26,6 @@ use crate::{
 const FORMAT_VERSION: u32 = 1;
 const RECORD_FILE: &str = "pictures.json";
 const MAX_RECORD_BYTES: u64 = 256 * 1024;
-const MAX_ERROR_CHARS: usize = 512;
 /// Largest model the slicer is asked to preview.
 pub(crate) const MAX_PREVIEW_MODEL_BYTES: u64 = 256 * 1024 * 1024;
 /// Largest 3MF package copied to read its plate thumbnail.
@@ -465,7 +464,7 @@ pub(crate) fn record_failed(
     *failure = Some(Failure {
         attempts,
         next_attempt_unix_ms: now_unix_ms.saturating_add(wait),
-        error: error.chars().take(MAX_ERROR_CHARS).collect(),
+        error: error.to_owned(),
     });
     write(workspace, &plan.project_id, &record)
 }

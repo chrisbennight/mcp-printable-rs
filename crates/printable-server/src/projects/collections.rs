@@ -24,8 +24,6 @@ const MAX_NAME_CHARS: usize = 256;
 const MAX_DESCRIPTION_CHARS: usize = 4096;
 /// Projects named on a collection summary, enough for a card.
 const SAMPLE_PROJECTS: usize = 4;
-/// Conflicting projects named in one refusal.
-const MAX_LISTED_CONFLICTS: usize = 20;
 
 /// The stored collections and memberships.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -192,8 +190,11 @@ pub fn read(workspace: &Workspace) -> Result<Index, ToolError> {
             Err(error) => return Err(error.into()),
         }
     };
-    let index: Index = serde_json::from_slice(&bytes)
-        .map_err(|_| invalid("the collections file is unreadable or from a newer version"))?;
+    let index: Index = serde_json::from_slice(&bytes).map_err(|error| {
+        invalid(format!(
+            "the collections file is unreadable or from a newer version: {error}"
+        ))
+    })?;
     if !index.valid() {
         return Err(invalid(
             "the collections file is inconsistent or from a newer version",
@@ -264,7 +265,7 @@ fn existing_projects(workspace: &Workspace, ids: Vec<String>) -> Result<Vec<Stri
     if !missing.is_empty() {
         return Err(invalid(format!(
             "no project has these IDs: {}",
-            listed(&missing)
+            missing.join(", ")
         )));
     }
     Ok(ids)
@@ -279,19 +280,6 @@ fn distinct(ids: Vec<String>) -> Result<Vec<String>, ToolError> {
         .into_iter()
         .filter(|id| seen.insert(id.clone()))
         .collect())
-}
-
-fn listed(ids: &[&str]) -> String {
-    let mut text = ids
-        .iter()
-        .take(MAX_LISTED_CONFLICTS)
-        .copied()
-        .collect::<Vec<_>>()
-        .join(", ");
-    if ids.len() > MAX_LISTED_CONFLICTS {
-        text.push_str(&format!(" and {} more", ids.len() - MAX_LISTED_CONFLICTS));
-    }
-    text
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -520,7 +508,7 @@ fn member(workspace: &Workspace, project_id: &str) -> Member {
         Err(error) => {
             tracing::warn!(
                 project_id,
-                code = error.code(),
+                code = error.code(), error = %error,
                 "a collection member's record could not be read"
             );
             unnamed(false)
@@ -574,7 +562,7 @@ fn place(
     if !move_projects && !elsewhere.is_empty() {
         return Err(invalid(format!(
             "these projects are in another collection; set move to move them: {}",
-            listed(&elsewhere)
+            elsewhere.join(", ")
         )));
     }
     let mut added = Vec::new();
@@ -627,7 +615,7 @@ fn create(workspace: &Workspace, params: CreateParams) -> Result<ChangeResponse,
                 if !absent.is_empty() {
                     return Err(invalid(format!(
                         "collection {id:?} already exists without these projects; use add_projects to add them: {}",
-                        listed(&absent)
+                        absent.join(", ")
                     )));
                 }
                 return Ok((Vec::new(), Vec::new()));
@@ -823,7 +811,7 @@ fn remove_projects(
         if !elsewhere.is_empty() {
             return Err(invalid(format!(
                 "these projects are in another collection, not {id:?}: {}",
-                listed(&elsewhere)
+                elsewhere.join(", ")
             )));
         }
         // A member can always leave, even when its record no longer exists;
@@ -845,7 +833,7 @@ fn remove_projects(
         if !unknown_projects.is_empty() {
             return Err(invalid(format!(
                 "no project has these IDs: {}",
-                listed(&unknown_projects)
+                unknown_projects.join(", ")
             )));
         }
         let removed: Vec<String> = projects

@@ -271,12 +271,12 @@ fn summary(print: Print) -> ModelSummary {
     ModelSummary {
         site: SITE,
         url: page_url(&print),
-        title: text::bounded(&print.name, text::SHORT_TEXT),
+        title: text::plain(&print.name),
         designer: designer(print.user.as_ref()),
         license: print
             .license
             .as_ref()
-            .and_then(|license| text::optional(license.name.as_deref(), text::SHORT_TEXT)),
+            .and_then(|license| text::optional(license.name.as_deref())),
         image_url: image_url(print.image.as_ref()),
         likes: print.likes_count,
         downloads: print.download_count,
@@ -302,7 +302,7 @@ pub(crate) async fn model(client: &Client, id: &str) -> Result<ModelDetail, Libr
     ] {
         files.extend(list.iter().map(|file| RemoteFile {
             file_id: format!("{kind}-{}", file.id.0),
-            name: text::file_name(&file.name),
+            name: text::plain(&file.name),
             kind: match kind {
                 "stl" => wire::kind_for_name(&file.name),
                 "gcode" | "sla" => FileKind::Sliced,
@@ -314,10 +314,7 @@ pub(crate) async fn model(client: &Client, id: &str) -> Result<ModelDetail, Libr
         }));
     }
     let license = print.license.as_ref().and_then(|license| {
-        let name = text::optional(
-            license.name.as_deref().or(license.abbreviation.as_deref()),
-            text::SHORT_TEXT,
-        )?;
+        let name = text::optional(license.name.as_deref().or(license.abbreviation.as_deref()))?;
         Some(License {
             name,
             remixing_allowed: license.disallow_remixing.map(|disallowed| !disallowed),
@@ -326,10 +323,10 @@ pub(crate) async fn model(client: &Client, id: &str) -> Result<ModelDetail, Libr
     Ok(ModelDetail {
         site: SITE,
         url: page_url(&print),
-        title: text::bounded(&print.name, text::SHORT_TEXT),
+        title: text::plain(&print.name),
         designer: designer(print.user.as_ref()),
         license,
-        summary: text::optional(print.summary.as_deref(), text::SUMMARY_TEXT),
+        summary: text::optional(print.summary.as_deref()),
         image_url: image_url(print.image.as_ref()),
         paid: None,
         files,
@@ -392,7 +389,7 @@ pub(crate) async fn file_url(
         return Err(refused(&link.errors));
     }
     let output = link.output.ok_or_else(|| refused(&link.errors))?;
-    let location = output.link.ok_or_else(|| refused(&[]))?;
+    let location = output.link.ok_or_else(|| refused(&link.errors))?;
     Url::parse(&location).map_err(|error| LibraryError::UnexpectedReply {
         site: SITE,
         detail: format!("GraphQL request returned an invalid file URL {location:?}: {error}"),
@@ -408,10 +405,7 @@ fn page_url(print: &Print) -> String {
 
 fn designer(user: Option<&User>) -> Option<String> {
     let user = user?;
-    text::optional(
-        user.public_username.as_deref().or(user.handle.as_deref()),
-        text::SHORT_TEXT,
-    )
+    text::optional(user.public_username.as_deref().or(user.handle.as_deref()))
 }
 
 fn image_url(image: Option<&Image>) -> Option<String> {
@@ -423,7 +417,7 @@ fn note(file: &PrintFile) -> Option<String> {
     let parts: Vec<_> = [file.folder.as_deref(), file.note.as_deref()]
         .into_iter()
         .flatten()
-        .map(|part| text::bounded(part, text::SHORT_TEXT))
+        .map(text::plain)
         .filter(|part| !part.is_empty())
         .collect();
     (!parts.is_empty()).then(|| parts.join(": "))

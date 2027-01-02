@@ -28,8 +28,6 @@ use crate::print_check::root;
 use crate::thickness::{sample_spacing, triangle_samples};
 use crate::{GeometryError, MeshBounds, TriangleMesh};
 
-/// At most this many regions are listed, largest first.
-const MAX_REGIONS: usize = 10;
 /// Draws used to fit the alignment and to score each starting pose, spread
 /// over the surface by area.
 const FIT_POINTS: usize = 4_000;
@@ -136,7 +134,7 @@ pub struct ComparisonReport {
     /// Share of the measured area within the tolerance either side.
     pub within_tolerance_share: f64,
     pub region_count: usize,
-    /// The largest regions beyond the tolerance, largest first.
+    /// The regions beyond the tolerance, largest first.
     pub regions: Vec<DeviationRegion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume: Option<crate::VolumeComparison>,
@@ -380,10 +378,10 @@ impl Reference {
             .map(|vertex| Vector::from_array(*vertex))
             .collect();
         let surface = TriMesh::with_flags(vertices, mesh.triangles.clone(), TriMeshFlags::ORIENTED)
-            .map_err(|_| {
-                GeometryError::InvalidOptions(
-                    "the comparison reference has no usable triangles".to_string(),
-                )
+            .map_err(|error| {
+                GeometryError::InvalidOptions(format!(
+                    "the comparison reference has no usable triangles: {error}"
+                ))
             })?;
         let face_normals = surface
             .triangles()
@@ -995,7 +993,6 @@ fn regions(
         })
         .collect();
     regions.sort_by(|a, b| b.area_mm2.total_cmp(&a.area_mm2));
-    regions.truncate(MAX_REGIONS);
     (count, regions)
 }
 

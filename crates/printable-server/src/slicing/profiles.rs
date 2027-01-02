@@ -575,10 +575,8 @@ impl Profiles {
                         "printer_model":resolved.get("printer_model"), "nozzle_diameter":resolved.get("nozzle_diameter"),
                         "compatible_printers":resolved.get("compatible_printers"), "filament_type":resolved.get("filament_type")}));
                 }
-                Err(_) if query.printer.is_none() => {
-                    candidates.push(json!({"name":name,"resolvable":false}))
-                }
-                Err(_) => {}
+                Err(error) => candidates
+                    .push(json!({"name":name,"resolvable":false,"reason":error.to_string()})),
             }
         }
         let total = candidates.len();
@@ -715,6 +713,34 @@ mod tests {
                 };
                 assert!(invalid.is_err());
             }
+        }
+    }
+
+    #[test]
+    fn a_profile_that_cannot_be_resolved_is_listed_with_its_reason() {
+        let profiles = Profiles {
+            entries: BTreeMap::from([(
+                Category::Process,
+                BTreeMap::from([(
+                    "fine".into(),
+                    serde_json::from_value(
+                        json!({"name":"fine","inherits":"lost base","instantiation":"true"}),
+                    )
+                    .unwrap(),
+                )]),
+            )]),
+            library: BTreeMap::new(),
+            shared_selections: BTreeSet::new(),
+            keys: BTreeMap::from([(Category::Process, BTreeSet::new())]),
+            definitions: BTreeMap::new(),
+        };
+        for printer in [None, Some("printer")] {
+            let query = serde_json::from_value(json!({"category":"process","printer":printer}));
+            let found = profiles.discover(query.unwrap()).unwrap();
+            assert_eq!(found["total"], 1, "{found}");
+            assert_eq!(found["profiles"][0]["resolvable"], false);
+            let reason = found["profiles"][0]["reason"].as_str().unwrap();
+            assert!(reason.contains("lost base"), "{reason}");
         }
     }
 

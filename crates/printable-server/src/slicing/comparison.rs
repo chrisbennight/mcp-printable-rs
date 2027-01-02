@@ -74,7 +74,6 @@ pub struct CandidateSummary {
     pub compatibility: Vec<String>,
     pub estimates: Value,
     pub estimates_count: usize,
-    pub estimates_inline_truncated: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -223,8 +222,8 @@ pub(crate) fn native_estimates(
             if (time.is_some() && bambu_time_headers == 0) || bambu_time_headers == 2 {
                 return Err(invalid("ambiguous native time estimate headers"));
             }
-            let text =
-                std::str::from_utf8(&line).map_err(|_| invalid("native estimate is not UTF-8"))?;
+            let text = std::str::from_utf8(&line)
+                .map_err(|error| invalid(&format!("native estimate is not UTF-8: {error}")))?;
             let value = super::review::native_bambu_total_time(text)
                 .ok_or_else(|| invalid("malformed native Bambu time estimate"))?;
             if value.len() > 256 {
@@ -250,7 +249,7 @@ pub(crate) fn native_estimates(
         ] {
             if let Some(value) = line.strip_prefix(marker) {
                 let value = std::str::from_utf8(value)
-                    .map_err(|_| invalid("native estimate is not UTF-8"))?
+                    .map_err(|error| invalid(&format!("native estimate is not UTF-8: {error}")))?
                     .trim();
                 if value.len() > 256 {
                     return Err(invalid("native estimate exceeds its text bound"));
@@ -432,9 +431,8 @@ fn load(
         preflight_status: data["preflight"]["status"].clone(),
         final_layout_state: data["final_layout"]["state"].clone(),
         compatibility: Vec::new(),
-        estimates: json!(native_estimates.iter().take(16).collect::<BTreeMap<_, _>>()),
+        estimates: json!(native_estimates),
         estimates_count: native_estimates.len(),
-        estimates_inline_truncated: native_estimates.len() > 16,
     };
     let report = json!({"selection":item,"identity":summary,"source":source,"settings":data["settings"],
         "request":data["request"],"engine":data["engine"],"source_layout":data["source_layout"],"final_layout":data["final_layout"],
@@ -618,7 +616,7 @@ impl SliceWorker {
             compare(&ws, params, cancellation)
         })
         .await
-        .map_err(|_| invalid("comparison task failed"))??;
+        .map_err(|error| invalid(&format!("comparison task failed: {error}")))??;
         Ok(serde_json::to_value(response)?)
     }
 }

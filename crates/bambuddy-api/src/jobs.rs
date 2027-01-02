@@ -66,7 +66,7 @@ impl Client {
     pub(crate) fn resource(&self, segments: &[&str]) -> Result<Url, ApiError> {
         let mut url = self.base_url.clone();
         url.path_segments_mut()
-            .map_err(|()| ApiError::InvalidConfiguration("base URL"))?
+            .map_err(|()| ApiError::InvalidConfiguration("base URL".into()))?
             .extend(["api", "v1"])
             .extend(segments);
         Ok(url)

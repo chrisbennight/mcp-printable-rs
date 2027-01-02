@@ -4,8 +4,7 @@ Call `artifact_read` with `{"action":"usage","params":{}}` to inspect logical fi
 bytes, the configured budget, unused live reservations, and totals by project
 and artifact class. `charged_bytes` adds logical bytes and unused reservations;
 the same bytes in a managed temporary directory are not counted twice.
-Project grouping is capped at 1,000 named groups, with further groups combined
-as `_other_projects` and `project_groups_truncated: true`.
+Every project has its own group.
 
 Set `PRINTABLE_WORKSPACE_BUDGET_MIB` to a positive integer on the server. The
 provided Compose file forwards this setting. The server writes the policy into

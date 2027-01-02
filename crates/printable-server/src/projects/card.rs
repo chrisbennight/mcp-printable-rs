@@ -4,7 +4,7 @@
 //! of model-site downloads, its newest completed slice and the recorded
 //! outcomes of its prints. Building one reads workspace records only; it never
 //! contacts a printer backend or a model site. Text from sites and project
-//! files is untrusted data: it is clipped and reported, never interpreted.
+//! files is untrusted data: it is reported, never interpreted.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,19 +18,7 @@ use super::{Project, get, pictures};
 use crate::{error::ToolError, library::MANIFEST, printers::ledger, slicing::summary};
 
 /// Changes whenever the card layout changes, so stored cards are rebuilt.
-const LAYOUT_VERSION: u32 = 4;
-/// Largest `state.json`, `summary.json` or `source.json` a card reads.
-const MAX_RECORD_BYTES: u64 = 1024 * 1024;
-/// Cap for each list of printers, materials, colours and printer counts.
-const MAX_NAMES: usize = 16;
-const MAX_DESCRIPTION_CHARS: usize = 4096;
-const SHORT_DESCRIPTION_CHARS: usize = 200;
-/// Cap for one piece of site or record text, such as a title or a URL.
-const MAX_TEXT_CHARS: usize = 512;
-const MAX_DOWNLOAD_RECORDS: usize = 16;
-const MAX_SLICE_STATES: usize = 256;
-const MAX_UNREADABLE: usize = 16;
-const MAX_INDEXED_FILE_NAMES: usize = 256;
+const LAYOUT_VERSION: u32 = 5;
 /// Longest text sent to an embeddings service for one project.
 const MAX_MEANING_CHARS: usize = 2048;
 const OUTCOMES: [&str; 5] = ["completed", "failed", "cancelled", "skipped", "unknown"];
@@ -40,9 +28,7 @@ const OUTCOMES: [&str; 5] = ["completed", "failed", "cancelled", "skipped", "unk
 pub struct Card {
     pub project_id: String,
     pub name: String,
-    /// At most 4096 characters; `description_truncated` reports a longer one.
     pub description: String,
-    pub description_truncated: bool,
     pub tags: Vec<String>,
     pub record_version: u64,
     pub dates: Dates,
@@ -61,8 +47,6 @@ pub struct Card {
     pub materials: Vec<String>,
     /// Filament colours, as `#RRGGBB` when they are hexadecimal.
     pub colours: Vec<String>,
-    /// True when printers, materials or colours had more than 16 values.
-    pub names_truncated: bool,
     pub downloads: Downloads,
     pub slices: Slices,
     pub prints: Prints,
@@ -125,8 +109,6 @@ pub struct Downloads {
     /// `source.json` records in the project.
     pub count: usize,
     pub items: Vec<Download>,
-    /// True when more than 16 records exist; the first 16 by path are read.
-    pub truncated: bool,
 }
 
 /// One model-site download, as its `source.json` records it.
@@ -145,12 +127,9 @@ pub struct Download {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Slices {
-    /// Completed slices among the slice states read.
+    /// Completed slices.
     pub count: usize,
     pub newest: Option<SliceSummary>,
-    /// True when more than 256 slice states exist; the 256 most recently
-    /// modified are read.
-    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -163,10 +142,9 @@ pub struct SliceSummary {
     pub printer_model: Option<String>,
     pub process: Option<String>,
     pub plate_count: Option<u64>,
-    /// Plates with a thumbnail picture in the slice's package, at most 16.
+    /// Plates with a thumbnail picture in the slice's package.
     pub thumbnails: Vec<u32>,
     pub filaments: Vec<SliceFilament>,
-    pub filaments_truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -183,7 +161,6 @@ pub struct Prints {
     pub outcomes: Outcomes,
     /// Completed prints per printer, most first.
     pub completed_by_printer: Vec<PrinterCount>,
-    pub printers_truncated: bool,
     /// Outcome of the most recently recorded print.
     pub last_outcome: Option<String>,
     pub last_printed_unix_ms: Option<u64>,
@@ -208,6 +185,8 @@ pub struct PrinterCount {
 pub struct Unreadable {
     pub path: String,
     pub code: String,
+    #[serde(default)]
+    pub error: String,
 }
 
 /// The short card returned by search.
@@ -260,7 +239,7 @@ impl SearchText {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
-        clip(&text, MAX_MEANING_CHARS).0
+        text.chars().take(MAX_MEANING_CHARS).collect()
     }
 }
 
@@ -399,22 +378,14 @@ fn unix_ms(modified_ns: i64) -> u64 {
     u64::try_from(modified_ns / 1_000_000).unwrap_or(0)
 }
 
-/// `text` cut to at most `max` characters, and whether it was cut.
-fn clip(text: &str, max: usize) -> (String, bool) {
-    match text.char_indices().nth(max) {
-        Some((end, _)) => (text[..end].to_owned(), true),
-        None => (text.to_owned(), false),
-    }
-}
-
 /// A nonempty string, or the first element of a one-element string array as
-/// resolved slicer profiles store some values, clipped to a bounded length.
+/// resolved slicer profiles store some values.
 fn text(value: &Value) -> Option<String> {
     let raw = value
         .as_str()
         .or_else(|| value.get(0).and_then(Value::as_str))?;
     let trimmed = raw.trim();
-    (!trimmed.is_empty()).then(|| clip(trimmed, MAX_TEXT_CHARS).0)
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 /// A hexadecimal colour as `#RRGGBB`, ignoring a trailing alpha byte; other
@@ -465,18 +436,9 @@ fn format_of(path: &str) -> Option<&'static str> {
     })
 }
 
-/// Read a small JSON record that agents or sites may have written. The size
-/// is checked before reading, and the read itself is capped.
+/// Read a JSON record that agents or sites may have written.
 fn read_json(workspace: &Workspace, path: &str) -> Result<Value, ToolError> {
-    let too_large =
-        || ToolError::Validation(format!("{path} is larger than {MAX_RECORD_BYTES} bytes"));
-    if workspace.stat_artifact(path)?.size_bytes > MAX_RECORD_BYTES {
-        return Err(too_large());
-    }
     let (_, bytes) = workspace.read_artifact(path)?;
-    if bytes.len() as u64 > MAX_RECORD_BYTES {
-        return Err(too_large());
-    }
     Ok(serde_json::from_slice(&bytes)?)
 }
 
@@ -485,13 +447,12 @@ struct Notes(Vec<Unreadable>);
 
 impl Notes {
     fn add(&mut self, path: &str, error: &ToolError) {
-        tracing::debug!(path, code = error.code(), "card record unreadable");
-        if self.0.len() < MAX_UNREADABLE {
-            self.0.push(Unreadable {
-                path: path.to_owned(),
-                code: error.code().to_owned(),
-            });
-        }
+        tracing::debug!(path, code = error.code(), error = %error, "card record unreadable");
+        self.0.push(Unreadable {
+            path: path.to_owned(),
+            code: error.code().to_owned(),
+            error: error.to_string(),
+        });
     }
 }
 
@@ -521,7 +482,7 @@ impl Names {
     }
 
     fn list(map: &BTreeMap<String, String>) -> Vec<String> {
-        map.values().take(MAX_NAMES).cloned().collect()
+        map.values().cloned().collect()
     }
 }
 
@@ -535,7 +496,7 @@ fn downloads(workspace: &Workspace, files: &[ArtifactMeta], notes: &mut Notes) -
         .filter(|file| file.path.rsplit('/').next() == Some(MANIFEST))
         .collect();
     let mut items = Vec::new();
-    for record in records.iter().take(MAX_DOWNLOAD_RECORDS) {
+    for record in &records {
         match read_json(workspace, &record.path) {
             Ok(value) => items.push(Download {
                 record: record.path.clone(),
@@ -553,7 +514,6 @@ fn downloads(workspace: &Workspace, files: &[ArtifactMeta], notes: &mut Notes) -
     Downloads {
         count: records.len(),
         items,
-        truncated: records.len() > MAX_DOWNLOAD_RECORDS,
     }
 }
 
@@ -562,12 +522,10 @@ fn slice_summary(output_dir: &str, summary: &Value, names: &mut Names) -> SliceS
     let printer_model = text(&summary["printer"]["printer_model"]);
     Names::insert(&mut names.printers, printer.clone());
     Names::insert(&mut names.printers, printer_model.clone());
-    let all = summary["filaments"]
+    let filaments = summary["filaments"]
         .as_array()
-        .map_or(&[][..], Vec::as_slice);
-    let filaments = all
+        .map_or(&[][..], Vec::as_slice)
         .iter()
-        .take(MAX_NAMES)
         .map(|filament| {
             let filament_type = text(&filament["filament_type"]);
             let colour = text(&filament["colour"]).map(|value| self::colour(&value));
@@ -594,10 +552,8 @@ fn slice_summary(output_dir: &str, summary: &Value, names: &mut Names) -> SliceS
             .iter()
             .filter_map(|plate| plate.as_u64().and_then(|plate| u32::try_from(plate).ok()))
             .filter(|plate| *plate > 0)
-            .take(MAX_NAMES)
             .collect(),
         filaments,
-        filaments_truncated: all.len() > MAX_NAMES,
     }
 }
 
@@ -623,13 +579,11 @@ fn slices(
         .iter()
         .filter(|file| file.path.ends_with("/state.json"))
         .collect();
-    let truncated = states.len() > MAX_SLICE_STATES;
     states.sort_by(|a, b| {
         b.modified_ns
             .cmp(&a.modified_ns)
             .then_with(|| a.path.cmp(&b.path))
     });
-    states.truncate(MAX_SLICE_STATES);
     let mut count = 0;
     // The newest completed slice: finish time, directory, state, state time.
     let mut newest: Option<(u64, &str, Value, u64)> = None;
@@ -681,7 +635,7 @@ fn slices(
                         // try to record it again.
                         Err(error) => {
                             tracing::warn!(
-                                code = error.code(),
+                                code = error.code(), error = %error,
                                 "could not record an older slice's summary"
                             );
                             notes.add(&path, &error);
@@ -699,11 +653,7 @@ fn slices(
             }
         }
     });
-    Slices {
-        count,
-        newest,
-        truncated,
-    }
+    Slices { count, newest }
 }
 
 fn prints(
@@ -768,13 +718,10 @@ fn prints(
             .cmp(&a.completed)
             .then_with(|| a.printer.to_lowercase().cmp(&b.printer.to_lowercase()))
     });
-    let printers_truncated = completed_by_printer.len() > MAX_NAMES;
-    completed_by_printer.truncate(MAX_NAMES);
     Prints {
         count: records.len(),
         outcomes,
         completed_by_printer,
-        printers_truncated,
         last_outcome: last.map(|(_, _, outcome)| outcome.to_owned()),
         last_printed_unix_ms: last_printed,
     }
@@ -797,15 +744,10 @@ pub(crate) fn build(workspace: &Workspace, inputs: &Inputs, summaries: Summaries
     let downloads = downloads(workspace, &inputs.files, &mut notes);
     let slices = slices(workspace, &inputs.files, &mut names, &mut notes, summaries);
     let prints = prints(workspace, &inputs.prints, &mut names, &mut notes);
-    let (description, description_truncated) = clip(&project.description, MAX_DESCRIPTION_CHARS);
-    let names_truncated = [&names.printers, &names.materials, &names.colours]
-        .iter()
-        .any(|map| map.len() > MAX_NAMES);
     Card {
         project_id: project.project_id.clone(),
         name: project.name.clone(),
-        description,
-        description_truncated,
+        description: project.description.clone(),
         tags: project.tags.clone(),
         record_version: project.record_version,
         dates: Dates {
@@ -852,7 +794,6 @@ pub(crate) fn build(workspace: &Workspace, inputs: &Inputs, summaries: Summaries
         printers: Names::list(&names.printers),
         materials: Names::list(&names.materials),
         colours: Names::list(&names.colours),
-        names_truncated,
         downloads,
         slices,
         prints,
@@ -896,7 +837,7 @@ impl Card {
         CompactCard {
             project_id: self.project_id.clone(),
             name: self.name.clone(),
-            description: clip(&self.description, SHORT_DESCRIPTION_CHARS).0,
+            description: self.description.clone(),
             cover_path: self.cover.as_ref().map(|cover| cover.path.clone()),
             picture: self.picture_kind(),
             dates: self.dates.clone(),
@@ -1021,7 +962,6 @@ impl Card {
             .iter()
             .filter(|file| format_of(&file.path).is_some())
             .filter_map(|file| file.path.rsplit('/').next())
-            .take(MAX_INDEXED_FILE_NAMES)
             .chain(self.materials.iter().map(String::as_str))
             .chain(self.printers.iter().map(String::as_str))
             .collect::<Vec<_>>()
@@ -1354,7 +1294,8 @@ pub(crate) mod tests {
                 card.unreadable,
                 [Unreadable {
                     path: "projects/bracket/notes/source.json".into(),
-                    code: "serde".into()
+                    code: "serde".into(),
+                    error: card.unreadable[0].error.clone()
                 }]
             );
         }
@@ -1366,15 +1307,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn oversized_and_hostile_site_text_stays_bounded() {
+    fn long_texts_and_many_records_are_reported_whole() {
         let (_root, workspace) = workspace();
         create(&workspace, "desk", "Desk", &"d".repeat(5000));
         workspace
-            .write_artifact(
-                "projects/desk/big/source.json",
-                &vec![b' '; (MAX_RECORD_BYTES + 1) as usize],
-                false,
-            )
+            .write_artifact("projects/desk/big/source.json", b"{", false)
             .unwrap();
         workspace
             .write_artifact(
@@ -1385,12 +1322,11 @@ pub(crate) mod tests {
             )
             .unwrap();
         let card = card(&workspace, "desk").unwrap();
-        assert_eq!(card.description.chars().count(), MAX_DESCRIPTION_CHARS);
-        assert!(card.description_truncated);
-        assert_eq!(card.compact().description.chars().count(), 200);
+        assert_eq!(card.description.chars().count(), 5000);
+        assert_eq!(card.compact().description, card.description);
         assert_eq!(card.unreadable[0].path, "projects/desk/big/source.json");
         let item = &card.downloads.items[0];
-        assert_eq!(item.title.as_ref().unwrap().chars().count(), MAX_TEXT_CHARS);
+        assert_eq!(item.title.as_ref().unwrap().chars().count(), 2000);
         assert_eq!(item.site.as_deref(), Some("printables"));
     }
 

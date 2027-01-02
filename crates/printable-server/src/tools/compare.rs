@@ -200,7 +200,7 @@ pub(super) async fn compare(
     .await;
     for path in staged {
         if let Err(error) = workspace.remove_reserved_artifact(&path) {
-            tracing::warn!(code = error.code(), "could not remove comparison render");
+            tracing::warn!(code = error.code(), error = %error, "could not remove comparison render");
         }
     }
     outcome

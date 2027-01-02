@@ -6,8 +6,7 @@ use std::{
 };
 
 use printable_geom::print_collision::{
-    self, CheckState, ClearanceBox, CollisionReport, MAX_COLLISION_FINDINGS,
-    MAX_PRINT_COORDINATE_MM, PlateGeometry,
+    self, CheckState, ClearanceBox, CollisionReport, MAX_PRINT_COORDINATE_MM, PlateGeometry,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -53,26 +52,13 @@ fn default_timeout() -> u64 {
     30
 }
 
-/// Inline state is a bounded index into the complete hash-bound artifact.
+/// Every retained finding is inline. The raw footprint geometry lists its first entries
+/// and the number there are; the preflight artifact holds the rest.
 pub(super) fn compact(mut report: Value) -> Value {
     if let Some(plates) = report["plates"].as_object_mut() {
-        let total = plates.len();
-        let names = plates.keys().skip(32).cloned().collect::<Vec<_>>();
-        for name in names {
-            plates.remove(&name);
-        }
         for plate in plates.values_mut() {
-            for (object, key) in [
-                ("", "findings"),
-                ("planned_geometry", "potential_findings"),
-                ("deposited_footprints", "items"),
-                ("deposited_footprints", "separations"),
-            ] {
-                let value = if object.is_empty() {
-                    &mut *plate
-                } else {
-                    &mut plate[object]
-                };
+            let value = &mut plate["deposited_footprints"];
+            for key in ["items", "separations"] {
                 if let Some(items) = value.get_mut(key).and_then(Value::as_array_mut) {
                     let count = items.len();
                     items.truncate(32);
@@ -81,8 +67,6 @@ pub(super) fn compact(mut report: Value) -> Value {
                 }
             }
         }
-        report["plates_count"] = json!(total);
-        report["plates_inline_truncated"] = json!(total > 32);
     }
     report
 }
@@ -257,21 +241,13 @@ fn combined_findings(
             }) {
                 continue;
             }
-            if findings.len() >= MAX_COLLISION_FINDINGS {
-                truncated = true;
-                break;
-            }
             let mut value = json!(finding);
             value["evidence"] = json!("planned_geometry_only");
             findings.push(value);
         }
     }
     if reach["status"] == "failed" {
-        if findings.len() < MAX_COLLISION_FINDINGS {
-            findings.push(reach["finding"].clone());
-        } else {
-            truncated = true;
-        }
+        findings.push(reach["finding"].clone());
     }
     (findings, truncated)
 }
@@ -306,25 +282,37 @@ fn analyze_inner(
     let volumes_configured = printer["bed_exclusion_volumes_configured"].as_bool() == Some(true);
     let bed_exclusions_known = planar_exclusions_known && !volumes_configured;
     let continue_work = || Instant::now() < deadline && !cancel.is_cancelled();
+    let max_findings = crate::limits::limits().collision_findings;
     let definite_moves = parsed.definite_moves();
     let definite = definite_moves.as_ref();
-    let mut report =
-        print_collision::check_print_paths(definite, plate.as_ref(), &boxes, continue_work)
-            .map_err(|error| invalid(&error.to_string()))?;
+    let mut report = print_collision::check_print_paths(
+        definite,
+        plate.as_ref(),
+        &boxes,
+        max_findings,
+        continue_work,
+    )
+    .map_err(|error| invalid(&error.to_string()))?;
     let mut unresolved = parsed.unresolved.clone();
     // Check paths with known state first. When firmware obscures execution,
     // the independent plan can still reveal layout conflicts.
     let planned_moves = parsed.planned_moves();
     let planned = planned_moves.map(|moves| {
-        print_collision::check_print_paths(moves, plate.as_ref(), &boxes, continue_work)
+        print_collision::check_print_paths(
+            moves,
+            plate.as_ref(),
+            &boxes,
+            max_findings,
+            continue_work,
+        )
     });
     let paths_complete = parsed.complete && parsed.planned_complete;
     let motion_complete = parsed.complete && parsed.planned_motion_complete;
     let plan = match &planned {
         None => Some(&report),
         Some(Ok(plan)) => Some(plan),
-        Some(Err(_)) => {
-            unresolved.insert("invalid_planned_geometry".into());
+        Some(Err(error)) => {
+            unresolved.insert(format!("invalid_planned_geometry: {error}"));
             None
         }
     };
@@ -1083,33 +1071,28 @@ mod tests {
     }
 
     #[test]
-    fn inline_evidence_is_bounded_without_hiding_aggregate_failure_or_analysis_truncation() {
-        let plate = json!({"status":"blocked","findings":(0..100).map(|i|json!({"source_line":i})).collect::<Vec<_>>(),
-            "findings_truncated":true,"planned_geometry":{"potential_findings":vec![json!({});100]},
-            "deposited_footprints":{"items":vec![json!({});100],"separations":vec![json!({});100]}});
+    fn every_finding_is_inline_and_long_geometry_lists_give_their_length() {
+        let many = || vec![json!({}); 100];
         let plates = (0..40)
-            .map(|i| (format!("plate_{i}.gcode"), plate.clone()))
+            .map(|i| {
+                let plate = json!({"findings":many(),"planned_geometry":{"potential_findings":many()},
+                    "deposited_footprints":{"items":many(),"separations":many()}});
+                (format!("plate_{i}.gcode"), plate)
+            })
             .collect::<serde_json::Map<_, _>>();
-        let compact = compact(json!({"status":"blocked","plates":plates}));
-        assert_eq!(compact["status"], "blocked");
-        assert_eq!(compact["plates_count"], 40);
-        assert_eq!(compact["plates_inline_truncated"], true);
-        assert_eq!(compact["plates"].as_object().unwrap().len(), 32);
+        let compact = compact(json!({"plates":plates}));
+        assert_eq!(compact["plates"].as_object().unwrap().len(), 40);
         for plate in compact["plates"].as_object().unwrap().values() {
-            assert_eq!(plate["findings"].as_array().unwrap().len(), 32);
-            assert_eq!(plate["findings_count"], 100);
-            assert_eq!(plate["findings_inline_truncated"], true);
-            assert_eq!(plate["findings_truncated"], true);
-            assert_eq!(plate["planned_geometry"]["potential_findings_count"], 100);
+            assert_eq!(plate["findings"], json!(many()));
             assert_eq!(
-                plate["planned_geometry"]["potential_findings"]
-                    .as_array()
-                    .unwrap()
-                    .len(),
-                32
+                plate["planned_geometry"]["potential_findings"],
+                json!(many())
             );
             assert_eq!(plate["deposited_footprints"]["items_count"], 100);
-            assert_eq!(plate["deposited_footprints"]["separations_count"], 100);
+            assert_eq!(
+                plate["deposited_footprints"]["separations_inline_truncated"],
+                true
+            );
         }
     }
 

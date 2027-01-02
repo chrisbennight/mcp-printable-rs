@@ -61,12 +61,6 @@ pub struct Storage {
     client: Client,
 }
 
-impl std::fmt::Debug for Storage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Storage").finish_non_exhaustive()
-    }
-}
-
 fn invalid(reason: &str) -> ToolError {
     ToolError::Validation(reason.into())
 }
@@ -135,12 +129,11 @@ impl Storage {
         }
         let build = |raw| {
             let url = download_base_url(Some(raw))
-                .ok()
-                .flatten()
+                .map_err(|error| SettingsError::Invalid(format!("PRINTABLE_S3 endpoint: {error}")))?
                 .filter(|u| u.path() == "/")
                 .ok_or(SettingsError::InvalidS3)?;
             Bucket::new(url, UrlStyle::Path, bucket.clone(), region.clone())
-                .map_err(|_| SettingsError::InvalidS3)
+                .map_err(|error| SettingsError::Invalid(format!("PRINTABLE_S3 endpoint: {error}")))
         };
         Ok(Some(Arc::new(Self {
             signer: build(
@@ -156,7 +149,7 @@ impl Storage {
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(3600))
                 .build()
-                .map_err(|_| SettingsError::InvalidS3)?,
+                .map_err(|error| SettingsError::Invalid(format!("S3 client: {error}")))?,
         })))
     }
 

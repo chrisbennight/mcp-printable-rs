@@ -299,9 +299,8 @@ async fn run(
         .default_headers(headers.clone())
         .build()
         .map_err(|e| format!("build HTTP client: {e}"))?;
-    let mut authorization = HeaderValue::from_str(&format!("Bearer {mcp_bearer}"))
-        .map_err(|_| "PRINTABLE_SMOKE_BEARER is not a valid header value".to_string())?;
-    authorization.set_sensitive(true);
+    let authorization = HeaderValue::from_str(&format!("Bearer {mcp_bearer}"))
+        .map_err(|e| format!("PRINTABLE_SMOKE_BEARER is not a valid header value: {e}"))?;
     headers.insert(reqwest::header::AUTHORIZATION, authorization);
     let http = reqwest::Client::builder()
         .default_headers(headers)

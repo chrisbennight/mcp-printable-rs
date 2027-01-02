@@ -137,11 +137,11 @@ pub(crate) async fn search(
         .map(|hit| ModelSummary {
             site: SITE,
             url: page_url(&hit.id.0, hit.slug.as_deref()),
-            title: text::bounded(&hit.title, text::SHORT_TEXT),
+            title: text::plain(&hit.title),
             designer: hit
                 .design_creator
-                .and_then(|creator| text::optional(creator.name.as_deref(), text::SHORT_TEXT)),
-            license: text::optional(hit.license.as_deref(), text::SHORT_TEXT),
+                .and_then(|creator| text::optional(creator.name.as_deref())),
+            license: text::optional(hit.license.as_deref()),
             image_url: text::web_url(hit.cover.as_deref()),
             likes: hit.like_count,
             downloads: hit.download_count,
@@ -178,7 +178,7 @@ pub(crate) async fn model(client: &Client, id: &str) -> Result<ModelDetail, Libr
                 Some(serde_json::Value::Number(id)) => id.as_u64().map(|id| id.to_string()),
                 _ => None,
             };
-            let title = text::optional(instance.title.as_deref(), text::SHORT_TEXT)
+            let title = text::optional(instance.title.as_deref())
                 .unwrap_or_else(|| format!("profile-{}", instance.profile_id.0));
             RemoteFile {
                 file_id: instance.profile_id.0.clone(),
@@ -191,7 +191,7 @@ pub(crate) async fn model(client: &Client, id: &str) -> Result<ModelDetail, Libr
                     .and_then(|extension| extension.model_info.as_ref())
                     .and_then(|info| info.compatibility.as_ref())
                     .and_then(|compatibility| {
-                        text::optional(compatibility.dev_product_name.as_deref(), text::SHORT_TEXT)
+                        text::optional(compatibility.dev_product_name.as_deref())
                     })
                     .map(|printer| format!("print profile for {printer}")),
                 location: instance_id.filter(|id| reference::numeric(id)),
@@ -201,18 +201,18 @@ pub(crate) async fn model(client: &Client, id: &str) -> Result<ModelDetail, Libr
     Ok(ModelDetail {
         site: SITE,
         url: page_url(&design.id.0, design.slug.as_deref()),
-        title: text::bounded(&design.title, text::SHORT_TEXT),
+        title: text::plain(&design.title),
         designer: design
             .design_creator
-            .and_then(|creator| text::optional(creator.name.as_deref(), text::SHORT_TEXT)),
-        license: text::optional(design.license.as_deref(), text::SHORT_TEXT).map(|name| License {
+            .and_then(|creator| text::optional(creator.name.as_deref())),
+        license: text::optional(design.license.as_deref()).map(|name| License {
             name,
             remixing_allowed: None,
         }),
         summary: design
             .summary
             .as_deref()
-            .map(|summary| text::from_html(summary, text::SUMMARY_TEXT))
+            .map(text::from_html)
             .filter(|summary| !summary.is_empty()),
         image_url: text::web_url(design.cover_url.as_deref()),
         paid: None,

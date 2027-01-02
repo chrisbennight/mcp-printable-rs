@@ -253,19 +253,19 @@ impl Parser {
         }
         for marker in ["; FEATURE:", ";TYPE:"] {
             if let Some(feature) = trimmed.strip_prefix(marker) {
-                self.feature = feature.trim().chars().take(128).collect();
+                self.feature = feature.trim().to_owned();
             }
         }
         if let Some(value) = trimmed.strip_prefix("; estimated printing time (normal mode) =") {
-            self.estimated_time = Some(value.trim().chars().take(128).collect());
+            self.estimated_time = Some(value.trim().to_owned());
         } else if self.estimated_time.is_none()
             && let Some(value) = native_bambu_total_time(trimmed)
         {
             // The pinned Bambu writer emits normal time before optional additional modes.
-            self.estimated_time = Some(value.chars().take(128).collect());
+            self.estimated_time = Some(value.to_owned());
         }
         if let Some(value) = trimmed.strip_prefix("; filament used [g] =") {
-            self.estimated_filament = Some(value.trim().chars().take(128).collect());
+            self.estimated_filament = Some(value.trim().to_owned());
         }
         let code = trimmed.split(';').next().unwrap_or("");
         let mut words = code.split_ascii_whitespace();
@@ -368,9 +368,11 @@ impl Parser {
                         }
                         continue;
                     }
-                    let value = word[1..]
-                        .parse::<f64>()
-                        .map_err(|_| slice_error("invalid numeric toolpath coordinate"))?;
+                    let value = word[1..].parse::<f64>().map_err(|error| {
+                        slice_error(&format!(
+                            "invalid numeric toolpath coordinate {word}: {error}"
+                        ))
+                    })?;
                     if !value.is_finite() || value.abs() > MAX_PRINT_COORDINATE_MM {
                         return Err(slice_error(
                             "toolpath coordinate is outside the review range",
@@ -1101,7 +1103,7 @@ pub(super) fn render_before(
     limit.check()?;
     image
         .write_to(&mut output, image::ImageFormat::Png)
-        .map_err(|_| slice_error("cannot encode toolpath review"))?;
+        .map_err(|error| slice_error(&format!("cannot encode toolpath review: {error}")))?;
     limit.check()?;
     evidence["projection"] = json!("top_xy");
     evidence["legend_rgb"] = json!(legend);

@@ -23,8 +23,6 @@ const SORTS: [(&str, &str); 4] = [
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
-const MAX_CARD_FORMATS: usize = 4;
-const MAX_CARD_TAGS: usize = 6;
 
 fn layout(paths: &Paths, title: &str, form: &LibraryForm, content: Markup) -> Markup {
     layout_searching(paths, paths.root(), title, form, content)
@@ -463,7 +461,7 @@ fn compact(paths: &Paths, card: &CompactCard, matched: Option<MatchKind>) -> Mar
                 div.over {
                     span.badge.(state) { (state_text) }
                     span.r {
-                        @for format in card.formats.iter().take(MAX_CARD_FORMATS) {
+                        @for format in card.formats.iter() {
                             span.badge.fmt { (format_label(format)) }
                         }
                     }
@@ -484,10 +482,7 @@ fn compact(paths: &Paths, card: &CompactCard, matched: Option<MatchKind>) -> Mar
                 }
                 @if !card.tags.is_empty() {
                     div.tags {
-                        @for tag in card.tags.iter().take(MAX_CARD_TAGS) { span.tag { (tag) } }
-                        @if card.tags.len() > MAX_CARD_TAGS {
-                            span.tag { "+" (card.tags.len() - MAX_CARD_TAGS) }
-                        }
+                        @for tag in &card.tags { span.tag { (tag) } }
                     }
                 }
                 div.dates {
@@ -553,7 +548,6 @@ fn slices(view: &ProjectView, root: &str) -> Markup {
             } @else {
                 p {
                     (plural(slices.count, "completed slice", "completed slices"))
-                    @if slices.truncated { " among the 256 most recently changed slice records" }
                 }
             }
             @if let Some(newest) = &slices.newest {
@@ -602,9 +596,6 @@ fn slices(view: &ProjectView, root: &str) -> Markup {
                                 }
                             }
                         }
-                        @if newest.filaments_truncated {
-                            p.note { "Only the first 16 filaments are shown." }
-                        }
                     }
                 }
             }
@@ -647,9 +638,6 @@ fn prints(view: &ProjectView) -> Markup {
                             }
                         }
                     }
-                }
-                @if prints.printers_truncated {
-                    p.note { "Only the 16 printers with the most completed prints are shown." }
                 }
             }
         }
@@ -709,9 +697,6 @@ fn downloads(view: &ProjectView) -> Markup {
                             }
                         }
                     }
-                }
-                @if downloads.truncated {
-                    p.note { "Only the first 16 download records are shown." }
                 }
             }
         }
@@ -798,9 +783,6 @@ pub(super) fn project(paths: &Paths, view: &ProjectView) -> Markup {
                         }
                     }
                     @if !card.description.is_empty() { p.description { (card.description) } }
-                    @if card.description_truncated {
-                        p.note { "Only the first 4096 characters of the description are shown." }
-                    }
                     @if !card.tags.is_empty() {
                         div.tags { @for tag in &card.tags { span.tag { (tag) } } }
                     }
@@ -832,9 +814,6 @@ pub(super) fn project(paths: &Paths, view: &ProjectView) -> Markup {
                             (swatches(&card.colours))
                             " " (joined(card.colours.iter().map(String::as_str)))
                         }
-                    }
-                    @if card.names_truncated {
-                        p.note { "Only the first 16 printers, materials and colours are shown." }
                     }
                 }
             }

@@ -156,7 +156,7 @@ impl PrinterService {
             .control
             .printer_command(p.printer_id, &p.operation)
             .await?;
-        let mut response = json!({"printer_id":p.printer_id,"action":"control","operation":p.operation,"accepted":result.success,"message":super::bounded(result.message),"outcome":if result.success{super::schema::OperationOutcome::Accepted}else{super::schema::OperationOutcome::Rejected}});
+        let mut response = json!({"printer_id":p.printer_id,"action":"control","operation":p.operation,"accepted":result.success,"message":result.message,"outcome":if result.success{super::schema::OperationOutcome::Accepted}else{super::schema::OperationOutcome::Rejected}});
         if matches!(p.operation, PrinterCommand::ClearErrors) {
             response["effect_note"] = json!(
                 "Requests clean_print_error and clears Bambuddy's local diagnostic list on acceptance; device resolution is unconfirmed. This is not plate acknowledgement or a prerequisite for replacement printing."

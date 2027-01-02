@@ -129,18 +129,15 @@ suggestions do not restrict numeric values. Complex serialization, unresolved
 definitions and combinations retain native validation; a failed slice repeats
 Orca's reason. When the engine reports structured warnings, completed status
 and retained slice provenance include `settings_substitutions`. In the
-`reported` state, `keys` lists the settings the engine replaced and
-`truncated` indicates that the key list is incomplete. The `unavailable` state
-reports an invalid or oversized native report. Older runs and engines may omit
-the field. The retained native result omits raw warning text, and a report
-that exceeds the limit or cannot be parsed is replaced with a summary artifact.
+`reported` state, `keys` lists the settings the engine replaced and `messages`
+holds its own text for them. The `unavailable` state reports an invalid native report with its cause. Older runs
+and engines may omit the field. The engine's own `result.json` is retained as
+written.
 
 The same records include `native_warnings`: Orca's own warnings about the sliced
 model, such as an overhang without supports. In the `reported` state, `items`
-holds at most 32 different warnings and `truncated` says whether more were
-dropped. Each has a `kind`, a short `message` and, when Orca names it, the
-`plate` number. Orca's text can contain object names and paths, so
-the message is Printable's own wording; `other` marks a warning it does not
+holds every different warning. Each has a `kind`, Orca's own `message` and,
+when Orca names it, the `plate` number; `other` marks a kind Printable does not
 recognize. A warning does not fail or block a slice.
 
 An empty list does not prove the slice has no problem. Read `preflight` for
@@ -202,9 +199,8 @@ work as interrupted; it never silently resumes or replays it.
 `slice_read` `inspect_paint` accepts a project-relative 3MF and returns its source hash and
 the support, seam, material and fuzzy-skin paint reported by OrcaSlicer.
 Painted volumes use one-based object and volume indices. The category flags
-describe the full project, including volumes omitted from the response. A facet
-can contribute to the count for more than one paint layer. Large results return
-summary counts with a bounded volume list and a truncation flag. Inspection
+describe the full project, and every painted volume is listed. A facet
+can contribute to the count for more than one paint layer. Inspection
 accepts files up to 128 MiB and rejects native reports above 8 MiB. It uses a
 private snapshot and leaves the source unchanged. It runs a supported engine
 without a display and limits the child process to a 1 GiB address space.
@@ -214,7 +210,7 @@ and optional expected source SHA-256. It resolves core/production model resource
 without extracting archive members, and reports build indices, native instance
 and plate identities, build/component transforms, bounds, material settings and
 solid interference. The complete report is a retained artifact with a SHA-256;
-the response includes at most 32 instances and findings with total counts.
+the response includes every instance and finding with total counts.
 Millimetre mesh projects are supported. Unknown required extensions, modifier
 semantics, units or resource paths remain explicit limitations.
 The complete report retains declared object-level `pid`/`pindex` defaults and
@@ -277,22 +273,17 @@ instances, pairs and time. XML size has no limit unless the request sets
 `max_xml_bytes`. A timed-out child is killed. Generated
 deposition, toolhead sweeps and bed exclusions remain separate final-G-code
 checks with their own coverage and assumptions.
-Inline preflight state is bounded to 32 plates and 32 entries each for
-findings, potential findings, footprints and separations per plate.
-Counts and `*_inline_truncated` identify omitted inline
-evidence; read the complete report artifact and verify its SHA-256. These flags
-are separate from `findings_truncated`, which means analysis itself stopped at
-its finding budget and coverage remains incomplete. If
-`potential_findings_truncated` is true, additional possible overlaps were
-omitted while the analysis continued checking for established conflicts.
+Inline preflight state holds every retained finding. Of the footprint geometry it holds
+the first 32 `items` and `separations` per plate; counts and
+`*_inline_truncated` say when there are more. The complete report artifact has
+them all; verify its SHA-256.
 
 Terminal states record `finished_unix_ms`. When a slice completes, the worker
 also writes `summary.json` next to the outputs, and `status` returns it as
 `summary`: finish time, build plate, printer and process, the profile names
 stored in the package, the sliced plates and plates with thumbnails, and each
 filament slot's profile, type and colour. A colour left to the source 3MF is
-read from the sliced package; `filaments_truncated: true` means the package
-listed more slots than the summary reports. Writing the summary never changes
+read from the sliced package. Writing the summary never changes
 the slice result: if it fails, the slice still completes without one. Slices
 completed before summaries existed have no `summary.json`; background
 consumers summarise them from the package, with the finish time estimated from
@@ -528,9 +519,10 @@ history. The report keeps earlier findings and identifies gaps in coverage.
 An absolute extrusion move without a known E origin also leaves that material's
 retraction debt uncertain. Later numerical E resets do not establish physical
 extrusion; those moves cannot create definite deposited obstacles. Each analysis
-retains at most 512 collision findings, then stops with
-`findings_truncated: true` and incomplete coverage. Established positive findings
-remain blocked, and omitted checks never become passes.
+keeps at most `PRINTABLE_COLLISION_FINDINGS_MAX` collision findings (default
+512), then stops with `findings_truncated: true` and incomplete coverage.
+Established findings remain blocked. `potential_findings_truncated: true` means
+that more possible overlaps were left out while the analysis went on.
 Unsupported motion remains explicit; the preview's sampled arcs do not certify
 clearance. Warping, loose components and nozzle buildup can cause physical
 contact outside the model. No collision report establishes adhesion, strength or

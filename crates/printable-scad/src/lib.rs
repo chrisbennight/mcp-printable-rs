@@ -31,4 +31,4 @@ pub use product::{
     PRODUCT_V1_SOURCE, ProductProfile, ProductProfileError, product_v1_wrapper,
     validate_product_v1_caller,
 };
-pub use runner::{RunOutput, ScadError, ScadPermit, ScadRunner};
+pub use runner::{LOG_SETTING, RunOutput, ScadError, ScadPermit, ScadRunner, read_log};

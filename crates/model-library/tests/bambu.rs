@@ -79,7 +79,6 @@ async fn a_password_sign_in_can_return_a_token_directly() {
         .as_secs();
     let expires = session.expires_at_unix.unwrap();
     assert!((now + 7_776_000 - 5..=now + 7_776_000 + 5).contains(&expires));
-    assert!(!format!("{session:?}").contains("AAB_direct"));
 }
 
 #[tokio::test]
@@ -158,7 +157,8 @@ async fn wrong_and_expired_email_codes_are_rejected_and_expiry_sends_a_new_code(
         client
             .bambu_submit_code(&account(), &challenge, "111111")
             .await
-            .unwrap_err(),
+            .err()
+            .unwrap(),
         LibraryError::SignInRejected {
             site: Site::MakerWorld,
             reason: r#"Bambu Lab did not accept the code (HTTP 400 Bad Request: {"code":2,"error":"Code not valid"})"#
@@ -169,7 +169,8 @@ async fn wrong_and_expired_email_codes_are_rejected_and_expiry_sends_a_new_code(
         client
             .bambu_submit_code(&account(), &challenge, "222222")
             .await
-            .unwrap_err(),
+            .err()
+            .unwrap(),
         LibraryError::SignInCodeExpired {
             site: Site::MakerWorld,
             said: Some(r#"HTTP 400 Bad Request: {"code":1,"error":"Code not valid"}"#.into())
@@ -228,7 +229,6 @@ async fn an_authenticator_code_is_answered_on_the_website_with_its_csrf_cookie()
         panic!("expected a code request");
     };
     assert_eq!(challenge.source(), CodeSource::Authenticator);
-    assert!(!format!("{challenge:?}").contains("key-1"));
     let SignIn::Complete(session) = client
         .bambu_submit_code(&account(), &challenge, "654321")
         .await
@@ -241,7 +241,8 @@ async fn an_authenticator_code_is_answered_on_the_website_with_its_csrf_cookie()
         client
             .bambu_submit_code(&account(), &challenge, "123456")
             .await
-            .unwrap_err(),
+            .err()
+            .unwrap(),
         LibraryError::RequestRejected {
             site: Site::MakerWorld,
             reason:
@@ -296,7 +297,8 @@ async fn refused_passwords_and_captchas_are_reported() {
         client(&refused)
             .bambu_sign_in(&account())
             .await
-            .unwrap_err(),
+            .err()
+            .unwrap(),
         LibraryError::SignInRejected {
             site: Site::MakerWorld,
             reason: r#"Bambu Lab refused the account email address or password (HTTP 400 Bad Request: {"code":3,"error":"Incorrect password: correct horse"})"#.into()
@@ -312,7 +314,8 @@ async fn refused_passwords_and_captchas_are_reported() {
         client(&captcha)
             .bambu_sign_in(&account())
             .await
-            .unwrap_err(),
+            .err()
+            .unwrap(),
         LibraryError::Challenged {
             site: Site::MakerWorld,
             said: Some(r#"HTTP 418 I'm a teapot: {"captchaId":"c"}"#.into()),

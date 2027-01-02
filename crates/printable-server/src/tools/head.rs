@@ -948,8 +948,9 @@ pub(super) async fn photo_to_bust(
         other => other,
     };
     let coefficients = |name: &str| -> Result<Vec<f32>, ToolError> {
-        serde_json::from_value(reconstructed[name].clone())
-            .map_err(|_| ToolError::Validation(format!("the reconstruction returned no {name}")))
+        serde_json::from_value(reconstructed[name].clone()).map_err(|error| {
+            ToolError::Validation(format!("the reconstruction returned no {name}: {error}"))
+        })
     };
     let rotation = |name: &str| -> Option<[f32; 3]> {
         serde_json::from_value(reconstructed["pose"][name].clone()).ok()
@@ -1643,7 +1644,7 @@ fn read_colour_map(
     let not_png = || ToolError::Validation(format!("{path} is not a PNG image"));
     let (width, height) = ImageReader::with_format(std::io::Cursor::new(&bytes), ImageFormat::Png)
         .into_dimensions()
-        .map_err(|_| not_png())?;
+        .map_err(|error| ToolError::Validation(format!("{path} is not a PNG image: {error}")))?;
     if width != height || !(2..=MAX_COLOUR_MAP_PIXELS).contains(&width) {
         return Err(ToolError::Validation(format!(
             "{path} must be a square colour map, 2 to {MAX_COLOUR_MAP_PIXELS} pixels on a side"
@@ -1654,7 +1655,10 @@ fn read_colour_map(
     limits.max_image_height = Some(MAX_COLOUR_MAP_PIXELS);
     let mut reader = ImageReader::with_format(std::io::Cursor::new(&bytes), ImageFormat::Png);
     reader.limits(limits);
-    let rgb = reader.decode().map_err(|_| not_png())?.into_rgb8();
+    let rgb = reader
+        .decode()
+        .map_err(|error| ToolError::Validation(format!("{path} is not a PNG image: {error}")))?
+        .into_rgb8();
     if rgb.dimensions() != (width, height) {
         return Err(not_png());
     }
@@ -2288,8 +2292,8 @@ pub(super) async fn reconstruct(
             // another map start while this one is still being made.
             let _permit = colour_permit;
             let views = fitted_views(views, digests, &photos)?;
-            let identity: Vec<f32> = serde_json::from_value(identity).map_err(|_| {
-                ToolError::Validation("the reconstruction worker returned no identity".into())
+            let identity: Vec<f32> = serde_json::from_value(identity).map_err(|error| {
+                ToolError::Validation(format!("the reconstruction worker returned no identity: {error}"))
             })?;
             colour_map(
                 &workspace,
@@ -2332,15 +2336,15 @@ fn fitted_views(
     digests: Value,
     photos: &[(Snapshot, String)],
 ) -> Result<Vec<ReconView>, ToolError> {
-    let views: Vec<ReconView> = serde_json::from_value(views).map_err(|_| {
-        ToolError::Validation(
-            "the reconstruction worker did not describe its view of each photograph".into(),
-        )
+    let views: Vec<ReconView> = serde_json::from_value(views).map_err(|error| {
+        ToolError::Validation(format!(
+            "the reconstruction worker did not describe its view of each photograph: {error}"
+        ))
     })?;
-    let fitted: Vec<String> = serde_json::from_value(digests).map_err(|_| {
-        ToolError::Validation(
-            "the reconstruction worker did not identify the photographs it used".into(),
-        )
+    let fitted: Vec<String> = serde_json::from_value(digests).map_err(|error| {
+        ToolError::Validation(format!(
+            "the reconstruction worker did not identify the photographs it used: {error}"
+        ))
     })?;
     let read: Vec<&String> = photos.iter().map(|(_, digest)| digest).collect();
     if fitted.iter().collect::<Vec<_>>() != read {
@@ -2653,7 +2657,9 @@ fn fit_picture(
     let mut bytes = std::io::Cursor::new(Vec::new());
     canvas
         .write_to(&mut bytes, ImageFormat::Png)
-        .map_err(|_| ToolError::Validation("the fit picture could not be encoded".into()))?;
+        .map_err(|error| {
+            ToolError::Validation(format!("the fit picture could not be encoded: {error}"))
+        })?;
     let artifact = workspace.write_generated_bytes(path, &bytes.into_inner(), overwrite)?;
     Ok(json!({"artifact": artifact, "width": width, "height": height}))
 }
@@ -2737,13 +2743,13 @@ fn decode_labels(segmentation: &ReconSegmentation) -> Result<(usize, Vec<u8>), S
     }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(&segmentation.labels_png)
-        .map_err(|_| "the photograph's labels are not base64".to_string())?;
+        .map_err(|error| format!("the photograph's labels are not base64: {error}"))?;
     let not_png = || "the photograph's labels are not a greyscale PNG".to_string();
     // The header says the size, so nothing larger than a label square is
     // ever decoded.
     let (width, height) = ImageReader::with_format(std::io::Cursor::new(&bytes), ImageFormat::Png)
         .into_dimensions()
-        .map_err(|_| not_png())?;
+        .map_err(|error| format!("the photograph's labels are not a greyscale PNG: {error}"))?;
     if width != height || !(1..=MAX_LABEL_SIDE).contains(&width) {
         return Err("the photograph's labels are not a square of a sensible size".into());
     }
@@ -2988,7 +2994,9 @@ fn colour_map(
     let mut bytes = std::io::Cursor::new(Vec::new());
     image
         .write_to(&mut bytes, ImageFormat::Png)
-        .map_err(|_| ToolError::Validation("the colour map could not be encoded".into()))?;
+        .map_err(|error| {
+            ToolError::Validation(format!("the colour map could not be encoded: {error}"))
+        })?;
     let artifact = workspace.write_generated_bytes(path, &bytes.into_inner(), overwrite)?;
     let mut scalp_report = json!({
         "requested": colouring.scalp,
@@ -3162,7 +3170,11 @@ fn decode_displacement(bytes: &[u8]) -> Result<(usize, usize, Vec<f64>), ToolErr
         reader.limits(Limits::default());
         reader
     };
-    let (width, height) = reader().into_dimensions().map_err(|_| invalid())?;
+    let (width, height) = reader().into_dimensions().map_err(|error| {
+        ToolError::Validation(format!(
+            "the displacement map must be an 8- or 16-bit greyscale PNG: {error}"
+        ))
+    })?;
     if !(2..=MAX_DISPLACEMENT_PIXELS).contains(&width)
         || !(2..=MAX_DISPLACEMENT_PIXELS).contains(&height)
     {
@@ -3170,7 +3182,11 @@ fn decode_displacement(bytes: &[u8]) -> Result<(usize, usize, Vec<f64>), ToolErr
             "the displacement map must be 2 to {MAX_DISPLACEMENT_PIXELS} pixels on each side"
         )));
     }
-    let fractions = match reader().decode().map_err(|_| invalid())? {
+    let fractions = match reader().decode().map_err(|error| {
+        ToolError::Validation(format!(
+            "the displacement map must be an 8- or 16-bit greyscale PNG: {error}"
+        ))
+    })? {
         image::DynamicImage::ImageLuma16(image) => image
             .into_raw()
             .into_iter()
@@ -3206,7 +3222,9 @@ async fn check_colour_map(workspace: &Arc<Workspace>, path: &str) -> Result<(), 
         let file = std::io::BufReader::new(std::fs::File::open(snapshot.path())?);
         let (width, height) = ImageReader::with_format(file, ImageFormat::Png)
             .into_dimensions()
-            .map_err(|_| ToolError::Validation(format!("{path} is not a PNG image")))?;
+            .map_err(|error| {
+                ToolError::Validation(format!("{path} is not a PNG image: {error}"))
+            })?;
         if !(1..=MAX_COLOUR_MAP_PIXELS).contains(&width)
             || !(1..=MAX_COLOUR_MAP_PIXELS).contains(&height)
         {

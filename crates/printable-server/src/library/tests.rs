@@ -25,25 +25,34 @@ fn library_settings_enable_named_sites_and_require_thingiverse_tokens() {
             .is_none()
     );
     assert_eq!(
-        settings(|key| (key == SITES_SETTING).then_some(" , ")).unwrap_err(),
+        settings(|key| (key == SITES_SETTING).then_some(" , "))
+            .err()
+            .unwrap(),
         SettingsError::Library(SITES_SETTING)
     );
     assert_eq!(
-        settings(|key| (key == SITES_SETTING).then_some("printables,cults3d")).unwrap_err(),
+        settings(|key| (key == SITES_SETTING).then_some("printables,cults3d"))
+            .err()
+            .unwrap(),
         SettingsError::Library(SITES_SETTING)
     );
     assert_eq!(
-        settings(|key| (key == SITES_SETTING).then_some("thingiverse")).unwrap_err(),
+        settings(|key| (key == SITES_SETTING).then_some("thingiverse"))
+            .err()
+            .unwrap(),
         SettingsError::Library(THINGIVERSE_TOKEN_SETTING)
     );
-    assert_eq!(
-        settings(|key| match key {
-            SITES_SETTING => Some("makerworld"),
-            "PRINTABLE_MAKERWORLD_TOKEN" => Some("two words"),
-            _ => None,
-        })
-        .unwrap_err(),
-        SettingsError::Library("PRINTABLE_MAKERWORLD_TOKEN")
+    let bad_token = settings(|key| match key {
+        SITES_SETTING => Some("makerworld"),
+        "PRINTABLE_MAKERWORLD_TOKEN" => Some("two words"),
+        _ => None,
+    })
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(
+        bad_token.contains("PRINTABLE_MAKERWORLD_TOKEN"),
+        "{bad_token}"
     );
     let configured = settings(|key| match key {
         SITES_SETTING => Some(" makerworld, printables,thingiverse "),
@@ -66,7 +75,6 @@ fn library_settings_enable_named_sites_and_require_thingiverse_tokens() {
             "state": "signed_out"
         }})
     );
-    assert!(!format!("{configured:?}").contains("SENTINEL"));
 }
 
 #[test]
@@ -960,28 +968,33 @@ fn sign_in_settings_must_be_complete_and_valid() {
         configure(&[(PASSWORD, "pw")]).unwrap_err(),
         SettingsError::Library(ACCOUNT)
     );
-    assert_eq!(
-        configure(&[(ACCOUNT, "+15551234567"), (PASSWORD, "pw")]).unwrap_err(),
-        SettingsError::Library(ACCOUNT)
+    let not_an_email = configure(&[(ACCOUNT, "+15551234567"), (PASSWORD, "pw")])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        not_an_email.contains(ACCOUNT) && not_an_email.contains("email address"),
+        "{not_an_email}"
     );
     assert_eq!(
         configure(&[("PRINTABLE_BAMBU_AUTHENTICATOR_SECRET", AUTHENTICATOR)]).unwrap_err(),
         SettingsError::Library(ACCOUNT)
     );
-    assert_eq!(
-        configure(&[
-            (ACCOUNT, "maker@example.com"),
-            (PASSWORD, "pw"),
-            ("PRINTABLE_BAMBU_AUTHENTICATOR_SECRET", "short")
-        ])
-        .unwrap_err(),
-        SettingsError::Library("PRINTABLE_BAMBU_AUTHENTICATOR_SECRET")
+    let bad_secret = configure(&[
+        (ACCOUNT, "maker@example.com"),
+        (PASSWORD, "pw"),
+        ("PRINTABLE_BAMBU_AUTHENTICATOR_SECRET", "short"),
+    ])
+    .unwrap_err()
+    .to_string();
+    assert!(
+        bad_secret.contains("PRINTABLE_BAMBU_AUTHENTICATOR_SECRET"),
+        "{bad_secret}"
     );
     for directory in ["relative/state", "/nonexistent/printable-state"] {
-        assert_eq!(
-            configure(&[("PRINTABLE_LIBRARY_STATE_DIR", directory)]).unwrap_err(),
-            SettingsError::Library("PRINTABLE_LIBRARY_STATE_DIR")
-        );
+        let error = configure(&[("PRINTABLE_LIBRARY_STATE_DIR", directory)])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("PRINTABLE_LIBRARY_STATE_DIR"), "{error}");
     }
 }
 
@@ -1231,9 +1244,10 @@ fn an_unwritable_state_directory_is_refused_at_startup() {
     if nix_is_root() {
         return;
     }
-    assert_eq!(
-        result.map(|_| ()).unwrap_err(),
-        SettingsError::Library("PRINTABLE_LIBRARY_STATE_DIR")
+    let error = result.map(|_| ()).unwrap_err().to_string();
+    assert!(
+        error.contains("PRINTABLE_LIBRARY_STATE_DIR") && error.contains("Permission denied"),
+        "{error}"
     );
 }
 

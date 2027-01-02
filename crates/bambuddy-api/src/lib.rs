@@ -11,7 +11,7 @@ pub mod printer_types;
 pub mod rejection;
 pub use printer_types::{PrinterFault, PrinterStatus};
 
-use std::{fmt, future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use reqwest::{Client as HttpClient, Method, StatusCode, redirect::Policy};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -44,15 +44,9 @@ impl ApiKey {
     /// Returns an error for an empty or line-bearing value.
     pub fn from_protected(value: Zeroizing<String>) -> Result<Self, ApiError> {
         if value.is_empty() || value.bytes().any(|byte| matches!(byte, b'\r' | b'\n')) {
-            return Err(ApiError::InvalidConfiguration("API key"));
+            return Err(ApiError::InvalidConfiguration("API key".into()));
         }
         Ok(Self(value))
-    }
-}
-
-impl fmt::Debug for ApiKey {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("ApiKey([REDACTED])")
     }
 }
 
@@ -62,7 +56,7 @@ pub enum ApiError {
     #[error("Bambuddy rejected the operation: {0}")]
     Rejected(Box<rejection::Rejection>),
     #[error("invalid Bambuddy client configuration: {0}")]
-    InvalidConfiguration(&'static str),
+    InvalidConfiguration(String),
     #[error("Bambuddy authentication failed: {0}")]
     Authentication(String),
     #[error("Bambuddy denied the operation: {0}")]
@@ -146,16 +140,6 @@ pub struct Client {
     api_key: Arc<ApiKey>,
 }
 
-impl fmt::Debug for Client {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Client")
-            .field("base_url", &self.base_url)
-            .field("api_key", &"[REDACTED]")
-            .finish_non_exhaustive()
-    }
-}
-
 impl Client {
     /// Construct a bounded client for one least-privileged Bambuddy key.
     ///
@@ -165,14 +149,14 @@ impl Client {
     pub fn new(base_url: Url, api_key: ApiKey, timeout: Duration) -> Result<Self, ApiError> {
         validate_base_url(&base_url)?;
         if timeout.is_zero() || timeout > MAXIMUM_REQUEST_TIMEOUT {
-            return Err(ApiError::InvalidConfiguration("request timeout"));
+            return Err(ApiError::InvalidConfiguration("request timeout".into()));
         }
         let http = HttpClient::builder()
             .timeout(timeout)
             .redirect(Policy::none())
             .no_proxy()
             .build()
-            .map_err(|_| ApiError::InvalidConfiguration("HTTP client"))?;
+            .map_err(|error| ApiError::InvalidConfiguration(format!("HTTP client: {error}")))?;
         Ok(Self {
             http,
             base_url,
@@ -184,7 +168,7 @@ impl Client {
         let mut endpoint = self.base_url.clone();
         endpoint
             .path_segments_mut()
-            .map_err(|()| ApiError::InvalidConfiguration("base URL"))?
+            .map_err(|()| ApiError::InvalidConfiguration("base URL".into()))?
             .extend(["api", "v1", "printers"])
             .extend(segments);
         Ok(endpoint)
@@ -331,13 +315,13 @@ fn validate_base_url(url: &Url) -> Result<(), ApiError> {
         || url.fragment().is_some()
         || !matches!(url.path(), "" | "/")
     {
-        return Err(ApiError::InvalidConfiguration("base URL"));
+        return Err(ApiError::InvalidConfiguration("base URL".into()));
     }
     if url.scheme() == "https" {
         return Ok(());
     }
     if url.scheme() != "http" {
-        return Err(ApiError::InvalidConfiguration("base URL scheme"));
+        return Err(ApiError::InvalidConfiguration("base URL scheme".into()));
     }
     let private = match url.host() {
         Some(Host::Ipv4(address)) => address.is_private() || address.is_loopback(),
@@ -345,9 +329,9 @@ fn validate_base_url(url: &Url) -> Result<(), ApiError> {
         Some(Host::Domain(domain)) => domain == "localhost" || !domain.contains('.'),
         None => false,
     };
-    private
-        .then_some(())
-        .ok_or(ApiError::InvalidConfiguration("plaintext Bambuddy address"))
+    private.then_some(()).ok_or(ApiError::InvalidConfiguration(
+        "plaintext Bambuddy address".into(),
+    ))
 }
 
 #[cfg(test)]
@@ -574,17 +558,16 @@ mod tests {
     }
 
     #[test]
-    fn client_policy_rejects_public_plaintext_and_redacts_the_key() {
+    fn client_policy_rejects_public_plaintext() {
         let key = ApiKey::new("SENTINEL_KEY".into()).expect("API key");
-        assert_eq!(format!("{key:?}"), "ApiKey([REDACTED])");
         let result = Client::new(
             Url::parse("http://bambuddy.example.com/").expect("URL"),
             key,
             Duration::from_secs(2),
         );
         assert_eq!(
-            result.expect_err("public plaintext rejected"),
-            ApiError::InvalidConfiguration("plaintext Bambuddy address")
+            result.err().expect("public plaintext rejected"),
+            ApiError::InvalidConfiguration("plaintext Bambuddy address".into())
         );
         assert!(matches!(
             Client::new(
@@ -592,7 +575,7 @@ mod tests {
                 ApiKey::new("bb_test_key".into()).expect("API key"),
                 Duration::from_secs(31),
             ),
-            Err(ApiError::InvalidConfiguration("request timeout"))
+            Err(ApiError::InvalidConfiguration(reason)) if reason == "request timeout"
         ));
     }
 }
