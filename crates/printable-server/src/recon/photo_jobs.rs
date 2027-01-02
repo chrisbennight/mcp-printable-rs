@@ -75,6 +75,7 @@ pub(super) enum JobInput {
     Object(ObjectRequest),
     Analysis(AnalyzeRequest),
     ImageTo3d(ImageTo3dRequest),
+    EditImagePlan(EditImagePlanRequest),
 }
 
 impl JobInput {
@@ -83,6 +84,7 @@ impl JobInput {
             Self::Object(request) => request.validate(),
             Self::Analysis(request) => request.validate(),
             Self::ImageTo3d(request) => request.validate(),
+            Self::EditImagePlan(request) => request.validate(),
         }
     }
 
@@ -91,6 +93,7 @@ impl JobInput {
             Self::Object(request) => &request.image,
             Self::Analysis(request) => &request.image,
             Self::ImageTo3d(request) => &request.image,
+            Self::EditImagePlan(request) => &request.plan,
         }
     }
 
@@ -100,6 +103,11 @@ impl JobInput {
                 let mut retained = request.clone();
                 retained.image = image;
                 Self::ImageTo3d(retained)
+            }
+            Self::EditImagePlan(request) => {
+                let mut retained = request.clone();
+                retained.plan = image;
+                Self::EditImagePlan(retained)
             }
             Self::Object(request) => Self::Object(ObjectRequest {
                 image,
@@ -116,13 +124,13 @@ impl JobInput {
     /// an unknown state. An analysis publishes into its own cache directory
     /// and writes its manifest last, so an unfinished one is simply absent.
     fn publication_can_be_partial(&self) -> bool {
-        matches!(self, Self::Object(_) | Self::ImageTo3d(_))
+        !matches!(self, Self::Analysis(_))
     }
 
     /// What to inspect after an interruption.
     fn advice(&self) -> &'static str {
         match self {
-            Self::ImageTo3d(_) => {
+            Self::ImageTo3d(_) | Self::EditImagePlan(_) => {
                 "inspect output_dir and its slice subdirectory before submitting again"
             }
             Self::Object(_) => "inspect mesh_path before submitting again",
@@ -158,6 +166,9 @@ impl Record {
             }
             JobInput::ImageTo3d(request) => {
                 json!({"job_id":self.job_id,"state":self.state,"phase":self.phase,"action":"image_to_3d","image":request.image,"project_id":request.project_id,"output_dir":request.output_dir})
+            }
+            JobInput::EditImagePlan(request) => {
+                json!({"job_id":self.job_id,"state":self.state,"phase":self.phase,"action":"edit_image_plan","plan":request.plan,"project_id":request.project_id,"output_dir":request.output_dir})
             }
             JobInput::Analysis(request) => {
                 json!({"job_id":self.job_id, "state":self.state, "phase":self.phase,
@@ -759,6 +770,9 @@ impl ReconWorker {
                 }
                 JobInput::ImageTo3d(request) => {
                     worker.plan_image_controlled(request, &control).await
+                }
+                JobInput::EditImagePlan(request) => {
+                    worker.edit_image_plan_controlled(request, &control).await
                 }
                 JobInput::Analysis(request) => worker.analyze_controlled(request, &control).await,
             };

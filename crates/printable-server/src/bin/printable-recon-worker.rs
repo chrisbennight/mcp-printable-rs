@@ -11,9 +11,9 @@ use axum::{
     routing::{get, post},
 };
 use printable_server::recon::{
-    AnalyzeRequest, CompareJob, DepthRequest, GeometryConfig, ImageTo3dRequest, ObjectModel,
-    ObjectRequest, PhotoJobListRequest, PhotoJobRequest, ReconConfig, ReconRequest, ReconWorker,
-    TrellisConfig, worker_message,
+    AnalyzeRequest, CompareJob, DepthRequest, EditImagePlanRequest, GeometryConfig,
+    ImageTo3dRequest, ObjectModel, ObjectRequest, PhotoJobListRequest, PhotoJobRequest,
+    ReconConfig, ReconRequest, ReconWorker, TrellisConfig, worker_message,
 };
 use printable_workspace::Workspace;
 use serde_json::{Value, json};
@@ -150,6 +150,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/depth", post(depth))
         .route("/object", post(object))
         .route("/photo/image_to_3d", post(photo_image_to_3d))
+        .route("/photo/edit_image_plan", post(photo_edit_image_plan))
         .route("/photo/analyze", post(photo_analyze))
         .route("/photo/compare", post(photo_compare))
         .route("/photo/jobs/status", post(photo_job_status))
@@ -244,6 +245,12 @@ async fn photo_image_to_3d(
     Json(request): Json<ImageTo3dRequest>,
 ) -> (StatusCode, Json<Value>) {
     photo_answer(worker.submit_image_to_3d(request))
+}
+async fn photo_edit_image_plan(
+    State(worker): State<Arc<ReconWorker>>,
+    Json(request): Json<EditImagePlanRequest>,
+) -> (StatusCode, Json<Value>) {
+    photo_answer(worker.submit_edit_image_plan(request))
 }
 async fn photo_analyze(
     State(worker): State<Arc<ReconWorker>>,

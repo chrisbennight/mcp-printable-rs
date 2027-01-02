@@ -116,18 +116,21 @@ def select(names: list[str], rows: list[dict], material: str, lines: bool = Fals
 
     With `lines`, the name of a line means the line even if a colour has the same name.
     """
-    entries = json.loads(TABLE.read_text(encoding="utf-8"))["filaments"]
-    found = []
-    for name in names:
-        hits = [i for i, row in enumerate(rows) if row["name"].lower() == name.strip().lower()]
-        if not hits:
-            line = [e for e in entries if lines and words(name) - words(e["brand"]) == words(e["line"])]
-            titles = [title(e) for e in line or matches(name, material, entries)]
-            hits = [i for i, row in enumerate(rows) if row["filament"] in titles]
+    found = [named(name, rows, material, lines) for name in names]
+    for name, hits in zip(names, found):
         if not hits:
             raise ValueError(f"{name!r} is not one of the candidate filaments")
-        found.append(hits)
     return found
+
+
+def named(name: str, rows: list[dict], material: str, lines: bool = False) -> list[int]:
+    """The candidates one name stands for, which can be none."""
+    if hits := [i for i, row in enumerate(rows) if row["name"].lower() == name.strip().lower()]:
+        return hits
+    entries = json.loads(TABLE.read_text(encoding="utf-8"))["filaments"]
+    line = [e for e in entries if lines and words(name) - words(e["brand"]) == words(e["line"])]
+    titles = [title(e) for e in line or matches(name, material, entries)]
+    return [i for i, row in enumerate(rows) if row["filament"] in titles]
 
 
 def reported(given: dict, table: dict) -> str | None:

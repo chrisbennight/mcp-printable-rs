@@ -182,6 +182,7 @@ The report helps to choose between plans:
 | Field | Meaning |
 | --- | --- |
 | `predicted_mean_delta_e_2000` | Expected average colour error |
+| `sections` | Each stretch of layers with one filament, bottom to top: its number, filament, slot, layers and heights |
 | `swaps` and `slots` | The filament changes and the filaments |
 | `rough_minutes` | Rough printing time without slicing. For six plans of 60 mm pictures it was within a fifth of the slicer's estimate. Large pictures were not compared |
 | `gains` | How much one more filament or four more changes would lower the expected error. Zero if the plan does not use all it may. A limit is left out if there is none to raise |
@@ -194,8 +195,8 @@ With more than one plan, the best is in `output_dir` and the others are in
 `plan-2`, `plan-3` and so on below it. `result.alternatives` has the same fields for
 each of them as `result` has for the best. With `build_plate`, every plan you asked
 for is sliced, except `measured`. To look at the plans first, leave out
-`build_plate`. Then slice the one you like with `slice.prepare`, using its
-`model.3mf` as `source` and the values in `plan.prepare`.
+`build_plate`. Then slice the one you like: pass its `plan.zip` and your
+`build_plate` to [`edit_image_plan`](#change-save-and-reload-a-plan).
 
 The nozzle and the print size alone set the detail: the picture is divided into
 cells half a line of filament wide, 0.21 mm with a 0.4 mm nozzle and 0.11 mm
@@ -228,6 +229,72 @@ filament estimates are in `result.estimates`. Review any unresolved clearance
 checks. If slicing or verification fails, inspect the editable files in
 `output_dir` before retrying with a new directory. Generating files never
 starts a printer.
+
+### Change, save and reload a plan
+
+Every plan comes with a `plan.zip`. Keep it to print the plan again or to change
+it later, here or on another Printable server. It contains:
+
+| File | Contents |
+| --- | --- |
+| `instructions.txt` | The filaments in order, with the layer and height of every change, to read or print out |
+| `plan.json` | The settings, the filaments to choose from, and the filament and layer heights of each section |
+| `picture.png`, `lines.png`, `heights.png` | The picture at print size, its drawn lines, and the top layer of every cell |
+
+Pass the file to `edit_image_plan` with a list of `edits`. They are made in
+order, and the result is a new plan in a new directory. The plan you started from
+stays as it is. This example prints magenta in place of red and keeps the rest:
+
+```json
+{
+  "action": "edit_image_plan",
+  "params": {
+    "plan": "projects/coast/prints/coast-01/plan.zip",
+    "project_id": "coast",
+    "output_dir": "prints/coast-02",
+    "edits": [
+      {"edit": "swap", "filament": "Red", "with": {"name": "Magenta", "mapping_id": 1}}
+    ]
+  }
+}
+```
+
+`comparison.png` shows the original on the left and the changed plan on the right,
+as both are predicted to print. `plan.original` in the result has the original's
+`predicted_mean_delta_e_2000`, filament changes and layers, next to the new ones.
+
+| `edit` | Fields | Effect |
+| --- | --- | --- |
+| `swap` | `filament` or `section`, `with` | Prints another filament in place of one, everywhere or in one section. Every point keeps its height, so what was red becomes magenta. `with` takes the same fields as one of `filaments`, and its `mapping_id` or `slot` replaces the filament that had it |
+| `move` | `section`, `to` | Moves a section to another place in the order |
+| `thickness` | `section`, and `thickness_mm` or `add_layers` | Makes a section thicker or thinner, in steps of `layer_height`. `0` mm removes it |
+| `recolor` | `color`, and optionally `area`, `like`, `tolerance` | Gives part of the picture another colour, within the filaments of the plan. The rest keeps its heights |
+| `plan_again` | `keep_sections`, `keep_filaments`, `exclude`, `max_colors`, `max_swaps`, all optional | Chooses everything else again. A kept section keeps its filament, thickness and height in the print. A kept filament may move. Limits you leave out stay as they were |
+
+Sections are numbered from 1 at the bottom, as in `plan.sections`. After an edit
+that adds, removes or moves one, later edits in the same list use the new numbers.
+
+After `move`, `thickness` and `plan_again`, every point gets the height that suits
+the picture best, and sections at the top that no point needs are left out. To
+match a swapped filament to the picture again, add `plan_again` and keep every
+section.
+
+`area` is a box given by two opposite corners, or a polygon, in shares of the
+picture from the top left: `[[0, 0], [0.5, 1]]` is the left half. `like` limits the
+change to colours close to the given one, and `tolerance` (15 dE2000 by default)
+says how close. To turn everything green into blue, leave out `area`:
+
+```json
+{"edit": "recolor", "color": "#0A2CA5", "like": "#00AE42"}
+```
+
+If no filament of the plan comes close to the new colour, add `plan_again`. An
+edited picture stays edited, so later errors are measured against the new colours.
+
+Without `edits`, the file prints as it is: the same version of Printable makes the
+same `model.3mf`. Give `build_plate` to slice and check it. Colours are always
+predicted again from the filaments and layers, and never read from the file.
+`thin_features` is left out of a report when points keep their heights.
 
 ## Artwork to a relief or mold
 
